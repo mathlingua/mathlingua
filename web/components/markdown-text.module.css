@@ -101,10 +101,10 @@
 }
 
 .markdown :not(pre) > code {
-  padding: 0.06rem 0.2rem;
+  padding: 0 0.1em;
   border-radius: var(--radius-code);
-  background: var(--surface-alt);
-  font-size: 0.9em;
+  background: transparent;
+  font-size: 0.82em;
 }
 
 .markdownPre,

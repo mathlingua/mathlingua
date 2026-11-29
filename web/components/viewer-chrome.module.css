@@ -873,7 +873,6 @@
 
 :global(html[data-theme^="journal"]) .button,
 :global(html[data-theme^="journal"]) .settingsIconButton {
-  border: 1px solid rgba(212, 175, 55, 0.25);
   color: #eedbb0;
 }
 

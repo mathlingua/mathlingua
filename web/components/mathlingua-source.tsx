@@ -8,6 +8,7 @@ type TokenKind =
   | "command"
   | "keyword"
   | "label"
+  | "metavar"
   | "operator"
   | "placeholder"
   | "punctuation"
@@ -86,6 +87,8 @@ function classNameForToken(kind: TokenKind): string {
       return styles.keyword;
     case "label":
       return styles.label;
+    case "metavar":
+      return styles.metavar;
     case "operator":
       return styles.operator;
     case "placeholder":
@@ -106,7 +109,7 @@ function tokenizeLine(line: string): Token[] {
   }
 
   const sectionMatch = line.match(
-    /^(\s*(?:\.\s*)?)([A-Za-z_][A-Za-z0-9_]*)(:)/,
+    /^(\s*(?:\.\s*)?)([A-Za-z_][A-Za-z0-9_]*)(\??:)/,
   );
   if (sectionMatch) {
     const [, prefix, label, colon] = sectionMatch;
@@ -161,6 +164,19 @@ function tokenizeInline(text: string, insideString = false): Token[] {
       });
       index = end;
       continue;
+    }
+
+    if (char === "<" && text[index - 1] !== "<") {
+      const angleMatch = /^<([A-Za-z_][A-Za-z0-9_.-]*)>/.exec(
+        text.slice(index),
+      );
+      if (angleMatch && text[index + angleMatch[0].length] !== ">") {
+        tokens.push({ kind: "punctuation", text: "<" });
+        tokens.push({ kind: "metavar", text: angleMatch[1] });
+        tokens.push({ kind: "punctuation", text: ">" });
+        index += angleMatch[0].length;
+        continue;
+      }
     }
 
     const operator = operatorAt(text, index);

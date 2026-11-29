@@ -84,6 +84,11 @@
   font-weight: 650;
 }
 
+.metavar {
+  color: var(--syntax-placeholder);
+  font-style: italic;
+}
+
 .operator {
   color: var(--syntax-operator);
 }

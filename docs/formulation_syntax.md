@@ -805,7 +805,7 @@ RefinedCommandExpression ::=
 
 RefinedLeft ::= [RawChain "."] "(" RefinedExpressionPart ("," RefinedExpressionPart)* ")"
 RefinedExpressionPart ::= RawChain CommandExpressionTail*
-RefinedTail ::= "[[" Name "]]" | RawChain
+RefinedTail ::= RawChain
 ```
 
 Rules:
@@ -818,7 +818,7 @@ Rules:
 
 Examples:
 
-- `\(f)::[[g]]`
+- `\(f)::g`
 - `\prefix.(left, right:at{x})::tail{A}(x)`
 
 ### Refined command headers
@@ -831,7 +831,7 @@ RefinedCommandHeader ::=
 
 RefinedHeaderLeft ::= [RawChain "."] "(" RefinedHeaderPart ("," RefinedHeaderPart)* ")"
 RefinedHeaderPart ::= RawChain CommandHeaderTail*
-RefinedTail ::= "[[" Name "]]" | RawChain
+RefinedTail ::= RawChain
 
 CurlyHeadingArgs ::= "{" (FormOrDeclaration ("," FormOrDeclaration)* | VariadicParameter) "}"
 VariadicParameter ::= Name "..." Name?
@@ -1387,7 +1387,7 @@ IsViaStatement ::= IsStatement " via " FormOrDeclaration
 ### Refined command helpers
 
 ```text
-RefinedTail ::= "[[" Name "]]" | RawChain
+RefinedTail ::= RawChain
 
 RefinedExpressionPart ::= RawChain CommandExpressionTail
 RefinedHeaderPart ::= RawChain CommandHeaderTail

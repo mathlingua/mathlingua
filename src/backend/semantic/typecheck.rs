@@ -2356,7 +2356,7 @@ fn collect_refinement_extension_rules(
         return;
     }
 
-    for target in refinement_extension_targets_from_declaration(&specifies.argument) {
+    for target in refinement_extension_targets_from_refines(group, &specifies.argument) {
         registry
             .refinement_extension_rules
             .push(RefinementExtensionRule {
@@ -2368,23 +2368,26 @@ fn collect_refinement_extension_rules(
     }
 }
 
-fn refinement_extension_targets_from_declaration(
+fn refinement_extension_targets_from_refines(
+    group: &RefinesGroup,
     statement: &DeclarationStatement,
 ) -> Vec<RefinementExtensionTarget> {
-    match &statement.relation {
-        Some(DeclarationRelation::Is(TypeExpression::RefinedCommand(command)))
-            if matches!(command.refined_tail, RefinedTail::Name { .. }) =>
-        {
-            vec![RefinementExtensionTarget::DynamicRefinedIs {
-                subject: primary_subject_key(&statement.subject),
-                command: command.clone(),
-            }]
-        }
-        _ => facts_from_declaration_statement(statement)
-            .into_iter()
-            .map(RefinementExtensionTarget::Fact)
-            .collect(),
+    if !matches!(group.refinement_kind, Some(RefinementKind::Implicit))
+        && let CommandHeader::Refined(refined_header) = &group.heading
+        && let Some(DeclarationRelation::Is(TypeExpression::RefinedCommand(command))) =
+            &statement.relation
+        && key_for_refined_command_base(command) == key_for_refined_header_base(refined_header)
+    {
+        return vec![RefinementExtensionTarget::DynamicRefinedIs {
+            subject: primary_subject_key(&statement.subject),
+            command: command.clone(),
+        }];
     }
+
+    facts_from_declaration_statement(statement)
+        .into_iter()
+        .map(RefinementExtensionTarget::Fact)
+        .collect()
 }
 
 fn declares_extends_parts(
@@ -5029,42 +5032,23 @@ fn check_refines_specifies(
         return;
     }
 
-    let Some(DeclarationRelation::Is(TypeExpression::RefinedCommand(command))) =
-        &specifies.argument.relation
-    else {
-        check_declaration_statement(
-            &specifies.argument,
-            context,
-            path,
-            locator,
-            registry,
-            event_log,
-        );
-        return;
-    };
-
-    if let RefinedTail::Name { name, .. } = &command.refined_tail {
-        if name != &refines_subject {
+    if let CommandHeader::Refined(refined_header) = &group.heading
+        && group.refinement_kind.is_none()
+        && let Some(DeclarationRelation::Is(TypeExpression::RefinedCommand(command))) =
+            &specifies.argument.relation
+    {
+        let expected_base = key_for_refined_header_base(refined_header);
+        let actual_base = key_for_refined_command_base(command);
+        if actual_base != expected_base {
             emit_error(
                 event_log,
                 path,
                 locator.locate_heading(&shape_for_header(&group.heading)),
-                "`[[...]]` in a `Refines` `specifies:` clause must name the `Refines:` subject",
+                format!(
+                    "`specifies:` in `Refines:` must use the exact base type `{expected_base}` from the `Refines:` heading (found `{actual_base}`)"
+                ),
             );
         }
-
-        check_is_subject(
-            &specifies.argument.subject,
-            context,
-            path,
-            locator,
-            event_log,
-        );
-        let active_command = active_refined_command_expression(command, context);
-        for expression in refined_command_expression_arguments(&active_command) {
-            check_expression(expression, context, path, locator, registry, event_log);
-        }
-        return;
     }
 
     check_declaration_statement(
@@ -24820,24 +24804,6 @@ fn key_for_refined_command_with_tail(
     }
     key.push_str("::");
     key.push_str(tail_text);
-    append_expression_args(&mut key, &command.head_args);
-    for tail in &command.tail {
-        key.push(':');
-        key.push_str(&format_chain(&tail.chain));
-        append_expression_args(&mut key, &tail.args);
-    }
-    for args in &command.paren_args {
-        key.push('(');
-        key.push_str(
-            &args
-                .expressions
-                .iter()
-                .map(key_for_expression)
-                .collect::<Vec<_>>()
-                .join(","),
-        );
-        key.push(')');
-    }
     key
 }
 
@@ -24860,7 +24826,6 @@ fn refined_command_signature_with_tail(
     }
     signature.push_str("::");
     signature.push_str(tail_text);
-    add_expression_tail(&mut signature, &mut arg_groups, &command.tail);
     signature
 }
 

@@ -5263,7 +5263,7 @@ when:
   existsUnique: x is \element
   suchThat:
   . x = x
-specifies: y is \(f)::[[g]]
+specifies: y is \(f)::g
 satisfies:
 . [logic.let]
   let: x is \element

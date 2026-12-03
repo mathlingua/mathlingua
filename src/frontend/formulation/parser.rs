@@ -794,26 +794,11 @@ pub(super) fn parse_refined_expression_part(
 
 /// Parses the target tail after a refined command's `::` separator.
 ///
-/// The tail can be either a bracketed name, written as `[[name]]`, or a command
-/// chain.  The function returns both the parsed tail and the unconsumed suffix
-/// so callers can continue parsing argument groups and colon tails.
+/// The tail is a command chain.  The function returns both the parsed tail and
+/// the unconsumed suffix so callers can continue parsing argument groups and
+/// colon tails.
 pub(super) fn parse_refined_tail(input: &str) -> Result<(RefinedTail, &str), ParseError> {
     let input = input.trim_start();
-    if let Some(rest) = input.strip_prefix("[[") {
-        let end = rest
-            .find("]]")
-            .ok_or_else(|| ParseError::custom("unterminated refined tail name"))?;
-        let name = parse_name_token(&rest[..end])?;
-        let consumed = input.len() - rest[end + 2..].len();
-        return Ok((
-            RefinedTail::Name {
-                span: Span::new(0, consumed),
-                name,
-            },
-            &rest[end + 2..],
-        ));
-    }
-
     let (chain_text, rest) = split_prefix_by_delimiters(input, &['{', '(', ':']);
     Ok((RefinedTail::Chain(parse_chain(chain_text)?), rest))
 }
@@ -2112,11 +2097,7 @@ fn parse_infix_spec_header_body(
 > {
     if contains_top_level(input, "::") {
         let refined = parse_refined_command_header(&format!("\\{}", input.trim()))?;
-        let RefinedTail::Chain(chain) = refined.refined_tail else {
-            return Err(ParseError::custom(
-                "refined spec-infix headers must refine a command chain",
-            ));
-        };
+        let RefinedTail::Chain(chain) = refined.refined_tail;
         if !refined.paren_args.is_empty() {
             return Err(ParseError::custom(
                 "refined spec-infix headers do not accept parenthesized arguments",
@@ -2153,11 +2134,7 @@ fn parse_infix_spec_header_body(
 fn parse_infix_spec_expression_body(input: &str, predicate: bool) -> Result<InfixSpec, ParseError> {
     if contains_top_level(input, "::") {
         let refined = parse_refined_command_expression(&format!("\\{}", input.trim()))?;
-        let RefinedTail::Chain(chain) = refined.refined_tail else {
-            return Err(ParseError::custom(
-                "refined spec-infix expressions must refine a command chain",
-            ));
-        };
+        let RefinedTail::Chain(chain) = refined.refined_tail;
         if !refined.paren_args.is_empty() {
             return Err(ParseError::custom(
                 "refined spec-infix expressions do not accept parenthesized arguments",
@@ -5009,12 +4986,12 @@ mod tests {
     #[test]
     fn parses_refined_command_headers() {
         let header =
-            parse_command_header(r#"\(f)::[[g]]"#).expect("expected refined command header");
+            parse_command_header(r#"\(f)::g"#).expect("expected refined command header");
 
         match header {
             CommandHeader::Refined(header) => {
                 assert_eq!(header.parts.len(), 1);
-                assert!(matches!(header.refined_tail, RefinedTail::Name { .. }));
+                assert!(matches!(header.refined_tail, RefinedTail::Chain(_)));
             }
             other => panic!("expected refined command header, got {other:?}"),
         }
@@ -6799,7 +6776,7 @@ mod tests {
 
     #[test]
     fn parses_refined_is_statements() {
-        let item = parse_is_or_refined_statement_spec(r#"x_, y_ is \(f)::[[g]]"#)
+        let item = parse_is_or_refined_statement_spec(r#"x_, y_ is \(f)::g"#)
             .expect("expected refined is statement");
 
         match item {
@@ -6812,6 +6789,12 @@ mod tests {
             }
             other => panic!("expected refined is statement, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn rejects_double_bracket_refined_tail() {
+        assert!(parse_is_or_refined_statement_spec(r#"f is \(injective)::[[f]]"#).is_err());
+        assert!(parse_command_header(r#"\(f)::[[g]]"#).is_err());
     }
 
     // ===============================[ refinements ]=====================================
@@ -6830,16 +6813,12 @@ mod tests {
                     .expect("expected refined header prefix chain");
                 assert_eq!(prefix_chain.parts.len(), 2);
                 assert_eq!(header.parts.len(), 2);
-                match header.refined_tail {
-                    RefinedTail::Chain(chain) => {
-                        assert_eq!(chain.parts.len(), 2);
-                        assert!(matches!(
-                            chain.parts[1],
-                            ChainPart::Alias(ref name) if name == "tail"
-                        ));
-                    }
-                    other => panic!("expected chain refined tail, got {other:?}"),
-                }
+                let RefinedTail::Chain(chain) = header.refined_tail;
+                assert_eq!(chain.parts.len(), 2);
+                assert!(matches!(
+                    chain.parts[1],
+                    ChainPart::Alias(ref name) if name == "tail"
+                ));
                 assert_eq!(header.head_args.len(), 1);
                 assert_eq!(header.tail.len(), 1);
                 assert_eq!(header.paren_args.len(), 1);
@@ -6863,12 +6842,8 @@ mod tests {
                         .expect("expected refined expression prefix chain");
                     assert_eq!(prefix_chain.parts.len(), 2);
                     assert_eq!(command.parts.len(), 2);
-                    match command.refined_tail {
-                        RefinedTail::Chain(chain) => {
-                            assert_eq!(chain.parts.len(), 2);
-                        }
-                        other => panic!("expected chain refined tail, got {other:?}"),
-                    }
+                    let RefinedTail::Chain(chain) = command.refined_tail;
+                    assert_eq!(chain.parts.len(), 2);
                     assert_eq!(command.head_args.len(), 1);
                     assert_eq!(command.tail.len(), 1);
                     assert_eq!(command.paren_args.len(), 1);
@@ -6975,7 +6950,7 @@ mod tests {
 
     #[test]
     fn rejects_refined_command_headers_as_expression_alias_lhs_values() {
-        let error = parse_expression_alias(r#"\(f)::[[g]] :=> x"#)
+        let error = parse_expression_alias(r#"\(f)::g :=> x"#)
             .expect_err("expected refined command alias lhs to be rejected");
 
         assert_eq!(

@@ -6,6 +6,6 @@
 
 \foo:?baz{A}:?bar{B}
 
-\(f)::[[g]]
+\(f)::g
 
 \logic.$prefix.(f:on{A}, g:to{B})::target.$tail{C}:via{D}(E, F)

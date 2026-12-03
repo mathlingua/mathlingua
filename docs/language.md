@@ -971,11 +971,18 @@ The refined operator can then be used in declarations and expressions:
 . X' \:(nonempty)::subset:/ X
 ```
 
-Inside a `Refines:` `specifies:` section, `[[subject]]` denotes the base type
-from the enclosing refined heading, including its parameters. Thus, under
-`[\(bijective)::function:?on{A}:?to{B}]`, the type
-`\(injective, surjective)::[[f]]` is displayed as an injective and surjective
-function on `A` to `B`.
+Inside a `Refines:` `specifies:` section for the refined subject, `is` must repeat the
+exact base type from after `::` in the enclosing refined heading (with `?`
+optionality markers omitted). Semantically, this still adapts dynamically to
+the subject's actual type (including subtypes). Thus, under
+`[\(bijective)::function:?on{A}:?to{B}]`, writing
+`specifies: f is \(injective, surjective)::function:on{A}:to{B}` means `f` is
+injective and surjective of its type—so if `f is \(bijective)::real.function`
+(where `\real.function` is a subtype of `\function:on{A}:to{B}`), it implies
+`f is \(injective, surjective)::real.function`. For destructured tuple
+components (such as `X` in `Refines: G ::= (X, *, e)`), `specifies:` may
+likewise refine the component's inherited base type (for example,
+`X is \(finite)::set`), which also propagates to subtypes of the refined type.
 
 An explicit refined spec-infix definition is not required when the refinement
 is inherited through the type the base operator extends. If `\:subset:/`

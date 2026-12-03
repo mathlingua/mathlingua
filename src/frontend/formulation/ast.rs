@@ -378,7 +378,6 @@ pub struct RefinedHeaderPart {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefinedTail {
     Chain(Chain),
-    Name { span: Span, name: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

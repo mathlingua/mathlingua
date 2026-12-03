@@ -436,40 +436,6 @@ pub(in crate::backend::view) fn render_refines_section_latex(
     Some(command_reference_latex(&base_signature, full_statement, registry))
 }
 
-/// Renders a `Refines:` group's `specifies:` statement with `[[subject]]`
-/// resolved to the base type named by the enclosing refined heading.
-///
-/// Unlike an ordinary formulation, the dynamic refined tail is meaningful only
-/// in that group: in `\(injective)::[[f]]` under a refinement of
-/// `\function:?on{A}:?to{B}`, `[[f]]` denotes that parameterized function type.
-pub(in crate::backend::view) fn render_refines_specifies_latex(
-    text: &str,
-    heading: &str,
-    registry: &RenderRegistry,
-) -> Option<String> {
-    let statement = parse_refined_declaration_statement(text).ok()?;
-    let DeclarationRelation::Is(TypeExpression::RefinedCommand(command)) =
-        statement.relation.as_ref()?
-    else {
-        return None;
-    };
-    if !matches!(command.refined_tail, RefinedTail::Name { .. }) {
-        return None;
-    }
-
-    let header = parse_command_header(heading).ok()?;
-    let CommandHeader::Refined(refined_header) = &header else {
-        return None;
-    };
-    let mut target = statement.clone();
-    target.relation = None;
-    Some(format!(
-        "{} \\textrm{{ is }} {}",
-        render_declaration_statement(&target, registry),
-        render_dynamic_refined_command_called(command, &header, refined_header, registry),
-    ))
-}
-
 pub(super) fn render_refines_group_heading_latex(
     header: &CommandHeader,
     _refines_argument: Option<&str>,

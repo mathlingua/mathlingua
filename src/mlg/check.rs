@@ -4283,7 +4283,7 @@ then:
 
     [\(bijective)::function]
     Refines: f(x__)
-    specifies: f is \(injective, surjective)::[[f]]
+    specifies: f is \(injective, surjective)::function
     Appendix:
     . adjective: "bijective"
 
@@ -4299,6 +4299,188 @@ then:
         let result = check_in(
             temp_dir.path(),
             &[PathBuf::from("dynamic-refined-base.mlg")],
+            &mut event_log,
+        );
+
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+    }
+
+    #[test]
+    fn check_parameterized_refines_specifies_uses_exact_base_and_propagates_to_subtype() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("param-refines-base.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+    Declares: X
+    Appendix:
+    . written: "\operatorname{set}"
+
+    [\reals]
+    Defines: R is \set
+    Appendix:
+    . written: "\mathbb{R}"
+
+    [\function:?on{A}:?to{B}]
+    Declares: f(x__)
+    when: A, B is \set
+    Appendix:
+    . written: "\operatorname{function}"
+
+    [\real.function]
+    Declares: f(x__)
+    extends: f is \function:on{\reals}:to{\reals}
+    Appendix:
+    . written: "\operatorname{realFunction}"
+
+    [\(injective)::function:?on{A}:?to{B}]
+    Refines: f(x__)
+    when: A, B is \set
+    Appendix:
+    . adjective: "injective"
+
+    [\(surjective)::function:?on{A}:?to{B}]
+    Refines: f(x__)
+    when: A, B is \set
+    Appendix:
+    . adjective: "surjective"
+
+    [\(bijective)::function:?on{A}:?to{B}]
+    Refines: f(x__)
+    when: A, B is \set
+    specifies: f is \(injective, surjective)::function:on{A}:to{B}
+    Appendix:
+    . adjective: "bijective"
+
+    Theorem:
+    given: f is \real.function
+    where: f is? \(bijective)::real.function
+    then: f is? \(injective)::real.function
+    "#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("param-refines-base.mlg")],
+            &mut event_log,
+        );
+
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+    }
+
+    #[test]
+    fn check_rejects_refines_specifies_with_mismatched_base_type() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("mismatched-refines-base.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+    Declares: X
+    Appendix:
+    . written: "\operatorname{set}"
+
+    [\function]
+    Declares: f(x__)
+    Appendix:
+    . written: "\operatorname{function}"
+
+    [\(injective)::set]
+    Refines: X
+    Appendix:
+    . adjective: "injective"
+
+    [\(bijective)::function]
+    Refines: f(x__)
+    specifies: f is \(injective)::set
+    Appendix:
+    . adjective: "bijective"
+    "#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("mismatched-refines-base.mlg")],
+            &mut event_log,
+        );
+
+        assert!(
+            user_events(&event_log)
+                .iter()
+                .any(|event| event.as_message().is_some_and(|message| {
+                    message
+                        .message
+                        .contains("must use the exact base type `\\function`")
+                })),
+            "expected mismatched base type error: {:#?}",
+            user_events(&event_log)
+        );
+    }
+
+    #[test]
+    fn check_tuple_component_refinement_propagates_to_subtype() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("tuple-refines-subtype.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+    Declares: X
+    Appendix:
+    . written: "\operatorname{set}"
+
+    [\(finite)::set]
+    Refines: X
+    Appendix:
+    . adjective: "finite"
+
+    [\group]
+    Declares: G ::= (X, e)
+    specifies:
+    . X is \set
+    . e is \set
+    Appendix:
+    . written: "\operatorname{group}"
+
+    [\cool.group]
+    Declares: G ::= (X, e)
+    extends: G is \group
+    specifies:
+    . X is \set
+    . e is \set
+    Appendix:
+    . written: "\operatorname{coolGroup}"
+
+    [\(finite)::group]
+    Refines: G ::= (X, e)
+    specifies: X is \(finite)::set
+    Appendix:
+    . adjective: "finite"
+
+    Theorem:
+    given: G ::= (X, e) is \(finite)::cool.group
+    then: X is? \(finite)::set
+    "#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("tuple-refines-subtype.mlg")],
             &mut event_log,
         );
 
@@ -4390,7 +4572,7 @@ then:
     [\(injective)::bounded.function]
     Refines: f(x__)
     implicitly:
-    specifies: f is \(injective)::[[f]]
+    specifies: f is \(injective)::bounded.function
     Appendix:
     . adjective: "injective"
     "#,
@@ -4445,7 +4627,7 @@ then:
     [\(injective)::bounded.function]
     Refines: f(x__)
     implicitly:
-    specifies: f is \(injective)::[[f]]
+    specifies: f is \(injective)::bounded.function
     satisfies:
     . forAll: x__
       then: f(x__) = f(x__)
@@ -4503,7 +4685,7 @@ then:
     [\(injective)::bounded.function]
     Refines: f(x__)
     explicitly:
-    specifies: f is \(injective)::[[f]]
+    specifies: f is \(injective)::bounded.function
     satisfies:
     . forAll: x__
       then: f(x__) = f(x__)
@@ -4557,7 +4739,7 @@ then:
     [\(injective)::bounded.function]
     Refines: f(x__)
     explicitly:
-    specifies: f is \(injective)::[[f]]
+    specifies: f is \(injective)::bounded.function
     Appendix:
     . adjective: "injective"
     "#,
@@ -4605,7 +4787,7 @@ then:
     [\(injective)::bounded.function]
     Refines: f(x__)
     implicitly: f
-    specifies: f is \(injective)::[[f]]
+    specifies: f is \(injective)::bounded.function
     Appendix:
     . adjective: "injective"
     "#,
@@ -4654,7 +4836,7 @@ then:
     Refines: f(x__)
     implicitly:
     explicitly:
-    specifies: f is \(injective)::[[f]]
+    specifies: f is \(injective)::bounded.function
     Appendix:
     . adjective: "injective"
     "#,
@@ -4699,7 +4881,7 @@ then:
     [\(injective)::function]
     Refines: f(x__)
     implicitly:
-    specifies: f is \(injective)::[[f]]
+    specifies: f is \(injective)::function
     Appendix:
     . adjective: "injective"
     "#,

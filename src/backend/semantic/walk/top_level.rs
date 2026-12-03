@@ -82,9 +82,7 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
             walk_optional_is_or_specs(&group.using, visit);
             walk_optional_clauses(&group.when, visit);
             walk_optional_clauses(&group.assuming, visit);
-            if let Some(section) = &group.specifies
-                && !declaration_has_dynamic_refined_tail(&section.argument)
-            {
+            if let Some(section) = &group.specifies {
                 walk_declaration_statement(&section.argument, visit);
             }
             walk_optional_clauses(&group.satisfies, visit);
@@ -256,12 +254,4 @@ fn walk_declares_target(target: &DeclaresTarget, visit: &mut impl FnMut(&Signatu
         DeclaresTarget::Form(form) => walk_form_or_declaration(form, visit),
         DeclaresTarget::Declaration(statement) => walk_declaration_statement(statement, visit),
     }
-}
-
-fn declaration_has_dynamic_refined_tail(statement: &DeclarationStatement) -> bool {
-    matches!(
-        &statement.relation,
-        Some(DeclarationRelation::Is(TypeExpression::RefinedCommand(command)))
-            if matches!(command.refined_tail, RefinedTail::Name { .. })
-    )
 }

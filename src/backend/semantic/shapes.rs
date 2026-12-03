@@ -671,8 +671,19 @@ pub(super) fn format_chain_part(part: &ChainPart) -> String {
 pub(super) fn format_refined_tail(tail: &RefinedTail) -> String {
     match tail {
         RefinedTail::Chain(chain) => format_chain(chain),
-        RefinedTail::Name { name, .. } => name.clone(),
     }
+}
+
+pub(super) fn key_for_refined_header_base(command: &RefinedCommandHeader) -> String {
+    let mut key = format!("\\{}", format_refined_tail(&command.refined_tail));
+    append_heading_curly_key_groups(&mut key, &command.head_args);
+    for tail in &command.tail {
+        key.push(':');
+        key.push_str(&format_chain(&tail.chain));
+        append_heading_curly_key_groups(&mut key, &tail.args);
+    }
+    append_heading_paren_key_groups(&mut key, &command.paren_args);
+    key
 }
 
 pub(super) fn format_arg_groups(groups: &[ArgGroupShape]) -> String {

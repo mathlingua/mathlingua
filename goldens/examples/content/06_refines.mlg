@@ -1,6 +1,6 @@
 -- `Refines` defines adjective-refined commands on existing types and
 -- spec-infix relations, including `implicitly:`/`explicitly:` markers and
--- composite `[[subject]]` refinements.
+-- composite refinements.
 
 
 -- Nonempty sets: at least one element belongs to `X`.
@@ -50,7 +50,7 @@ Id: "aeda535b-696d-426a-916c-da930f1d5d94"
 
 
 -- Injective, surjective, and bijective functions, demonstrating composite
--- refinement with `[[f]]` in `specifies:`.
+-- refinement in `specifies:`.
 [\(injective)::function:on{A}:to{B}]
 Refines: f(x__)
 when: A, B is \set
@@ -79,7 +79,7 @@ Id: "f1a2b3c4-4444-4aaa-8bbb-000000000002"
 [\(bijective)::function:on{A}:to{B}]
 Refines: f(x__)
 when: A, B is \set
-specifies: f is \(injective, surjective)::[[f]]
+specifies: f is \(injective, surjective)::function:on{A}:to{B}
 Appendix:
 . adjective: "bijective"
 Id: "f1a2b3c4-4444-4aaa-8bbb-000000000003"

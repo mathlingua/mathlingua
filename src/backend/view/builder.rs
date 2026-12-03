@@ -6,7 +6,7 @@ use super::render::{
     RenderRegistry, build_linked_render_registry, definition_reference_keys_for_heading,
     join_title_parts, render_documented_text_latex, render_formulation_latex,
     render_group_heading_latex, render_group_parameter_destructurings,
-    render_refines_section_latex, render_refines_specifies_latex, render_resource_reference,
+    render_refines_section_latex, render_resource_reference,
     render_scoped_text_markdown, render_scoped_text_markdown_with_labels,
     render_writing_alias_latex, resolve_topic_heading_latex, writing_alias_override,
 };
@@ -891,13 +891,6 @@ fn render_section_inline_latex(
     if label == "Refines"
         && let Some(latex) =
             group_heading.and_then(|heading| render_refines_section_latex(text, heading, registry))
-    {
-        return Some(latex);
-    }
-
-    if label == "specifies"
-        && let Some(latex) = group_heading
-            .and_then(|heading| render_refines_specifies_latex(text, heading, registry))
     {
         return Some(latex);
     }

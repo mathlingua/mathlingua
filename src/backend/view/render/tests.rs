@@ -1,7 +1,7 @@
 use super::{
     build_render_registry, render_documented_text_latex, render_formulation_latex,
     render_group_heading_latex, render_group_parameter_destructurings,
-    render_refines_section_latex, render_refines_specifies_latex,
+    render_refines_section_latex,
 };
 use crate::events::EventLog;
 use crate::frontend::{
@@ -998,7 +998,7 @@ Appendix:
 }
 
 #[test]
-fn renders_dynamic_refined_tail_as_the_enclosing_refines_base() {
+fn renders_explicit_refined_base_in_refines_specifies() {
     let registry = registry_for(
         r#"[\function:?on{A}:?to{B}]
 Declares: f(x__) ::= y_
@@ -1022,9 +1022,8 @@ Appendix:
     );
 
     assert_eq!(
-        render_refines_specifies_latex(
-            r#"f is \(injective, surjective)::[[f]]"#,
-            r#"\(bijective)::function:?on{A}:?to{B}"#,
+        render_formulation_latex(
+            r#"f is \(injective, surjective)::function:on{A}:to{B}"#,
             &registry,
         ),
         Some(

@@ -308,7 +308,6 @@ pub(super) fn add_expression_tail_signature(
 pub(super) fn refined_tail_signature(tail: &RefinedTail) -> String {
     match tail {
         RefinedTail::Chain(chain) => format_chain(chain),
-        RefinedTail::Name { name, .. } => name.clone(),
     }
 }
 

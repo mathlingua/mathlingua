@@ -45,6 +45,8 @@ export function MarkdownInline({ text }: MarkdownTextProps) {
   return <>{parseInline(text)}</>;
 }
 
+type TableAlignment = "left" | "center" | "right" | null;
+
 type MarkdownBlock =
   | {
       kind: "paragraph";
@@ -67,6 +69,12 @@ type MarkdownBlock =
   | {
       kind: "math";
       latex: string;
+    }
+  | {
+      kind: "table";
+      headers: string[];
+      alignments: TableAlignment[];
+      rows: string[][];
     };
 
 function MarkdownBlock({
@@ -119,7 +127,46 @@ function MarkdownBlock({
       );
     case "math":
       return <KatexMath displayMode latex={block.latex} />;
+    case "table":
+      return (
+        <div className={styles.markdownTableWrap}>
+          <table className={styles.markdownTable}>
+            <thead>
+              <tr>
+                {block.headers.map((cell, cellIndex) => (
+                  <th
+                    key={cellIndex}
+                    style={tableCellStyle(block.alignments[cellIndex])}
+                  >
+                    {parseInline(cell)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {row.map((cell, cellIndex) => (
+                    <td
+                      key={cellIndex}
+                      style={tableCellStyle(block.alignments[cellIndex])}
+                    >
+                      {parseInline(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
   }
+}
+
+function tableCellStyle(
+  alignment: TableAlignment,
+): { textAlign: "left" | "center" | "right" } | undefined {
+  return alignment ? { textAlign: alignment } : undefined;
 }
 
 function handleReferenceClick(
@@ -230,8 +277,18 @@ function parseBlocks(text: string): MarkdownBlock[] {
         if (!item) {
           break;
         }
-        items.push(item[1]);
+        const itemLines = [item[1]];
         index += 1;
+        while (
+          index < lines.length &&
+          lines[index].trim() !== "" &&
+          !startsBlock(lines[index]) &&
+          !startsTable(lines, index)
+        ) {
+          itemLines.push(lines[index].trim());
+          index += 1;
+        }
+        items.push(itemLines.join(" "));
       }
       blocks.push({ kind: "unordered_list", items });
       continue;
@@ -244,16 +301,54 @@ function parseBlocks(text: string): MarkdownBlock[] {
         if (!item) {
           break;
         }
-        items.push(item[1]);
+        const itemLines = [item[1]];
         index += 1;
+        while (
+          index < lines.length &&
+          lines[index].trim() !== "" &&
+          !startsBlock(lines[index]) &&
+          !startsTable(lines, index)
+        ) {
+          itemLines.push(lines[index].trim());
+          index += 1;
+        }
+        items.push(itemLines.join(" "));
       }
       blocks.push({ kind: "ordered_list", items });
       continue;
     }
 
+    if (index + 1 < lines.length) {
+      const headers = splitTableRow(lines[index]);
+      const alignments = headers
+        ? parseTableDelimiterRow(lines[index + 1], headers.length)
+        : null;
+      if (headers && alignments) {
+        index += 2;
+        const rows: string[][] = [];
+        while (index < lines.length && lines[index].trim() !== "") {
+          if (startsBlock(lines[index])) {
+            break;
+          }
+          const cells = splitTableRow(lines[index]);
+          if (!cells) {
+            break;
+          }
+          const normalized = headers.map((_, col) => cells[col] ?? "");
+          rows.push(normalized);
+          index += 1;
+        }
+        blocks.push({ kind: "table", headers, alignments, rows });
+        continue;
+      }
+    }
+
     const paragraphLines: string[] = [];
     while (index < lines.length && lines[index].trim() !== "") {
-      if (startsBlock(lines[index]) && paragraphLines.length > 0) {
+      if (
+        (startsBlock(lines[index]) || startsTable(lines, index)) &&
+        paragraphLines.length > 0
+      ) {
         break;
       }
       paragraphLines.push(lines[index].trim());
@@ -266,6 +361,118 @@ function parseBlocks(text: string): MarkdownBlock[] {
   }
 
   return blocks;
+}
+
+function startsTable(lines: string[], index: number): boolean {
+  if (index + 1 >= lines.length) {
+    return false;
+  }
+  const headers = splitTableRow(lines[index]);
+  return Boolean(
+    headers && parseTableDelimiterRow(lines[index + 1], headers.length),
+  );
+}
+
+function splitTableRow(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed.includes("|")) {
+    return null;
+  }
+
+  const cells: string[] = [];
+  let current = "";
+  let inMath = false;
+  let codeTicks = 0;
+  let sawPipe = false;
+
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i];
+
+    if (ch === "`") {
+      let run = 1;
+      while (i + run < trimmed.length && trimmed[i + run] === "`") {
+        run += 1;
+      }
+      current += trimmed.slice(i, i + run);
+      if (codeTicks === 0) {
+        codeTicks = run;
+      } else if (codeTicks === run) {
+        codeTicks = 0;
+      }
+      i += run - 1;
+      continue;
+    }
+
+    if (codeTicks === 0 && ch === "$" && trimmed[i - 1] !== "\\") {
+      inMath = !inMath;
+      current += ch;
+      continue;
+    }
+
+    if (codeTicks === 0 && !inMath && ch === "\\" && trimmed[i + 1] === "|") {
+      current += "|";
+      i += 1;
+      continue;
+    }
+
+    if (codeTicks === 0 && !inMath && ch === "|") {
+      sawPipe = true;
+      cells.push(current.trim());
+      current = "";
+      continue;
+    }
+
+    current += ch;
+  }
+
+  if (!sawPipe) {
+    return null;
+  }
+
+  cells.push(current.trim());
+
+  if (trimmed.startsWith("|") && cells.length > 0 && cells[0] === "") {
+    cells.shift();
+  }
+  if (
+    trimmed.endsWith("|") &&
+    !trimmed.endsWith("\\|") &&
+    cells.length > 0 &&
+    cells[cells.length - 1] === ""
+  ) {
+    cells.pop();
+  }
+
+  return cells.length > 0 ? cells : null;
+}
+
+function parseTableDelimiterRow(
+  line: string,
+  expectedColumns: number,
+): TableAlignment[] | null {
+  const cells = splitTableRow(line);
+  if (!cells || cells.length !== expectedColumns) {
+    return null;
+  }
+
+  const alignments: TableAlignment[] = [];
+  for (const cell of cells) {
+    if (!/^:?-{1,}:?$/.test(cell)) {
+      return null;
+    }
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right) {
+      alignments.push("center");
+    } else if (left) {
+      alignments.push("left");
+    } else if (right) {
+      alignments.push("right");
+    } else {
+      alignments.push(null);
+    }
+  }
+  return alignments;
 }
 
 function startsBlock(line: string): boolean {
@@ -297,14 +504,29 @@ function parseInline(text: string): ReactNode[] {
     }
 
     if (text[index] === "`") {
-      const end = text.indexOf("`", index + 1);
+      let tickCount = 1;
+      while (
+        index + tickCount < text.length &&
+        text[index + tickCount] === "`"
+      ) {
+        tickCount += 1;
+      }
+      const delimiter = "`".repeat(tickCount);
+      const end = text.indexOf(delimiter, index + tickCount);
       if (end !== -1) {
+        let codeText = text.slice(index + tickCount, end);
+        if (
+          tickCount > 1 &&
+          codeText.length >= 2 &&
+          codeText.startsWith(" ") &&
+          codeText.endsWith(" ")
+        ) {
+          codeText = codeText.slice(1, -1);
+        }
         nodes.push(
-          <code key={nodes.length}>
-            {decodeHtmlEntities(text.slice(index + 1, end))}
-          </code>,
+          <code key={nodes.length}>{decodeHtmlEntities(codeText)}</code>,
         );
-        index = end + 1;
+        index = end + tickCount;
         continue;
       }
     }

@@ -23,7 +23,8 @@
 .markdownPre,
 .markdown > pre,
 .markdownMlgCode,
-.markdownBlockMath {
+.markdownBlockMath,
+.markdownTableWrap {
   margin: 0;
 }
 
@@ -39,7 +40,22 @@
 .markdown p + .markdownPre,
 .markdown p + pre,
 .markdownMlgCode + p,
-.markdown p + .markdownMlgCode {
+.markdown p + .markdownMlgCode,
+.markdownTableWrap + p,
+.markdown p + .markdownTableWrap,
+.markdownTableWrap + ul,
+.markdown ul + .markdownTableWrap,
+.markdownTableWrap + ol,
+.markdown ol + .markdownTableWrap,
+.markdownTableWrap + .markdownPre,
+.markdownPre + .markdownTableWrap,
+.markdownTableWrap + pre,
+.markdown > pre + .markdownTableWrap,
+.markdownTableWrap + .markdownMlgCode,
+.markdownMlgCode + .markdownTableWrap,
+.markdownTableWrap + .markdownBlockMath,
+.markdownBlockMath + .markdownTableWrap,
+.markdownTableWrap + .markdownTableWrap {
   margin-top: var(--viewer-spacing-prose-paragraph-gap, 1rem);
 }
 
@@ -109,7 +125,9 @@
 
 .markdownPre,
 .markdown > pre {
-  overflow: auto;
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: visible;
   padding: 0.75rem 0.85rem;
   border-radius: var(--radius-code-block);
   background: var(--surface-alt);
@@ -133,6 +151,7 @@
   margin-right: auto;
   margin-left: auto;
   overflow-x: auto;
+  overflow-y: visible;
   padding: 1rem 1.2rem;
   border: var(--card-border-width) solid var(--line);
   border-radius: var(--radius-code-block);
@@ -142,7 +161,9 @@
 }
 
 .markdownMlgCode pre {
-  max-height: min(36rem, 70vh);
+  max-height: none;
+  overflow-x: auto;
+  overflow-y: visible;
   padding: 0;
   border: none;
   background: transparent;
@@ -160,6 +181,41 @@
   font-family: inherit;
   font-size: inherit;
   line-height: inherit;
+}
+
+.markdownTableWrap {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.markdownTable {
+  width: 100%;
+  border-collapse: collapse;
+  border: var(--card-border-width, 1px) solid var(--line);
+  border-radius: var(--radius-code-block);
+  background: var(--card-bg);
+  font-size: calc(0.95rem * var(--viewer-font-scale, 1));
+  line-height: 1.5;
+}
+
+.markdownTable th,
+.markdownTable td {
+  padding: 0.55rem 0.8rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.markdownTable thead th {
+  border-bottom: 2px solid var(--line-strong, var(--line));
+  background: var(--surface-alt);
+  color: var(--prose-heading-color, var(--ink));
+  font-weight: 600;
+}
+
+.markdownTable tbody tr:last-child td {
+  border-bottom: none;
 }
 
 @media (max-width: 520px) {
@@ -188,6 +244,20 @@
   .markdownMlgCode {
     padding: 0.85rem 0.95rem;
     font-size: calc(0.92rem * var(--viewer-font-scale, 1));
+  }
+
+  .markdownMlgCode pre {
+    max-height: none;
+    overflow-y: visible;
+  }
+
+  .markdownTable {
+    font-size: calc(0.9rem * var(--viewer-font-scale, 1));
+  }
+
+  .markdownTable th,
+  .markdownTable td {
+    padding: 0.45rem 0.6rem;
   }
 
   .markdownBlockMath {

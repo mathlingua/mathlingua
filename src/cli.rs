@@ -7,14 +7,31 @@ use std::path::PathBuf;
 #[command(version, about, long_about = None)]
 #[command(arg_required_else_help = true)]
 pub struct Cli {
-    #[arg(long = "scope", value_enum, value_delimiter = ',', global = true)]
-    pub event_scopes: Vec<CliEventScope>,
+    #[arg(
+        long = "scope",
+        value_enum,
+        value_delimiter = ',',
+        global = true,
+        hide = true
+    )]
+    pub scopes: Vec<CliEventScope>,
 
-    #[arg(long = "level", value_enum, value_delimiter = ',', global = true)]
-    pub event_levels: Vec<CliEventLevel>,
+    #[arg(
+        long = "level",
+        value_enum,
+        value_delimiter = ',',
+        global = true,
+        hide = true
+    )]
+    pub levels: Vec<CliEventLevel>,
 
-    #[arg(long = "markers", global = true, default_value_t = false)]
-    pub event_markers: bool,
+    #[arg(
+        long = "show-markers",
+        global = true,
+        default_value_t = false,
+        hide = true
+    )]
+    pub show_markers: bool,
 
     #[command(subcommand)]
     pub command: Command,
@@ -22,21 +39,21 @@ pub struct Cli {
 
 impl Cli {
     pub fn event_filter(&self) -> EventFilter {
-        let scopes = if self.event_scopes.is_empty() {
+        let scopes = if self.scopes.is_empty() {
             vec![Scope::User]
         } else {
-            self.event_scopes.iter().copied().map(Into::into).collect()
+            self.scopes.iter().copied().map(Into::into).collect()
         };
-        let levels = if self.event_levels.is_empty() {
+        let levels = if self.levels.is_empty() {
             Level::all().to_vec()
         } else {
-            self.event_levels.iter().copied().map(Into::into).collect()
+            self.levels.iter().copied().map(Into::into).collect()
         };
 
         EventFilter::new()
             .with_scopes(scopes)
             .with_levels(levels)
-            .include_markers(self.event_markers)
+            .include_markers(self.show_markers)
     }
 }
 
@@ -79,22 +96,22 @@ pub enum Command {
     /// Check the collection for syntax and semantic errors
     Check(CheckArgs),
 
-    /// Delete the generated `docs/` directory (inverse of `export`)
+    /// Delete the generated docs directory (inverse of `export`)
     Clean,
 
     #[command(hide = true)]
     Debug,
 
-    /// Build a static documentation site into `docs/` (e.g. for GitHub Pages)
+    /// Build a static documentation site into docs
     Export(ExportArgs),
 
     #[command(hide = true)]
     Extract(ExtractArgs),
 
-    /// Reformat `.mlg` source files to the configured print margin
+    /// Reformat .mlg source files to the configured print margin
     Format(FormatArgs),
 
-    /// Scaffold a new collection here (`mlg.json` and a `content/` directory)
+    /// Scaffold a new collection here (mlg.json and a content/ directory)
     Init,
 
     #[command(hide = true)]
@@ -107,9 +124,11 @@ pub enum Command {
     Report(ReportArgs),
 
     /// Search items and definitions in the collection
+    #[command(hide = true)]
     Search(SearchArgs),
 
     /// Inspect the collection layout, table of contents, and items
+    #[command(hide = true)]
     Structure(StructureArgs),
 
     /// Print the Mathlingua version
@@ -491,19 +510,16 @@ mod tests {
             "user,system",
             "--level",
             "warning,error",
-            "--markers",
+            "--show-markers",
             "check",
         ]);
 
+        assert_eq!(cli.scopes, vec![CliEventScope::User, CliEventScope::System]);
         assert_eq!(
-            cli.event_scopes,
-            vec![CliEventScope::User, CliEventScope::System]
-        );
-        assert_eq!(
-            cli.event_levels,
+            cli.levels,
             vec![CliEventLevel::Warning, CliEventLevel::Error]
         );
-        assert!(cli.event_markers);
+        assert!(cli.show_markers);
     }
 
     #[test]

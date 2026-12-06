@@ -2,7 +2,7 @@
 name = "mlg"
 version = "1.0.0"
 edition = "2024"
-description = "Mathlingua command-line interface"
+description = "The Mathlingua command-line interface"
 
 [build-dependencies]
 lalrpop = "0.23.1"

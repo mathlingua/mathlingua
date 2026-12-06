@@ -1,5 +1,5 @@
+use super::{EventLocation, Level, Scope};
 use std::path::PathBuf;
-use super::{Audience, EventLocation, Level};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MessageStatus {
@@ -12,7 +12,7 @@ pub struct MessageEvent {
     pub message: String,
     pub location: Option<EventLocation>,
     pub level: Level,
-    pub audience: Audience,
+    pub scope: Scope,
     pub origin: Option<String>,
     pub(crate) status: Option<MessageStatus>,
 }
@@ -21,7 +21,7 @@ impl MessageEvent {
     pub fn new(
         message: impl Into<String>,
         level: Level,
-        audience: Audience,
+        scope: Scope,
         location: Option<EventLocation>,
         origin: Option<String>,
     ) -> Self {
@@ -29,7 +29,7 @@ impl MessageEvent {
             message: message.into(),
             location,
             level,
-            audience,
+            scope,
             origin,
             status: None,
         }

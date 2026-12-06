@@ -1134,7 +1134,7 @@ mod tests {
             .iter()
             .filter_map(|event| event.as_message())
             .filter(|message| {
-                message.audience == crate::events::Audience::User
+                message.scope == crate::events::Scope::User
                     && message.level == crate::events::Level::Log
             })
             .map(|message| message.message.clone())

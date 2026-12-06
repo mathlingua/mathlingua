@@ -1,6 +1,6 @@
 use super::{
-    Audience, Event, EventLocation, Level, MarkerEvent, MarkerId, MarkerPhase, MarkerRange,
-    MessageStatus,
+    Event, EventLocation, Level, MarkerEvent, MarkerId, MarkerPhase, MarkerRange, MessageStatus,
+    Scope,
 };
 use std::path::PathBuf;
 
@@ -71,7 +71,7 @@ impl EventLog {
         self.events
             .iter()
             .filter_map(Event::as_message)
-            .filter(|message| message.audience == Audience::User && message.level != Level::Log)
+            .filter(|message| message.scope == Scope::User && message.level != Level::Log)
             .count()
     }
 
@@ -162,9 +162,7 @@ impl EventLog {
         location: Option<EventLocation>,
         message: impl Into<String>,
     ) {
-        self.push(
-            Event::message(message, level, Audience::User, location).with_origin_option(origin),
-        );
+        self.push(Event::message(message, level, Scope::User, location).with_origin_option(origin));
     }
 
     pub fn system_log(&mut self, origin: Option<&str>, message: impl Into<String>) {

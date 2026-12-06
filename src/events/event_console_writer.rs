@@ -1,8 +1,8 @@
 use super::event_filter::{ColorMode, EventFilter};
 use super::event_log::EventLogListener;
 use super::{
-    Audience, Event, EventLocation, EventSpan, Level, MarkerEvent, MarkerPhase, MessageEvent,
-    MessageStatus,
+    Event, EventLocation, EventSpan, Level, MarkerEvent, MarkerPhase, MessageEvent, MessageStatus,
+    Scope,
 };
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -69,13 +69,13 @@ impl EventConsoleWriter {
 
     fn render_message(&self, event: &MessageEvent) -> RenderedEvent {
         let use_color = self.should_use_color();
-        let destination = if event.audience == Audience::User && event.level == Level::Log {
+        let destination = if event.scope == Scope::User && event.level == Level::Log {
             ConsoleDestination::Stdout
         } else {
             ConsoleDestination::Stderr
         };
 
-        let text = if event.audience == Audience::User && event.level == Level::Log {
+        let text = if event.scope == Scope::User && event.level == Level::Log {
             event.message.clone()
         } else {
             let prefix = self.render_prefix(event, use_color);
@@ -118,9 +118,9 @@ impl EventConsoleWriter {
             Level::Debug => style_label("debug", Style::Magenta, use_color),
         };
 
-        match event.audience {
-            Audience::User => level,
-            Audience::System => {
+        match event.scope {
+            Scope::User => level,
+            Scope::System => {
                 let origin = event
                     .origin
                     .as_deref()
@@ -365,7 +365,7 @@ fn display_relative_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::{ColorMode, EventConsoleWriter, EventFilter, clear_terminal, write_status};
-    use crate::events::{Audience, Event, EventLocation, EventSpan, Level, MessageStatus};
+    use crate::events::{Event, EventLocation, EventSpan, Level, MessageStatus, Scope};
     use std::path::Path;
 
     #[test]
@@ -386,7 +386,7 @@ mod tests {
                 &Event::message(
                     "Unexpected header: [duplicate]",
                     Level::Error,
-                    Audience::User,
+                    Scope::User,
                     Some(EventLocation::file(
                         "/repo/content/sets/example.mlg",
                         Some(EventSpan::row(3)),
@@ -405,7 +405,7 @@ mod tests {
     #[test]
     fn renders_system_events_with_origin_information() {
         let writer = EventConsoleWriter::new()
-            .with_filter(EventFilter::new().with_audiences(vec![Audience::System]))
+            .with_filter(EventFilter::new().with_scopes(vec![Scope::System]))
             .with_color_mode(ColorMode::Never);
         let rendered = writer
             .render(&Event::system_debug("Parsing file").with_origin("mlg_check"))
@@ -415,9 +415,9 @@ mod tests {
     }
 
     #[test]
-    fn filters_out_non_matching_audiences() {
+    fn filters_out_non_matching_scopes() {
         let writer = EventConsoleWriter::new()
-            .with_filter(EventFilter::new().with_audiences(vec![Audience::System]));
+            .with_filter(EventFilter::new().with_scopes(vec![Scope::System]));
 
         assert!(writer.render(&Event::user_log("Checked 1 file")).is_none());
     }

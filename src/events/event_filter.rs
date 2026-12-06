@@ -1,4 +1,4 @@
-use super::{Audience, Event, Level};
+use super::{Event, Level, Scope};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ColorMode {
@@ -10,7 +10,7 @@ pub enum ColorMode {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventFilter {
-    audiences: Vec<Audience>,
+    scopes: Vec<Scope>,
     levels: Vec<Level>,
     include_markers: bool,
 }
@@ -18,7 +18,7 @@ pub struct EventFilter {
 impl Default for EventFilter {
     fn default() -> Self {
         Self {
-            audiences: vec![Audience::User],
+            scopes: vec![Scope::User],
             levels: Level::all().to_vec(),
             include_markers: false,
         }
@@ -30,8 +30,8 @@ impl EventFilter {
         Self::default()
     }
 
-    pub fn with_audiences(mut self, audiences: Vec<Audience>) -> Self {
-        self.audiences = audiences;
+    pub fn with_scopes(mut self, scopes: Vec<Scope>) -> Self {
+        self.scopes = scopes;
         self
     }
 
@@ -48,7 +48,7 @@ impl EventFilter {
     pub(crate) fn matches(&self, event: &Event) -> bool {
         match event {
             Event::Message(message) => {
-                self.audiences.contains(&message.audience) && self.levels.contains(&message.level)
+                self.scopes.contains(&message.scope) && self.levels.contains(&message.level)
             }
             Event::Marker(_) => self.include_markers,
         }

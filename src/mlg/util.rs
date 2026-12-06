@@ -1,4 +1,4 @@
-use crate::events::{Audience, EventLog, Level};
+use crate::events::{EventLog, Level, Scope};
 
 pub(super) fn no_errors_since(event_log: &EventLog, starting_event_count: usize) -> bool {
     !event_log.events()[starting_event_count..]
@@ -15,7 +15,7 @@ pub(super) fn has_blocking_user_issues_since(
         .iter()
         .filter_map(|event| event.as_message())
         .any(|event| {
-            event.audience == Audience::User && matches!(event.level, Level::Error | Level::Debug)
+            event.scope == Scope::User && matches!(event.level, Level::Error | Level::Debug)
         })
 }
 
@@ -23,6 +23,6 @@ pub(super) fn user_issue_count_since(event_log: &EventLog, starting_event_count:
     event_log.events()[starting_event_count..]
         .iter()
         .filter_map(|event| event.as_message())
-        .filter(|event| event.audience == Audience::User && event.level != Level::Log)
+        .filter(|event| event.scope == Scope::User && event.level != Level::Log)
         .count()
 }

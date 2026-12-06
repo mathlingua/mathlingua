@@ -1,13 +1,13 @@
 use crate::backend::collection::{SourceCollection, find_collection_root};
 use crate::backend::config::load_config;
 use crate::backend::semantic::DocumentTypeInfo;
-use crate::events::{Audience, EventLocation, EventLog, EventLogListener, Level, MarkerRange};
+use crate::backend::view::RenderRegistry;
+use crate::events::{EventLocation, EventLog, EventLogListener, Level, MarkerRange, Scope};
 use crate::mlg::format::format_collection;
 use crate::mlg::util::{has_blocking_user_issues_since, no_errors_since, user_issue_count_since};
 use crate::mlg::watch::SourceWatcher;
 use serde::Serialize;
 use serde_json::{Value, json};
-use crate::backend::view::RenderRegistry;
 use std::path::{Path, PathBuf};
 
 pub struct CheckResult {
@@ -184,7 +184,7 @@ pub fn check_diagnostics_report(result: &CheckResult, cwd: &Path) -> CheckDiagno
         .events()
         .iter()
         .filter_map(|event| event.as_message())
-        .filter(|event| event.audience == Audience::User && event.level != Level::Log)
+        .filter(|event| event.scope == Scope::User && event.level != Level::Log)
         .map(|event| CheckDiagnostic {
             level: diagnostic_level(event.level).to_owned(),
             message: event.message.clone(),
@@ -528,7 +528,7 @@ pub(super) fn check_in(cwd: &Path, paths: &[PathBuf], event_log: &mut EventLog) 
 mod tests {
     use super::{check, check_diagnostics_report, check_diagnostics_schema, check_in};
     use crate::backend::config::default_config_contents;
-    use crate::events::{Audience, Event, EventLocation, EventLog, Level};
+    use crate::events::{Event, EventLocation, EventLog, Level, Scope};
     use std::fs;
     use std::io;
     use std::path::{Path, PathBuf};
@@ -545,7 +545,7 @@ mod tests {
             .filter_map(|event| {
                 event
                     .as_message()
-                    .and_then(|message| (message.audience == Audience::User).then(|| event.clone()))
+                    .and_then(|message| (message.scope == Scope::User).then(|| event.clone()))
             })
             .collect()
     }
@@ -1009,7 +1009,7 @@ Id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
             .events()
             .iter()
             .filter_map(Event::as_message)
-            .filter(|message| message.audience == Audience::User && message.level == Level::Error)
+            .filter(|message| message.scope == Scope::User && message.level == Level::Error)
             .map(|message| message.message.as_str())
             .collect();
         assert_eq!(
@@ -7125,7 +7125,11 @@ Appendix:
 
         assert_eq!(result.files_checked, 1);
         let events = user_events(&event_log);
-        assert!(!events.iter().any(|e| matches!(e.as_message(), Some(m) if m.level == Level::Error)));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.as_message(), Some(m) if m.level == Level::Error))
+        );
         assert!(events.iter().any(|e| matches!(e.as_message(), Some(m) if m.level == Level::Warning && m.message.contains("Undefined control sequence: \\\\group"))));
         assert!(events.iter().any(|e| matches!(e.as_message(), Some(m) if m.level == Level::Log && m.message == "Checked 1 file")));
     }
@@ -7154,13 +7158,21 @@ Text:
         .unwrap();
 
         let mut event_log = EventLog::new();
-        let result = check_in(temp_dir.path(), &[PathBuf::from("theory.mlg")], &mut event_log);
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("theory.mlg")],
+            &mut event_log,
+        );
 
         assert_eq!(result.files_checked, 1);
         let events = user_events(&event_log);
 
         // Verification 1: Warnings are issued, not errors, so check has no errors
-        assert!(!events.iter().any(|e| matches!(e.as_message(), Some(m) if m.level == Level::Error)));
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e.as_message(), Some(m) if m.level == Level::Error))
+        );
 
         // Verification 2: Command expansion warning with \command, row, column, and KaTeX error
         let cmd_warning = events
@@ -7176,9 +7188,15 @@ Text:
         let msg = cmd_warning.as_message().unwrap();
         assert_eq!(msg.level, Level::Warning);
         assert!(msg.message.contains("KaTeX parse error:"));
-        let loc = msg.location.as_ref().expect("expected location on command warning");
+        let loc = msg
+            .location
+            .as_ref()
+            .expect("expected location on command warning");
         match loc {
-            EventLocation::File { span: Some(span), path } => {
+            EventLocation::File {
+                span: Some(span),
+                path,
+            } => {
                 assert_eq!(path.file_name().unwrap(), "theory.mlg");
                 assert_eq!(span.start.row, Some(9));
                 assert_eq!(span.start.column, Some(2));
@@ -7194,9 +7212,15 @@ Text:
         let msg = text_warning.as_message().unwrap();
         assert_eq!(msg.level, Level::Warning);
         assert!(msg.message.starts_with("KaTeX parse error:"));
-        let loc = msg.location.as_ref().expect("expected location on text warning");
+        let loc = msg
+            .location
+            .as_ref()
+            .expect("expected location on text warning");
         match loc {
-            EventLocation::File { span: Some(span), path } => {
+            EventLocation::File {
+                span: Some(span),
+                path,
+            } => {
                 assert_eq!(path.file_name().unwrap(), "theory.mlg");
                 assert_eq!(span.start.row, Some(13));
                 assert_eq!(span.start.column, Some(23));
@@ -9168,7 +9192,7 @@ Text:
             .events()
             .iter()
             .filter_map(Event::as_message)
-            .filter(|message| message.audience == Audience::User)
+            .filter(|message| message.scope == Scope::User)
             .map(|message| message.message.as_str())
             .collect::<Vec<_>>();
 
@@ -9700,7 +9724,7 @@ Text:
             .events()
             .iter()
             .filter_map(Event::as_message)
-            .filter(|message| message.audience == Audience::User)
+            .filter(|message| message.scope == Scope::User)
             .map(|message| message.message.as_str())
             .collect::<Vec<_>>();
 
@@ -15283,7 +15307,9 @@ Appendix:
     #[test]
     fn check_such_that_on_propositions_and_quantifiers_asserts_facts() {
         let temp_dir = TestDir::new();
-        let file = temp_dir.path().join("such-that-propositions-quantifiers.mlg");
+        let file = temp_dir
+            .path()
+            .join("such-that-propositions-quantifiers.mlg");
 
         write_mlg_fixture(
             &file,
@@ -15509,7 +15535,8 @@ then:
         )
         .unwrap();
         let file = temp_dir.path().join("readonly.mlg");
-        let original = "Title: \"Hello\"\n\n\n\n[\x5cset]\nDeclares: X\nAppendix:\n. called: \"set\"\n";
+        let original =
+            "Title: \"Hello\"\n\n\n\n[\x5cset]\nDeclares: X\nAppendix:\n. called: \"set\"\n";
         fs::write(&file, original).unwrap();
 
         let result = super::check_with_options(temp_dir.path(), &[], true, None);

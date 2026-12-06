@@ -168,8 +168,8 @@ The following commands are hidden (`#[command(hide = true)]`) but implemented:
 - `mlg report <ID...>` — report on items by `Id:`.
 - `mlg whte_rbt.obj` — an easter egg.
 
-The CLI also has global diagnostic filtering flags: `--event-audience`
-(`--event-scope` is an alias), `--event-level`, and `--event-markers`.
+The CLI also has global diagnostic filtering flags: `--scope`,
+`--level`, and `--markers`.
 `mlg check` supports machine-readable `--json` diagnostics and
 `--diagnostic-schema` output. Those machine-readable modes are mutually
 exclusive with `--watch`.

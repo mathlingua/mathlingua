@@ -11,7 +11,7 @@ use crate::backend::collection::{SourceCollection, find_collection_root};
 use crate::backend::extract::{ExtractError, extract_items, render_extracted_source};
 use crate::backend::release::build_release_items;
 use crate::events::{
-    Audience, ColorMode, EventConsoleWriter, EventFilter, EventLog, EventLogListener, Level,
+    ColorMode, EventConsoleWriter, EventFilter, EventLog, EventLogListener, Level, Scope,
 };
 use crate::mlg::util::no_errors_since;
 use std::path::Path;
@@ -125,7 +125,7 @@ fn rendered_check_errors(check_log: &EventLog, base: &Path) -> Vec<String> {
     let writer = EventConsoleWriter::new()
         .with_filter(
             EventFilter::new()
-                .with_audiences(vec![Audience::User, Audience::System])
+                .with_scopes(vec![Scope::User, Scope::System])
                 .with_levels(vec![Level::Error]),
         )
         .with_color_mode(ColorMode::Never)
@@ -165,7 +165,7 @@ fn render_check_errors(check_errors: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{check_error_warning, render_check_errors, rendered_check_errors};
-    use crate::events::{Audience, Event, EventLocation, EventLog, EventSpan, Level};
+    use crate::events::{Event, EventLocation, EventLog, EventSpan, Level, Scope};
     use std::path::Path;
 
     #[test]
@@ -195,7 +195,7 @@ mod tests {
             Event::message(
                 "Undefined command signature `\\set`",
                 Level::Error,
-                Audience::User,
+                Scope::User,
                 Some(EventLocation::file(
                     "/repo/content/sets/example.mlg",
                     Some(EventSpan::row_and_column(3, 6)),

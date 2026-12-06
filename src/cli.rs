@@ -1,4 +1,4 @@
-use crate::events::{Audience, EventFilter, Level};
+use crate::events::{EventFilter, Level, Scope};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
@@ -7,19 +7,13 @@ use std::path::PathBuf;
 #[command(version, about, long_about = None)]
 #[command(arg_required_else_help = true)]
 pub struct Cli {
-    #[arg(
-        long = "event-audience",
-        visible_alias = "event-scope",
-        value_enum,
-        value_delimiter = ',',
-        global = true
-    )]
-    pub event_audiences: Vec<CliEventAudience>,
+    #[arg(long = "scope", value_enum, value_delimiter = ',', global = true)]
+    pub event_scopes: Vec<CliEventScope>,
 
-    #[arg(long = "event-level", value_enum, value_delimiter = ',', global = true)]
+    #[arg(long = "level", value_enum, value_delimiter = ',', global = true)]
     pub event_levels: Vec<CliEventLevel>,
 
-    #[arg(long = "event-markers", global = true, default_value_t = false)]
+    #[arg(long = "markers", global = true, default_value_t = false)]
     pub event_markers: bool,
 
     #[command(subcommand)]
@@ -28,14 +22,10 @@ pub struct Cli {
 
 impl Cli {
     pub fn event_filter(&self) -> EventFilter {
-        let audiences = if self.event_audiences.is_empty() {
-            vec![Audience::User]
+        let scopes = if self.event_scopes.is_empty() {
+            vec![Scope::User]
         } else {
-            self.event_audiences
-                .iter()
-                .copied()
-                .map(Into::into)
-                .collect()
+            self.event_scopes.iter().copied().map(Into::into).collect()
         };
         let levels = if self.event_levels.is_empty() {
             Level::all().to_vec()
@@ -44,23 +34,23 @@ impl Cli {
         };
 
         EventFilter::new()
-            .with_audiences(audiences)
+            .with_scopes(scopes)
             .with_levels(levels)
             .include_markers(self.event_markers)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum CliEventAudience {
+pub enum CliEventScope {
     User,
     System,
 }
 
-impl From<CliEventAudience> for Audience {
-    fn from(value: CliEventAudience) -> Self {
+impl From<CliEventScope> for Scope {
+    fn from(value: CliEventScope) -> Self {
         match value {
-            CliEventAudience::User => Audience::User,
-            CliEventAudience::System => Audience::System,
+            CliEventScope::User => Scope::User,
+            CliEventScope::System => Scope::System,
         }
     }
 }
@@ -256,8 +246,8 @@ pub struct StructureArgs {
 #[cfg(test)]
 mod tests {
     use super::{
-        CheckArgs, Cli, CliEventAudience, CliEventLevel, Command, ExportArgs, ExtractArgs,
-        FormatArgs, LspArgs, ReleaseArgs, ReportArgs, ViewArgs,
+        CheckArgs, Cli, CliEventLevel, CliEventScope, Command, ExportArgs, ExtractArgs, FormatArgs,
+        LspArgs, ReleaseArgs, ReportArgs, ViewArgs,
     };
     use clap::{CommandFactory, Parser};
     use std::path::PathBuf;
@@ -303,13 +293,19 @@ mod tests {
     #[test]
     fn parses_format() {
         let cli = Cli::parse_from(["mlg", "format"]);
-        assert!(matches!(cli.command, Command::Format(FormatArgs { ids: false })));
+        assert!(matches!(
+            cli.command,
+            Command::Format(FormatArgs { ids: false })
+        ));
     }
 
     #[test]
     fn parses_format_ids() {
         let cli = Cli::parse_from(["mlg", "format", "--ids"]);
-        assert!(matches!(cli.command, Command::Format(FormatArgs { ids: true })));
+        assert!(matches!(
+            cli.command,
+            Command::Format(FormatArgs { ids: true })
+        ));
     }
 
     #[test]
@@ -491,17 +487,17 @@ mod tests {
     fn parses_global_event_filter_flags() {
         let cli = Cli::parse_from([
             "mlg",
-            "--event-audience",
+            "--scope",
             "user,system",
-            "--event-level",
+            "--level",
             "warning,error",
-            "--event-markers",
+            "--markers",
             "check",
         ]);
 
         assert_eq!(
-            cli.event_audiences,
-            vec![CliEventAudience::User, CliEventAudience::System]
+            cli.event_scopes,
+            vec![CliEventScope::User, CliEventScope::System]
         );
         assert_eq!(
             cli.event_levels,

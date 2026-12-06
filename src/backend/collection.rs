@@ -80,8 +80,7 @@ impl SourceCollection {
         let loaded_source_files = if read_only {
             load_source_files_read_only(&source_files.source_files)
         } else {
-            let (loaded, _) =
-                ensure_source_file_ids(&source_files.source_files, event_log, origin);
+            let (loaded, _) = ensure_source_file_ids(&source_files.source_files, event_log, origin);
             let preface_paths = source_files
                 .preface_files
                 .iter()
@@ -143,8 +142,11 @@ impl SourceCollection {
         self.parse_structural(event_log, origin);
         self.check_text_fences(event_log, origin);
         let files = self.semantic_files();
-        self.view_type_info =
-            check_documents_collecting_all_type_info_with_options(&files, event_log, self.read_only);
+        self.view_type_info = check_documents_collecting_all_type_info_with_options(
+            &files,
+            event_log,
+            self.read_only,
+        );
     }
 
     /// Runs check passes while retaining expression types only for `target_file`.
@@ -375,11 +377,7 @@ pub(crate) fn collection_source_files(
 
 /// Inserts missing UUID `Id:` sections into all source and preface files of the
 /// collection rooted at `root`, returning how many files were updated.
-pub(crate) fn ensure_collection_ids(
-    root: &Path,
-    event_log: &mut EventLog,
-    origin: &str,
-) -> usize {
+pub(crate) fn ensure_collection_ids(root: &Path, event_log: &mut EventLog, origin: &str) -> usize {
     let source_files = resolve_collection_source_files(root, event_log, origin);
     let mut all_paths = source_files.source_files;
     all_paths.extend(source_files.preface_files.into_iter().map(|(_, p)| p));
@@ -1216,7 +1214,7 @@ pub(crate) struct SourceCollection {
 mod tests {
     use super::{PREFACE_FILE, SourceCollection, SourceFileFilter, find_collection_root};
     use crate::backend::config::default_config_contents;
-    use crate::events::{Audience, Event, EventLog};
+    use crate::events::{Event, EventLog, Scope};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1444,9 +1442,11 @@ mod tests {
             SourceCollection::load(temp_dir.path(), &mut event_log, "source_collection");
         collection.run_check_passes(&mut event_log, "source_collection");
 
-        assert!(event_log.events().iter().any(|event| event
-            .as_message()
-            .is_some_and(|message| message.message.contains("Unclosed prose scope"))));
+        assert!(event_log.events().iter().any(|event| {
+            event
+                .as_message()
+                .is_some_and(|message| message.message.contains("Unclosed prose scope"))
+        }));
     }
 
     #[test]
@@ -1497,7 +1497,7 @@ mod tests {
             .filter_map(|event| {
                 event
                     .as_message()
-                    .and_then(|message| (message.audience == Audience::User).then(|| event.clone()))
+                    .and_then(|message| (message.scope == Scope::User).then(|| event.clone()))
             })
             .collect()
     }

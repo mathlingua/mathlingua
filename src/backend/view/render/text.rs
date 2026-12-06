@@ -18,7 +18,7 @@ pub(in crate::backend::view) fn render_scoped_text_markdown_with_labels(
     let rendered = ScopedTextRenderer {
         registry,
         label_links,
-        scopes: vec![Scope::default()],
+        scopes: vec![RenderScope::default()],
     }
     .render(text);
     decode_html_entities(&rendered)
@@ -68,7 +68,7 @@ pub(crate) fn math_fragment(input: &str, display: bool) -> Option<(&str, usize)>
 // =============================================================================
 
 #[derive(Clone, Default)]
-struct Scope {
+struct RenderScope {
     name: String,
     variables: HashMap<String, String>,
 }
@@ -78,7 +78,7 @@ struct ScopedTextRenderer<'a> {
     label_links: &'a HashMap<String, String>,
     // The root scope lasts for one text value. Named scopes are pushed and
     // popped as their markers are encountered from left to right.
-    scopes: Vec<Scope>,
+    scopes: Vec<RenderScope>,
 }
 
 impl ScopedTextRenderer<'_> {
@@ -102,7 +102,7 @@ impl ScopedTextRenderer<'_> {
                 continue;
             }
             if let Some((name, consumed)) = scope_marker(rest, false) {
-                self.scopes.push(Scope {
+                self.scopes.push(RenderScope {
                     name: name.to_string(),
                     variables: HashMap::new(),
                 });
@@ -407,7 +407,10 @@ fn parse_html_entity(input: &str) -> Option<(String, usize)> {
         return None;
     }
     let body = &rest[..semi_pos];
-    if body.chars().any(|c| c.is_whitespace() || c == '&' || c == '<' || c == '>') {
+    if body
+        .chars()
+        .any(|c| c.is_whitespace() || c == '&' || c == '<' || c == '>')
+    {
         return None;
     }
 
@@ -417,7 +420,10 @@ fn parse_html_entity(input: &str) -> Option<(String, usize)> {
 
 fn decode_entity_body(body: &str) -> Option<String> {
     if let Some(dec_body) = body.strip_prefix('#') {
-        if let Some(hex_body) = dec_body.strip_prefix('x').or_else(|| dec_body.strip_prefix('X')) {
+        if let Some(hex_body) = dec_body
+            .strip_prefix('x')
+            .or_else(|| dec_body.strip_prefix('X'))
+        {
             if !hex_body.is_empty() && hex_body.chars().all(|c| c.is_ascii_hexdigit()) {
                 let code = u32::from_str_radix(hex_body, 16).ok()?;
                 return char::from_u32(code).map(|c| c.to_string());
@@ -604,7 +610,11 @@ mod tests {
 
         let text_with_refs = r#"See ''first quote''[:1:] and ''second quote'' [:3:] and (:2:)."#;
         assert_eq!(
-            render_scoped_text_markdown_with_labels(text_with_refs, &RenderRegistry::default(), &links),
+            render_scoped_text_markdown_with_labels(
+                text_with_refs,
+                &RenderRegistry::default(),
+                &links
+            ),
             r#"See *first quote* [1] and *second quote* [3] and [[2](https://example.com/book.pdf)]."#
         );
     }
@@ -636,7 +646,9 @@ mod tests {
             "Preserves AT&T and &unknown; and unclosed &126"
         );
         assert_eq!(
-            decode_html_entities("Preserves math: $a &lt; b$ and $$\n\\begin{matrix} 1 & 2 \\end{matrix}\n$$"),
+            decode_html_entities(
+                "Preserves math: $a &lt; b$ and $$\n\\begin{matrix} 1 & 2 \\end{matrix}\n$$"
+            ),
             "Preserves math: $a &lt; b$ and $$\n\\begin{matrix} 1 & 2 \\end{matrix}\n$$"
         );
     }

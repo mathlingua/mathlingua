@@ -6,13 +6,13 @@ use super::render::{
     RenderRegistry, build_linked_render_registry, definition_reference_keys_for_heading,
     join_title_parts, render_documented_text_latex, render_formulation_latex,
     render_group_heading_latex, render_group_parameter_destructurings,
-    render_refines_section_latex, render_resource_reference,
-    render_scoped_text_markdown, render_scoped_text_markdown_with_labels,
-    render_writing_alias_latex, resolve_topic_heading_latex, writing_alias_override,
+    render_refines_section_latex, render_resource_reference, render_scoped_text_markdown,
+    render_scoped_text_markdown_with_labels, render_writing_alias_latex,
+    resolve_topic_heading_latex, writing_alias_override,
 };
 use crate::backend::config::load_config;
 use crate::backend::semantic::{CollectionTypeInfo, DocumentTypeInfo, TypeEntry};
-use crate::events::{Audience, Event, EventLog, Level};
+use crate::events::{Event, EventLog, Level, Scope};
 use crate::frontend::formulation::parse_resource_header;
 use crate::frontend::{
     ParsedSourceFile, ProtoArgument, ProtoGroup, ProtoParser, ProtoSection, SourceFileViewMetadata,
@@ -94,13 +94,11 @@ pub(crate) fn build_collection_view_with_cached_proto_groups(
 
     // The content root's own preface (`content/_preface_.mlg`) belongs to the
     // collection cover, not to a listed directory.
-    let (collection_preface, collection_preface_source) = match prefaces
-        .remove("content")
-        .or_else(|| prefaces.remove(""))
-    {
-        Some((items, src)) => (items, Some(src)),
-        None => (Vec::new(), None),
-    };
+    let (collection_preface, collection_preface_source) =
+        match prefaces.remove("content").or_else(|| prefaces.remove("")) {
+            Some((items, src)) => (items, Some(src)),
+            None => (Vec::new(), None),
+        };
 
     Some(CollectionView {
         title: collection_title(collection_root),
@@ -175,8 +173,7 @@ pub(crate) fn build_single_file_view_with_cached_proto_groups(
         .find(|(_, preface_path)| preface_path == target_path)
     {
         let single = vec![(directory.clone(), preface_path.clone())];
-        let mut prefaces =
-            build_directory_prefaces(collection_root, &single, &registry, event_log);
+        let mut prefaces = build_directory_prefaces(collection_root, &single, &registry, event_log);
         let dir_rel = relative_path(collection_root, directory);
         let (items, src) = prefaces.remove(&dir_rel)?;
         if dir_rel == "content" || dir_rel.is_empty() {
@@ -295,7 +292,7 @@ fn build_file_view(
 
 fn has_blocking_user_issues(events: &[Event]) -> bool {
     events.iter().filter_map(Event::as_message).any(|event| {
-        event.audience == Audience::User && matches!(event.level, Level::Error | Level::Debug)
+        event.scope == Scope::User && matches!(event.level, Level::Error | Level::Debug)
     })
 }
 
@@ -497,14 +494,18 @@ fn theorem_proof_text(
 }
 
 fn appendix_sub_section<'a>(sections: &'a [ProtoSection], label: &str) -> Option<&'a ProtoSection> {
-    let appendix = sections.iter().find(|section| section.label == "Appendix")?;
-    appendix.arguments.iter().find_map(|argument| match argument {
-        ProtoArgument::Group(group) => group
-            .sections
-            .iter()
-            .find(|section| section.label == label),
-        _ => None,
-    })
+    let appendix = sections
+        .iter()
+        .find(|section| section.label == "Appendix")?;
+    appendix
+        .arguments
+        .iter()
+        .find_map(|argument| match argument {
+            ProtoArgument::Group(group) => {
+                group.sections.iter().find(|section| section.label == label)
+            }
+            _ => None,
+        })
 }
 
 fn collect_reference_label_links(
@@ -697,9 +698,7 @@ fn collect_item_writing_overrides(sections: &[ProtoSection]) -> Vec<(String, Str
         .arguments
         .iter()
         .filter_map(|argument| match argument {
-            ProtoArgument::Group(group)
-                if !group.sections.iter().any(|s| s.label == "as") =>
-            {
+            ProtoArgument::Group(group) if !group.sections.iter().any(|s| s.label == "as") => {
                 group.sections.iter().find(|s| s.label == "writing")
             }
             _ => None,
@@ -1064,14 +1063,19 @@ fn argument_view(
             }
             // A labeled specification `(.spec.)[:label:]` renders
             // as the inner `spec` with the labels shown as separate tags.
-            let (spec_label, spec_ref_label, latex) = match split_labeled_formulation(&formulation.text) {
-                Some((just_label, ref_label, inner)) => (
-                    just_label,
-                    ref_label,
-                    render_formulation_latex(inner, registry),
-                ),
-                None => (None, None, render_formulation_latex(&formulation.text, registry)),
-            };
+            let (spec_label, spec_ref_label, latex) =
+                match split_labeled_formulation(&formulation.text) {
+                    Some((just_label, ref_label, inner)) => (
+                        just_label,
+                        ref_label,
+                        render_formulation_latex(inner, registry),
+                    ),
+                    None => (
+                        None,
+                        None,
+                        render_formulation_latex(&formulation.text, registry),
+                    ),
+                };
             ArgumentView::Formulation {
                 latex,
                 label: formulation.label.or(spec_label),
@@ -1172,10 +1176,7 @@ fn split_labeled_formulation(text: &str) -> Option<(Option<String>, Option<Strin
     let inner = rest
         .strip_prefix("(.")
         .and_then(|r| r.strip_suffix(".)"))
-        .or_else(|| {
-            rest.strip_prefix('(')
-                .and_then(|r| r.strip_suffix(')'))
-        })?;
+        .or_else(|| rest.strip_prefix('(').and_then(|r| r.strip_suffix(')')))?;
     Some((Some(label.to_string()), None, inner.trim()))
 }
 
@@ -2297,7 +2298,11 @@ Id: "32dd9150-8f43-46ee-aa6c-97809fc9ea8d"
             .iter()
             .find(|section| section.label == "Appendix")
             .expect("expected Appendix section");
-        let ArgumentView::Group { sections: ref_sections, .. } = &appendix.arguments[0] else {
+        let ArgumentView::Group {
+            sections: ref_sections,
+            ..
+        } = &appendix.arguments[0]
+        else {
             panic!("expected references group");
         };
         let references = &ref_sections[0];

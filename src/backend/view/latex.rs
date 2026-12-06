@@ -7,8 +7,8 @@ use super::render::{
 use crate::backend::collection::{SourceCollection, SourceFileFilter};
 use crate::events::{Event, EventLocation, EventLog, Level};
 use crate::frontend::formulation::ast::{
-    Chain, ChainPart, CurlyExpressionArgs, Expression, ExpressionKind, ParenExpressionArgs,
-    Span, TupleExpressionElement, TypeExpression,
+    Chain, ChainPart, CurlyExpressionArgs, Expression, ExpressionKind, ParenExpressionArgs, Span,
+    TupleExpressionElement, TypeExpression,
 };
 use crate::frontend::formulation::{parse_expression, parse_type_expression};
 use crate::frontend::proto::ast::{Argument, Group, Section};
@@ -108,7 +108,10 @@ impl<'a> SourceLocator<'a> {
                 line_offsets.push(i + 1);
             }
         }
-        Self { source, line_offsets }
+        Self {
+            source,
+            line_offsets,
+        }
     }
 
     fn line_offset(&self, row: usize) -> usize {
@@ -141,7 +144,11 @@ impl<'a> SourceLocator<'a> {
             return 0;
         }
         let line_start = self.line_offset(row);
-        let line_end = self.line_offsets.get(row + 1).map(|&o| o.saturating_sub(1)).unwrap_or(self.source.len());
+        let line_end = self
+            .line_offsets
+            .get(row + 1)
+            .map(|&o| o.saturating_sub(1))
+            .unwrap_or(self.source.len());
         if line_start >= self.source.len() {
             return 0;
         }
@@ -173,14 +180,7 @@ fn check_file_latex(
 
     for group in &proto_groups {
         check_group_latex(
-            &file.path,
-            group,
-            &locator,
-            registry,
-            filter,
-            event_log,
-            origin,
-            seen,
+            &file.path, group, &locator, registry, filter, event_log, origin, seen,
         );
     }
 }
@@ -204,7 +204,15 @@ fn check_group_latex(
             let cmd = extract_heading_command(group);
             let col = find_command_column_on_row(locator, row, cmd.as_deref());
             emit_latex_warning(
-                path, row, col, cmd.as_deref(), &err, filter, event_log, origin, seen,
+                path,
+                row,
+                col,
+                cmd.as_deref(),
+                &err,
+                filter,
+                event_log,
+                origin,
+                seen,
             );
         }
     }
@@ -216,7 +224,15 @@ fn check_group_latex(
             let cmd = extract_heading_command(group);
             let col = find_command_column_on_row(locator, row, cmd.as_deref());
             emit_latex_warning(
-                path, row, col, cmd.as_deref(), &err, filter, event_log, origin, seen,
+                path,
+                row,
+                col,
+                cmd.as_deref(),
+                &err,
+                filter,
+                event_log,
+                origin,
+                seen,
             );
         }
     }
@@ -377,25 +393,32 @@ fn check_text_string(
         .find_on_or_after_row(source_row, first_line)
         .unwrap_or_else(|| locator.line_offset(source_row));
 
-    let (content, content_offset) = if raw_text.starts_with("\"\"\"") && raw_text.ends_with("\"\"\"") && raw_text.len() >= 6 {
-        (&raw_text[3..raw_text.len() - 3], 3)
-    } else if raw_text.starts_with('"') && raw_text.ends_with('"') && raw_text.len() >= 2 {
-        (&raw_text[1..raw_text.len() - 1], 1)
-    } else {
-        (raw_text, 0)
-    };
+    let (content, content_offset) =
+        if raw_text.starts_with("\"\"\"") && raw_text.ends_with("\"\"\"") && raw_text.len() >= 6 {
+            (&raw_text[3..raw_text.len() - 3], 3)
+        } else if raw_text.starts_with('"') && raw_text.ends_with('"') && raw_text.len() >= 2 {
+            (&raw_text[1..raw_text.len() - 1], 1)
+        } else {
+            (raw_text, 0)
+        };
 
     let fragments = scan_text_math_fragments(content);
 
     for fragment in fragments {
         match fragment {
-            TextMathFragment::MathLingua { source, start_offset, .. } => {
+            TextMathFragment::MathLingua {
+                source,
+                start_offset,
+                ..
+            } => {
                 let trimmed = source.trim();
                 let leading_ws = source.len() - source.trim_start().len();
                 if let Some(latex) = render_formulation_latex(trimmed, registry) {
                     if let Err(full_err) = validate_latex(&latex) {
                         let commands = collect_commands(trimmed, registry);
-                        if let Some(failing_cmd) = find_failing_command(trimmed, &commands, registry) {
+                        if let Some(failing_cmd) =
+                            find_failing_command(trimmed, &commands, registry)
+                        {
                             let cmd_offset = start_offset + 2 + leading_ws + failing_cmd.span.start;
                             let file_offset = text_start_offset + content_offset + cmd_offset;
                             let (row, col) = locator.offset_to_row_col(file_offset);
@@ -425,15 +448,19 @@ fn check_text_string(
                     }
                 }
             }
-            TextMathFragment::TheoremRef { source, start_offset } => {
+            TextMathFragment::TheoremRef {
+                source,
+                start_offset,
+            } => {
                 let trimmed = source.trim();
                 let leading_ws = source.len() - source.trim_start().len();
                 if let Some(latex) = render_formulation_latex(trimmed, registry) {
                     if let Err(full_err) = validate_latex(&latex) {
                         let commands = collect_commands(trimmed, registry);
-                        let cmd_name = commands.first().map(|c| c.name.clone()).unwrap_or_else(|| {
-                            format!("\\{}", trimmed.trim_start_matches('\\'))
-                        });
+                        let cmd_name = commands
+                            .first()
+                            .map(|c| c.name.clone())
+                            .unwrap_or_else(|| format!("\\{}", trimmed.trim_start_matches('\\')));
                         let cmd_offset = start_offset + 2 + leading_ws;
                         let file_offset = text_start_offset + content_offset + cmd_offset;
                         let (row, col) = locator.offset_to_row_col(file_offset);
@@ -451,7 +478,11 @@ fn check_text_string(
                     }
                 }
             }
-            TextMathFragment::RawLatex { latex, start_offset, .. } => {
+            TextMathFragment::RawLatex {
+                latex,
+                start_offset,
+                ..
+            } => {
                 if let Err(err) = validate_latex(latex) {
                     let file_offset = text_start_offset + content_offset + start_offset;
                     let (row, col) = locator.offset_to_row_col(file_offset);
@@ -485,8 +516,13 @@ fn emit_latex_warning(
     seen.insert(key);
 
     let location = EventLocation::file_row_and_column(path, row, col);
-    let event = Event::message(message, Level::Warning, crate::events::Audience::User, Some(location))
-        .with_origin_option(Some(origin));
+    let event = Event::message(
+        message,
+        Level::Warning,
+        crate::events::Scope::User,
+        Some(location),
+    )
+    .with_origin_option(Some(origin));
 
     if filter.allows(&event) {
         event_log.push(event);
@@ -749,11 +785,17 @@ fn collect_from_expression(
                 collect_from_paren_args(p, registry, out);
             }
         }
-        ExpressionKind::InfixCommand { left, command, right } => {
+        ExpressionKind::InfixCommand {
+            left,
+            command,
+            right,
+        } => {
             out.push(FoundCommand {
                 name: chain_to_name(&command.chain),
                 span: command.span,
-                rendered_latex: Some(render_infix_command_expression(left, command, right, registry)),
+                rendered_latex: Some(render_infix_command_expression(
+                    left, command, right, registry,
+                )),
             });
             collect_from_expression(left, registry, out);
             collect_from_expression(right, registry, out);
@@ -793,7 +835,9 @@ fn collect_from_expression(
                 collect_from_expression(&el.expression, registry, out);
             }
         }
-        ExpressionKind::MemberCall { owner, arguments, .. } => {
+        ExpressionKind::MemberCall {
+            owner, arguments, ..
+        } => {
             collect_from_expression(owner, registry, out);
             for a in arguments {
                 collect_from_expression(a, registry, out);
@@ -882,7 +926,7 @@ fn find_failing_command(
 mod tests {
     use super::*;
     use crate::backend::view::build_render_registry;
-    use crate::events::Audience;
+    use crate::events::Scope;
     use crate::frontend::parse_source_file_from_source;
 
     #[test]
@@ -922,7 +966,8 @@ then:
 "#;
         let mut event_log = EventLog::new();
         let path = PathBuf::from("test.mlg");
-        let parsed_file = parse_source_file_from_source(path.clone(), source.to_string(), &mut event_log);
+        let parsed_file =
+            parse_source_file_from_source(path.clone(), source.to_string(), &mut event_log);
         let registry = build_render_registry(&[parsed_file.clone()]);
 
         let mut check_log = EventLog::new();
@@ -948,7 +993,7 @@ then:
             .events()
             .iter()
             .filter_map(|e| e.as_message())
-            .filter(|m| m.audience == Audience::User && m.level == Level::Warning)
+            .filter(|m| m.scope == Scope::User && m.level == Level::Warning)
             .collect();
 
         assert!(!warnings.is_empty(), "expected LaTeX warnings");
@@ -965,7 +1010,10 @@ then:
         assert!(cmd_warning.message.contains("KaTeX parse error:"));
 
         // Location of `. 1 + \broken + 2` is line 14 (0-based row 13), column of `\broken` is 6
-        if let Some(EventLocation::File { span: Some(span), .. }) = &cmd_warning.location {
+        if let Some(EventLocation::File {
+            span: Some(span), ..
+        }) = &cmd_warning.location
+        {
             assert_eq!(span.start.row, Some(13));
             assert_eq!(span.start.column, Some(6));
         } else {
@@ -980,7 +1028,8 @@ then:
 "#;
         let mut event_log = EventLog::new();
         let path = PathBuf::from("text_test.mlg");
-        let parsed_file = parse_source_file_from_source(path.clone(), source.to_string(), &mut event_log);
+        let parsed_file =
+            parse_source_file_from_source(path.clone(), source.to_string(), &mut event_log);
         let registry = build_render_registry(&[parsed_file.clone()]);
 
         let mut check_log = EventLog::new();
@@ -1006,7 +1055,7 @@ then:
             .events()
             .iter()
             .filter_map(|e| e.as_message())
-            .filter(|m| m.audience == Audience::User && m.level == Level::Warning)
+            .filter(|m| m.scope == Scope::User && m.level == Level::Warning)
             .collect();
 
         assert_eq!(warnings.len(), 1);
@@ -1015,7 +1064,10 @@ then:
         assert!(warning.message.contains("expected '}'"));
 
         // Line 2 (row 1), column of `$` is 23
-        if let Some(EventLocation::File { span: Some(span), .. }) = &warning.location {
+        if let Some(EventLocation::File {
+            span: Some(span), ..
+        }) = &warning.location
+        {
             assert_eq!(span.start.row, Some(1));
             assert_eq!(span.start.column, Some(23));
         } else {
@@ -1041,7 +1093,8 @@ Text:
 "#;
         let mut event_log = EventLog::new();
         let path = PathBuf::from("text_cmd.mlg");
-        let parsed_file = parse_source_file_from_source(path.clone(), source.to_string(), &mut event_log);
+        let parsed_file =
+            parse_source_file_from_source(path.clone(), source.to_string(), &mut event_log);
         let registry = build_render_registry(&[parsed_file.clone()]);
 
         let mut check_log = EventLog::new();
@@ -1067,7 +1120,7 @@ Text:
             .events()
             .iter()
             .filter_map(|e| e.as_message())
-            .filter(|m| m.audience == Audience::User && m.level == Level::Warning)
+            .filter(|m| m.scope == Scope::User && m.level == Level::Warning)
             .collect();
 
         let cmd_warning = warnings
@@ -1079,7 +1132,10 @@ Text:
             .expect("expected warning for `\\broken` in text on line 13");
 
         assert!(cmd_warning.message.contains("KaTeX parse error:"));
-        if let Some(EventLocation::File { span: Some(span), .. }) = &cmd_warning.location {
+        if let Some(EventLocation::File {
+            span: Some(span), ..
+        }) = &cmd_warning.location
+        {
             assert_eq!(span.start.row, Some(12));
             assert_eq!(span.start.column, Some(16));
         }

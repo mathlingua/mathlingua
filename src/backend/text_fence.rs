@@ -5,9 +5,9 @@
 //! such fence and reports any *syntax* errors it finds. Semantics are deliberately
 //! not checked: the fenced code is only structurally parsed, never type-checked, so
 //! an example may freely reference commands that are not defined in the collection.
-use std::path::Path;
-use crate::events::{Audience, EventLocation, EventLog, Level, MessageEvent};
+use crate::events::{EventLocation, EventLog, Level, MessageEvent, Scope};
 use crate::frontend::{parse_document, unescape_quoted_text};
+use std::path::Path;
 
 /// Reports MathLingua *syntax* errors in every ` ```mlg ` fenced block in `source`.
 ///
@@ -28,7 +28,7 @@ pub(crate) fn check_text_fence_syntax(
             let Some(message) = event.as_message() else {
                 continue;
             };
-            if message.level != Level::Error || message.audience != Audience::User {
+            if message.level != Level::Error || message.scope != Scope::User {
                 continue;
             }
 

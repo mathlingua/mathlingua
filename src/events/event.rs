@@ -1,10 +1,10 @@
-use std::path::PathBuf;
 use super::{
     EventLocation, Level, MarkerEvent, MarkerId, MarkerPhase, MessageEvent, MessageStatus,
 };
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Audience {
+pub enum Scope {
     User,
     System,
 }
@@ -19,39 +19,39 @@ impl Event {
     pub fn message(
         message: impl Into<String>,
         level: Level,
-        audience: Audience,
+        scope: Scope,
         location: Option<EventLocation>,
     ) -> Self {
-        Self::Message(MessageEvent::new(message, level, audience, location, None))
+        Self::Message(MessageEvent::new(message, level, scope, location, None))
     }
 
     pub fn user_log(message: impl Into<String>) -> Self {
-        Self::message(message, Level::Log, Audience::User, None)
+        Self::message(message, Level::Log, Scope::User, None)
     }
 
     pub(crate) fn user_status(message: impl Into<String>, status: MessageStatus) -> Self {
         Self::Message(
-            MessageEvent::new(message, Level::Log, Audience::User, None, None).with_status(status),
+            MessageEvent::new(message, Level::Log, Scope::User, None, None).with_status(status),
         )
     }
 
     pub fn user_warning(message: impl Into<String>) -> Self {
-        Self::message(message, Level::Warning, Audience::User, None)
+        Self::message(message, Level::Warning, Scope::User, None)
     }
 
     pub fn user_error(message: impl Into<String>) -> Self {
-        Self::message(message, Level::Error, Audience::User, None)
+        Self::message(message, Level::Error, Scope::User, None)
     }
 
     pub fn user_debug(message: impl Into<String>) -> Self {
-        Self::message(message, Level::Debug, Audience::User, None)
+        Self::message(message, Level::Debug, Scope::User, None)
     }
 
     pub fn user_warning_at_row(row: usize, message: impl Into<String>) -> Self {
         Self::message(
             message,
             Level::Warning,
-            Audience::User,
+            Scope::User,
             Some(EventLocation::in_memory_row(row)),
         )
     }
@@ -60,7 +60,7 @@ impl Event {
         Self::message(
             message,
             Level::Error,
-            Audience::User,
+            Scope::User,
             Some(EventLocation::in_memory_row(row)),
         )
     }
@@ -69,7 +69,7 @@ impl Event {
         Self::message(
             message,
             Level::Warning,
-            Audience::User,
+            Scope::User,
             Some(EventLocation::file_path(path)),
         )
     }
@@ -78,7 +78,7 @@ impl Event {
         Self::message(
             message,
             Level::Error,
-            Audience::User,
+            Scope::User,
             Some(EventLocation::file_path(path)),
         )
     }
@@ -91,7 +91,7 @@ impl Event {
         Self::message(
             message,
             Level::Warning,
-            Audience::User,
+            Scope::User,
             Some(EventLocation::file_row(path, row)),
         )
     }
@@ -104,25 +104,25 @@ impl Event {
         Self::message(
             message,
             Level::Error,
-            Audience::User,
+            Scope::User,
             Some(EventLocation::file_row(path, row)),
         )
     }
 
     pub fn system_log(message: impl Into<String>) -> Self {
-        Self::message(message, Level::Log, Audience::System, None)
+        Self::message(message, Level::Log, Scope::System, None)
     }
 
     pub fn system_warning(message: impl Into<String>) -> Self {
-        Self::message(message, Level::Warning, Audience::System, None)
+        Self::message(message, Level::Warning, Scope::System, None)
     }
 
     pub fn system_error(message: impl Into<String>) -> Self {
-        Self::message(message, Level::Error, Audience::System, None)
+        Self::message(message, Level::Error, Scope::System, None)
     }
 
     pub fn system_debug(message: impl Into<String>) -> Self {
-        Self::message(message, Level::Debug, Audience::System, None)
+        Self::message(message, Level::Debug, Scope::System, None)
     }
 
     pub fn marker(
@@ -186,7 +186,7 @@ impl Event {
 #[cfg(test)]
 mod tests {
     use super::Event;
-    use crate::events::{Audience, EventLocation, EventPosition, EventSpan, Level};
+    use crate::events::{EventLocation, EventPosition, EventSpan, Level, Scope};
 
     #[test]
     fn attaches_a_file_path_to_in_memory_events() {
@@ -207,7 +207,7 @@ mod tests {
         let event = Event::message(
             "Bad token",
             Level::Error,
-            Audience::User,
+            Scope::User,
             Some(EventLocation::InMemory {
                 name: Some("snippet".to_string()),
                 span: Some(EventSpan::new(

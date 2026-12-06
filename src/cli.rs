@@ -93,43 +93,38 @@ impl From<CliEventLevel> for Level {
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum Command {
-    /// Check the collection for syntax and semantic errors without modifying files
+    /// Check the collection for errors
     #[command(
-        long_about = "Check the collection for syntax and semantic errors without modifying any files on disk. If any top-level item is missing an Id: section, run `mlg id` to generate missing IDs before checking again."
+        long_about = "Check the collection for errors. If any top-level item is missing an Id: section, run `mlg id` to generate missing IDs before checking again."
     )]
     Check(CheckArgs),
 
-    /// Delete the generated docs directory (inverse of `export`)
+    /// Delete the collection's exported site if it exists
     Clean,
 
     #[command(hide = true)]
     Debug,
 
-    /// Build a static documentation site into docs
+    /// Export the collection to a static site
     Export(ExportArgs),
 
     #[command(hide = true)]
     Extract(ExtractArgs),
 
-    /// Reformat .mlg source files to the configured print margin
-    #[command(
-        long_about = "Reformat .mlg source files to the configured print margin. Only reformats source files and never inserts Id: sections (use `mlg id` to generate missing IDs)."
-    )]
+    /// Format the collection's files
     Format,
 
     /// Generate and insert missing Id: sections on top-level items
-    #[command(
-        long_about = "Generate and insert missing UUID Id: sections on top-level items across the collection. This is the only command that appends missing Id: sections."
-    )]
     Id,
 
-    /// Scaffold a new collection here (mlg.json and a content/ directory)
+    /// Scaffold a new collection
     Init,
 
     #[command(hide = true)]
     Lsp,
 
     /// Record a new release in the collection's metadata
+    #[command(hide = true)]
     Release(ReleaseArgs),
 
     #[command(hide = true)]
@@ -143,10 +138,10 @@ pub enum Command {
     #[command(hide = true)]
     Structure(StructureArgs),
 
-    /// Print the Mathlingua version
+    /// Print the mlg version
     Version,
 
-    /// Serve the collection in a local web viewer
+    /// View the collection while watching for changes
     View(ViewArgs),
 
     #[command(name = "whte_rbt.obj", hide = true)]
@@ -155,17 +150,18 @@ pub enum Command {
 
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
 pub struct CheckArgs {
-    #[arg(long, default_value_t = false, conflicts_with = "watch")]
+    #[arg(long, default_value_t = false, conflicts_with = "watch", hide = true)]
     pub json: bool,
 
     #[arg(
         long = "diagnostic-schema",
         default_value_t = false,
-        conflicts_with = "watch"
+        conflicts_with = "watch",
+        hide = true
     )]
     pub diagnostic_schema: bool,
 
-    /// Recheck whenever MathLingua source or collection configuration changes.
+    /// Recheck on Mathlingua source or collection configuration changes.
     #[arg(long, default_value_t = false)]
     pub watch: bool,
 
@@ -185,7 +181,7 @@ pub struct ExportArgs {
     #[arg(long, value_name = "DOMAIN")]
     pub cname: Option<String>,
 
-    /// Replace the `docs/` output directory if it already exists and is not empty.
+    /// Replace the output directory if it already exists and is not empty.
     #[arg(long, default_value_t = false)]
     pub force: bool,
 }

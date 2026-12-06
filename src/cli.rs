@@ -93,7 +93,10 @@ impl From<CliEventLevel> for Level {
 
 #[derive(Clone, Debug, Subcommand)]
 pub enum Command {
-    /// Check the collection for syntax and semantic errors
+    /// Check the collection for syntax and semantic errors without modifying files
+    #[command(
+        long_about = "Check the collection for syntax and semantic errors without modifying any files on disk. If any top-level item is missing an Id: section, run `mlg id` to generate missing IDs before checking again."
+    )]
     Check(CheckArgs),
 
     /// Delete the generated docs directory (inverse of `export`)
@@ -109,13 +112,22 @@ pub enum Command {
     Extract(ExtractArgs),
 
     /// Reformat .mlg source files to the configured print margin
-    Format(FormatArgs),
+    #[command(
+        long_about = "Reformat .mlg source files to the configured print margin. Only reformats source files and never inserts Id: sections (use `mlg id` to generate missing IDs)."
+    )]
+    Format,
+
+    /// Generate and insert missing Id: sections on top-level items
+    #[command(
+        long_about = "Generate and insert missing UUID Id: sections on top-level items across the collection. This is the only command that appends missing Id: sections."
+    )]
+    Id,
 
     /// Scaffold a new collection here (mlg.json and a content/ directory)
     Init,
 
     #[command(hide = true)]
-    Lsp(LspArgs),
+    Lsp,
 
     /// Record a new release in the collection's metadata
     Release(ReleaseArgs),
@@ -157,26 +169,8 @@ pub struct CheckArgs {
     #[arg(long, default_value_t = false)]
     pub watch: bool,
 
-    /// Check without formatting files or inserting missing `Id:` sections on disk.
-    #[arg(long = "read-only", default_value_t = false)]
-    pub read_only: bool,
-
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
-}
-
-#[derive(Clone, Debug, Args, PartialEq, Eq)]
-pub struct FormatArgs {
-    /// Also generate and insert missing `Id:` sections on top-level items.
-    #[arg(long, default_value_t = false)]
-    pub ids: bool,
-}
-
-#[derive(Clone, Debug, Args, PartialEq, Eq)]
-pub struct LspArgs {
-    /// Run checks in read-only mode without formatting files or inserting `Id:` sections.
-    #[arg(long = "read-only", default_value_t = false)]
-    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
@@ -236,10 +230,6 @@ pub struct ViewArgs {
     /// Internal option: only refresh the rendered view for this specific file path.
     #[arg(long = "focus-file", hide = true)]
     pub focus_file: Option<PathBuf>,
-
-    /// Load and watch files without inserting missing `Id:` sections on disk.
-    #[arg(long = "read-only", default_value_t = false)]
-    pub read_only: bool,
 }
 
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
@@ -265,8 +255,8 @@ pub struct StructureArgs {
 #[cfg(test)]
 mod tests {
     use super::{
-        CheckArgs, Cli, CliEventLevel, CliEventScope, Command, ExportArgs, ExtractArgs, FormatArgs,
-        LspArgs, ReleaseArgs, ReportArgs, ViewArgs,
+        CheckArgs, Cli, CliEventLevel, CliEventScope, Command, ExportArgs, ExtractArgs,
+        ReleaseArgs, ReportArgs, ViewArgs,
     };
     use clap::{CommandFactory, Parser};
     use std::path::PathBuf;
@@ -286,7 +276,6 @@ mod tests {
                 json: false,
                 diagnostic_schema: false,
                 watch: false,
-                read_only: false,
                 paths,
             }) if paths.is_empty()
         ));
@@ -302,7 +291,6 @@ mod tests {
                 json: false,
                 diagnostic_schema: false,
                 watch: false,
-                read_only: false,
                 paths,
             })
                 if paths == vec![PathBuf::from("content"), PathBuf::from("notes/example.mlg")]
@@ -312,39 +300,29 @@ mod tests {
     #[test]
     fn parses_format() {
         let cli = Cli::parse_from(["mlg", "format"]);
-        assert!(matches!(
-            cli.command,
-            Command::Format(FormatArgs { ids: false })
-        ));
+        assert!(matches!(cli.command, Command::Format));
     }
 
     #[test]
-    fn parses_format_ids() {
-        let cli = Cli::parse_from(["mlg", "format", "--ids"]);
-        assert!(matches!(
-            cli.command,
-            Command::Format(FormatArgs { ids: true })
-        ));
+    fn format_rejects_ids_flag() {
+        assert!(Cli::try_parse_from(["mlg", "format", "--ids"]).is_err());
     }
 
     #[test]
-    fn parses_lsp_read_only() {
-        let cli = Cli::parse_from(["mlg", "lsp", "--read-only"]);
-        assert!(matches!(
-            cli.command,
-            Command::Lsp(LspArgs { read_only: true })
-        ));
+    fn parses_id() {
+        let cli = Cli::parse_from(["mlg", "id"]);
+        assert!(matches!(cli.command, Command::Id));
+    }
+
+    #[test]
+    fn parses_lsp() {
+        let cli = Cli::parse_from(["mlg", "lsp"]);
+        assert!(matches!(cli.command, Command::Lsp));
     }
 
     #[test]
     fn parses_check_json_flags() {
-        let cli = Cli::parse_from([
-            "mlg",
-            "check",
-            "--json",
-            "--diagnostic-schema",
-            "--read-only",
-        ]);
+        let cli = Cli::parse_from(["mlg", "check", "--json", "--diagnostic-schema"]);
 
         assert!(matches!(
             cli.command,
@@ -352,7 +330,6 @@ mod tests {
                 json: true,
                 diagnostic_schema: true,
                 watch: false,
-                read_only: true,
                 paths,
             }) if paths.is_empty()
         ));
@@ -500,6 +477,10 @@ mod tests {
                 .lines()
                 .any(|line| line.trim_start().starts_with("report"))
         );
+        assert!(
+            help.lines()
+                .any(|line| line.trim_start().starts_with("id "))
+        );
     }
 
     #[test]
@@ -564,14 +545,13 @@ mod tests {
                 port: 4000,
                 watch: false,
                 focus_file: None,
-                read_only: false,
             })
         ));
     }
 
     #[test]
     fn parses_view_watch() {
-        let cli = Cli::parse_from(["mlg", "view", "--watch", "--read-only"]);
+        let cli = Cli::parse_from(["mlg", "view", "--watch"]);
 
         assert!(matches!(
             cli.command,
@@ -579,7 +559,6 @@ mod tests {
                 port: 3000,
                 watch: true,
                 focus_file: None,
-                read_only: true,
             })
         ));
     }
@@ -594,7 +573,6 @@ mod tests {
                 port: 3000,
                 watch: true,
                 focus_file: Some(path),
-                read_only: false,
             }) if path == PathBuf::from("content/a.mlg")
         ));
 

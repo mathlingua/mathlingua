@@ -7,5 +7,5 @@ then: x = x
 == end:input ==
 == begin:output ==
 error: Unexpected top-level group `Corollary`
-error: Top-level item must include an `Id:` section
+error: Top-level item must include an `Id:` section (run `mlg id` to generate missing IDs)
 == end:output ==

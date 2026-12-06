@@ -11,5 +11,5 @@ then:
 == begin:output ==
 error: Unterminated formulation block starting with (
 error: Invalid clause expression in `then`: unexpected name `Id`; expected `(`, `)`, `*:`, `*`, `+:`, `+` or 37 more
-error: Top-level item must include an `Id:` section
+error: Top-level item must include an `Id:` section (run `mlg id` to generate missing IDs)
 == end:output ==

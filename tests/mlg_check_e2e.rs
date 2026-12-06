@@ -159,13 +159,43 @@ fn take_section(path: &Path, lines: &[&str], cursor: &mut usize, end_marker: &st
 fn run_case(case: &CheckCase) -> Result<(), String> {
     let temp_dir = TempDir::new();
     let source_path = temp_dir.path.join("case.mlg");
+    fs::write(
+        temp_dir.path.join("mlg.json"),
+        r#"{"name": "", "version": "0", "margin": 80, "formatOnCheck": true, "outputDir": "docs"}"#,
+    )
+    .map_err(|error| format_case(case, error))?;
     fs::write(&source_path, &case.input).map_err(|error| format_case(case, error))?;
+
+    let id_output = Command::new(env!("CARGO_BIN_EXE_mlg"))
+        .current_dir(&temp_dir.path)
+        .args(["id"])
+        .output()
+        .map_err(|error| format_case(case, format!("could not run mlg id: {error}")))?;
+    if !id_output.status.success() {
+        return Err(format_case(
+            case,
+            format!(
+                "mlg id failed unexpectedly:\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&id_output.stdout),
+                String::from_utf8_lossy(&id_output.stderr)
+            ),
+        ));
+    }
+
+    let before_check =
+        fs::read_to_string(&source_path).map_err(|error| format_case(case, error))?;
 
     let output = Command::new(env!("CARGO_BIN_EXE_mlg"))
         .current_dir(&temp_dir.path)
         .args(["check", "--json", "case.mlg"])
         .output()
         .map_err(|error| format_case(case, format!("could not run mlg: {error}")))?;
+
+    let after_check =
+        fs::read_to_string(&source_path).map_err(|error| format_case(case, error))?;
+    if before_check != after_check {
+        return Err(format_case(case, "mlg check modified case.mlg on disk"));
+    }
 
     if !output.stderr.is_empty() {
         return Err(format_case(

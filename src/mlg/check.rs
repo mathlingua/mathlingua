@@ -1,9 +1,7 @@
-use crate::backend::collection::{SourceCollection, find_collection_root};
-use crate::backend::config::load_config;
+use crate::backend::collection::SourceCollection;
 use crate::backend::semantic::DocumentTypeInfo;
 use crate::backend::view::RenderRegistry;
 use crate::events::{EventLocation, EventLog, EventLogListener, Level, MarkerRange, Scope};
-use crate::mlg::format::format_collection;
 use crate::mlg::util::{has_blocking_user_issues_since, no_errors_since, user_issue_count_since};
 use crate::mlg::watch::SourceWatcher;
 use serde::Serialize;
@@ -87,16 +85,7 @@ pub fn check(
     paths: &[PathBuf],
     listener: Option<Box<dyn EventLogListener>>,
 ) -> CheckResult {
-    check_with_options(cwd, paths, false, listener)
-}
-
-pub fn check_with_options(
-    cwd: &Path,
-    paths: &[PathBuf],
-    read_only: bool,
-    listener: Option<Box<dyn EventLogListener>>,
-) -> CheckResult {
-    check_collecting_type_info_with_options(cwd, paths, listener, None, read_only)
+    check_collecting_type_info(cwd, paths, listener, None)
 }
 
 /// Rechecks the selected files whenever the collection's source inputs change.
@@ -108,15 +97,6 @@ pub fn watch_check(
     paths: &[PathBuf],
     listener: Option<Box<dyn EventLogListener>>,
 ) -> ! {
-    watch_check_with_options(cwd, paths, false, listener)
-}
-
-pub fn watch_check_with_options(
-    cwd: &Path,
-    paths: &[PathBuf],
-    read_only: bool,
-    listener: Option<Box<dyn EventLogListener>>,
-) -> ! {
     let mut event_log = EventLog::new();
     if let Some(listener) = listener {
         event_log.add_boxed_listener(listener);
@@ -125,11 +105,9 @@ pub fn watch_check_with_options(
 
     loop {
         event_log.clear_events();
-        check_in_collecting_type_info(cwd, paths, &mut event_log, None, read_only);
+        check_in_collecting_type_info(cwd, paths, &mut event_log, None, false);
         event_log.user_status_start(Some(ORIGIN), "Watching for changes …");
 
-        // Ignore changes made by format-on-check during this pass, then wait for
-        // the next user edit before checking again.
         watcher.reset();
         watcher.wait_for_change();
         event_log.clear_output();
@@ -141,22 +119,11 @@ pub fn watch_check_with_options(
 ///
 /// The language server uses this so a save produces both the diagnostics and the
 /// type information it serves until the next save, from a single check.
-#[cfg(test)]
 pub fn check_collecting_type_info(
     cwd: &Path,
     paths: &[PathBuf],
     listener: Option<Box<dyn EventLogListener>>,
     type_info_for: Option<&Path>,
-) -> CheckResult {
-    check_collecting_type_info_with_options(cwd, paths, listener, type_info_for, false)
-}
-
-pub fn check_collecting_type_info_with_options(
-    cwd: &Path,
-    paths: &[PathBuf],
-    listener: Option<Box<dyn EventLogListener>>,
-    type_info_for: Option<&Path>,
-    read_only: bool,
 ) -> CheckResult {
     let mut event_log = EventLog::new();
     if let Some(listener) = listener {
@@ -165,7 +132,7 @@ pub fn check_collecting_type_info_with_options(
 
     let starting_event_count = event_log.events().len();
     let (summary, type_info, render_registry) =
-        check_in_collecting_type_info(cwd, paths, &mut event_log, type_info_for, read_only);
+        check_in_collecting_type_info(cwd, paths, &mut event_log, type_info_for, false);
     let successful = no_errors_since(&event_log, starting_event_count);
 
     CheckResult {
@@ -330,7 +297,7 @@ fn check_in_collecting_type_info(
     paths: &[PathBuf],
     event_log: &mut EventLog,
     type_info_for: Option<&Path>,
-    read_only: bool,
+    allow_missing_ids: bool,
 ) -> (CheckSummary, DocumentTypeInfo, RenderRegistry) {
     let begin = event_log.begin_marker("check_in", Some(ORIGIN));
     let starting_event_count = event_log.events().len();
@@ -340,11 +307,11 @@ fn check_in_collecting_type_info(
         format!("Checking {} explicit path(s)", paths.len()),
     );
 
-    if !read_only {
-        format_before_checking(cwd, event_log);
-    }
-
-    let mut collection = SourceCollection::load_with_options(cwd, event_log, ORIGIN, read_only);
+    let mut collection = if allow_missing_ids {
+        SourceCollection::load_allowing_missing_ids(cwd, event_log, ORIGIN)
+    } else {
+        SourceCollection::load(cwd, event_log, ORIGIN)
+    };
     let diagnostic_filter = collection.diagnostic_filter(cwd, paths, event_log, ORIGIN);
     let files_checked = diagnostic_filter.selected_file_count(&collection);
 
@@ -387,38 +354,6 @@ fn check_in_collecting_type_info(
         type_info,
         render_registry,
     )
-}
-
-/// Run `mlg format` over the collection before checking it, unless the config
-/// turns that off with `"formatOnCheck": false`.
-///
-/// Formatting rewrites the very files about to be parsed, so it has to happen
-/// before the collection is loaded — a check of the pre-format source would
-/// report positions that no longer exist by the time the user looks at them.
-///
-/// Whole-collection, like `mlg format` itself: even a check narrowed to a few
-/// paths reads the whole collection to resolve them, and formatting only the
-/// named files would leave the collection in a half-formatted state that
-/// depends on which paths were last checked.
-///
-/// Outside a collection there is no config and no root to format, so this is a
-/// no-op — `mlg check` still works on loose files.
-fn format_before_checking(cwd: &Path, event_log: &mut EventLog) {
-    let start = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
-    let Some(root) = find_collection_root(&start) else {
-        return;
-    };
-    if !load_config(&root).format_on_check() {
-        return;
-    }
-
-    // Silent when nothing changed: the interesting news is the check result,
-    // and a "Nothing to format" on every run would bury it.
-    match format_collection(&root, event_log, ORIGIN) {
-        Some(0) | None => {}
-        Some(1) => event_log.user_log(Some(ORIGIN), "Formatted 1 file"),
-        Some(count) => event_log.user_log(Some(ORIGIN), format!("Formatted {count} files")),
-    }
 }
 
 fn render_check_success(files_checked: usize) -> String {
@@ -521,7 +456,7 @@ fn format_issue_count(issue_count: usize) -> String {
 
 #[cfg(test)]
 pub(super) fn check_in(cwd: &Path, paths: &[PathBuf], event_log: &mut EventLog) -> CheckSummary {
-    check_in_collecting_type_info(cwd, paths, event_log, None, false).0
+    check_in_collecting_type_info(cwd, paths, event_log, None, true).0
 }
 
 #[cfg(test)]
@@ -730,18 +665,17 @@ mod tests {
     }
 
     #[test]
-    fn check_generates_missing_top_level_ids_before_checking() {
+    fn id_generates_missing_top_level_ids_before_checking() {
         let temp_dir = TestDir::new();
+        fs::write(temp_dir.path().join("mlg.json"), default_config_contents()).unwrap();
         let file = temp_dir.path().join("intro.mlg");
 
         fs::write(&file, "Title: \"Intro\"\n\nText: \"Body\"\n").unwrap();
 
-        let mut event_log = EventLog::new();
-        let result = check_in(
-            temp_dir.path(),
-            &[PathBuf::from("intro.mlg")],
-            &mut event_log,
-        );
+        let id_result = crate::mlg::id::id(temp_dir.path(), None);
+        assert!(id_result.successful);
+
+        let result = check(temp_dir.path(), &[PathBuf::from("intro.mlg")], None);
         let updated = fs::read_to_string(&file).expect("expected updated source");
         let ids = updated
             .lines()
@@ -751,6 +685,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
 
+        assert!(result.successful);
         assert_eq!(result.files_checked, 1);
         assert_eq!(ids.len(), 2);
         assert_ne!(ids[0], ids[1]);
@@ -764,38 +699,37 @@ mod tests {
         assert!(updated.contains("Title: \"Intro\"\nId: \""));
         assert!(updated.contains("Text: \"Body\"\nId: \""));
         assert_eq!(
-            user_events(&event_log),
+            user_events(&result.event_log),
             [Event::user_log("Checked 1 file").with_origin("mlg_check")]
         );
     }
 
     #[test]
-    fn check_places_generated_id_after_multiline_text_containing_blank_lines() {
+    fn id_places_generated_id_after_multiline_text_containing_blank_lines() {
         let temp_dir = TestDir::new();
+        fs::write(temp_dir.path().join("mlg.json"), default_config_contents()).unwrap();
         let file = temp_dir.path().join("intro.mlg");
 
         fs::write(&file, "Text: \"First paragraph\n\n-- Second paragraph\"\n").unwrap();
 
-        let mut event_log = EventLog::new();
-        let result = check_in(
-            temp_dir.path(),
-            &[PathBuf::from("intro.mlg")],
-            &mut event_log,
-        );
+        assert!(crate::mlg::id::id(temp_dir.path(), None).successful);
+        let result = check(temp_dir.path(), &[PathBuf::from("intro.mlg")], None);
         let updated = fs::read_to_string(&file).expect("expected updated source");
 
+        assert!(result.successful);
         assert_eq!(result.files_checked, 1);
         assert!(updated.starts_with("Text: \"First paragraph\n\n-- Second paragraph\"\nId: \""));
         assert_eq!(updated.matches("Id: \"").count(), 1);
         assert_eq!(
-            user_events(&event_log),
+            user_events(&result.event_log),
             [Event::user_log("Checked 1 file").with_origin("mlg_check")]
         );
     }
 
     #[test]
-    fn check_places_generated_id_after_triple_quoted_text_containing_blank_lines() {
+    fn id_places_generated_id_after_triple_quoted_text_containing_blank_lines() {
         let temp_dir = TestDir::new();
+        fs::write(temp_dir.path().join("mlg.json"), default_config_contents()).unwrap();
         let file = temp_dir.path().join("intro.mlg");
 
         fs::write(
@@ -804,21 +738,18 @@ mod tests {
         )
         .unwrap();
 
-        let mut event_log = EventLog::new();
-        let result = check_in(
-            temp_dir.path(),
-            &[PathBuf::from("intro.mlg")],
-            &mut event_log,
-        );
+        assert!(crate::mlg::id::id(temp_dir.path(), None).successful);
+        let result = check(temp_dir.path(), &[PathBuf::from("intro.mlg")], None);
         let updated = fs::read_to_string(&file).expect("expected updated source");
 
+        assert!(result.successful);
         assert_eq!(result.files_checked, 1);
         assert!(
             updated.starts_with("Text: \"\"\"First paragraph\n\n-- Second paragraph\"\"\"\nId: \"")
         );
         assert_eq!(updated.matches("Id: \"").count(), 1);
         assert_eq!(
-            user_events(&event_log),
+            user_events(&result.event_log),
             [Event::user_log("Checked 1 file").with_origin("mlg_check")]
         );
     }
@@ -1185,22 +1116,18 @@ Id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     }
 
     #[test]
-    fn check_formats_the_collection_by_default() {
+    fn check_does_not_format_the_collection_even_when_format_on_check_is_true() {
         let temp_dir = TestDir::new();
         let root = temp_dir.path().join("repo");
         let file = unformatted_collection(&root, &default_config_contents());
 
-        let mut event_log = EventLog::new();
-        check_in(&root, &[], &mut event_log);
+        let result = check(&root, &[], None);
 
-        assert_eq!(fs::read_to_string(&file).unwrap(), FORMATTED_SOURCE);
-        assert!(
-            user_events(&event_log)
-                .iter()
-                .filter_map(|event| event.as_message())
-                .any(|message| message.message == "Formatted 1 file"),
-            "the rewrite must be reported: {:#?}",
-            user_events(&event_log)
+        assert!(result.successful, "{:#?}", user_events(&result.event_log));
+        assert_eq!(fs::read_to_string(&file).unwrap(), UNFORMATTED_SOURCE);
+        assert_eq!(
+            user_events(&result.event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
         );
     }
 
@@ -1221,9 +1148,7 @@ Id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     }
 
     #[test]
-    fn check_formats_the_whole_collection_even_when_given_one_path() {
-        // Formatting only the named file would leave the collection in a
-        // half-formatted state that depends on which paths were last checked.
+    fn check_leaves_other_files_untouched_when_given_one_path() {
         let temp_dir = TestDir::new();
         let root = temp_dir.path().join("repo");
         let unnamed = unformatted_collection(&root, &default_config_contents());
@@ -1234,10 +1159,10 @@ Id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         )
         .unwrap();
 
-        let mut event_log = EventLog::new();
-        check_in(&root, &[PathBuf::from("named.mlg")], &mut event_log);
+        let result = check(&root, &[PathBuf::from("named.mlg")], None);
 
-        assert_eq!(fs::read_to_string(&unnamed).unwrap(), FORMATTED_SOURCE);
+        assert!(result.successful, "{:#?}", user_events(&result.event_log));
+        assert_eq!(fs::read_to_string(&unnamed).unwrap(), UNFORMATTED_SOURCE);
     }
 
     #[test]
@@ -1402,7 +1327,7 @@ Id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         assert!(has_user_error_at(
             &event_log,
             &canonical_file,
-            8,
+            7,
             1,
             &format!(
                 "Duplicate command signature `\\function` in Theorem; previously defined as Defines in {}:1:2",
@@ -2229,7 +2154,7 @@ then:
         assert!(has_user_error_at(
             &event_log,
             &file.canonicalize().unwrap(),
-            11,
+            10,
             7,
             "Undefined command signature `\\function`"
         ));
@@ -2268,7 +2193,7 @@ then:
         assert!(has_user_error_at(
             &event_log,
             &file.canonicalize().unwrap(),
-            10,
+            9,
             7,
             "Command signature `\\foo` expects argument shape `{2}(1)` but found `{1}(2)`"
         ));
@@ -7181,10 +7106,10 @@ Text:
                 matches!(
                     e.as_message(),
                     Some(m) if m.message.starts_with("For `\\broken`:")
-                        && matches!(&m.location, Some(EventLocation::File { span: Some(span), .. }) if span.start.row == Some(9))
+                        && matches!(&m.location, Some(EventLocation::File { span: Some(span), .. }) if span.start.row == Some(8))
                 )
             })
-            .expect("expected warning for `\\broken` on line 10 (row 9)");
+            .expect("expected warning for `\\broken` on line 9 (row 8)");
         let msg = cmd_warning.as_message().unwrap();
         assert_eq!(msg.level, Level::Warning);
         assert!(msg.message.contains("KaTeX parse error:"));
@@ -7198,7 +7123,7 @@ Text:
                 path,
             } => {
                 assert_eq!(path.file_name().unwrap(), "theory.mlg");
-                assert_eq!(span.start.row, Some(9));
+                assert_eq!(span.start.row, Some(8));
                 assert_eq!(span.start.column, Some(2));
             }
             _ => panic!("expected File location with span"),
@@ -7222,7 +7147,7 @@ Text:
                 path,
             } => {
                 assert_eq!(path.file_name().unwrap(), "theory.mlg");
-                assert_eq!(span.start.row, Some(13));
+                assert_eq!(span.start.row, Some(11));
                 assert_eq!(span.start.column, Some(23));
             }
             _ => panic!("expected File location with span"),
@@ -10157,14 +10082,14 @@ Text:
         assert!(has_user_error_at(
             &event_log,
             &canonical_file,
-            28,
+            26,
             8,
             "Could not establish requirement `g is \\set` for command `\\function:on:to`"
         ));
         assert!(has_user_error_at(
             &event_log,
             &canonical_file,
-            26,
+            24,
             7,
             "Could not establish requirement `x is \\set` for command `\\function:on:to`"
         ));
@@ -10746,7 +10671,7 @@ Text:
         assert!(has_user_error_at(
             &event_log,
             &file.canonicalize().unwrap(),
-            18,
+            16,
             27,
             "Unrecognized symbol `Z`"
         ));
@@ -13921,7 +13846,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
         assert!(has_user_error_at(
             &event_log,
             &file.canonicalize().unwrap(),
-            10,
+            9,
             7,
             "Command signature `\\some.function` expects argument shape `{1}(2)` but found `{2}(2)`"
         ));
@@ -13960,7 +13885,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
         assert!(has_user_error_at(
             &event_log,
             &file.canonicalize().unwrap(),
-            10,
+            9,
             7,
             "Command signature `\\some.function` expects argument shape `{1}(2)` but found `{1}(3)`"
         ));
@@ -14012,14 +13937,14 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
         assert!(has_user_error_at(
             &event_log,
             &canonical_file,
-            4,
+            3,
             1,
             "Declares entries must include either a `called:` or `written:` item in `Documented:`"
         ));
         assert!(has_user_error_at(
             &event_log,
             &canonical_file,
-            16,
+            13,
             1,
             "Refines entries must include an `adjective:` item in `Documented:`"
         ));
@@ -15527,7 +15452,7 @@ then:
     }
 
     #[test]
-    fn check_read_only_does_not_format_or_insert_ids_and_format_ids_does() {
+    fn check_reports_missing_ids_without_modifying_files_and_id_and_format_stay_separate() {
         let temp_dir = TestDir::new();
         fs::write(
             temp_dir.path().join("mlg.json"),
@@ -15539,32 +15464,67 @@ then:
             "Title: \"Hello\"\n\n\n\n[\x5cset]\nDeclares: X\nAppendix:\n. called: \"set\"\n";
         fs::write(&file, original).unwrap();
 
-        let result = super::check_with_options(temp_dir.path(), &[], true, None);
+        let first_check = check(temp_dir.path(), &[], None);
         assert!(
-            result.successful,
-            "read-only check should pass even without Id: sections: {:#?}",
-            user_events(&result.event_log)
+            !first_check.successful,
+            "check should fail when top-level items lack Id: sections: {:#?}",
+            user_events(&first_check.event_log)
         );
-        let after_read_only = fs::read_to_string(&file).unwrap();
+        assert!(
+            user_events(&first_check.event_log)
+                .iter()
+                .filter_map(Event::as_message)
+                .any(|message| message.message.contains("must include an `Id:` section")),
+            "expected missing Id: diagnostic: {:#?}",
+            user_events(&first_check.event_log)
+        );
         assert_eq!(
-            after_read_only, original,
-            "read-only check must not format or insert Id: sections on disk"
+            fs::read_to_string(&file).unwrap(),
+            original,
+            "check must not format or insert Id: sections on disk"
         );
 
-        let formatted = crate::mlg::format::format_with_options(temp_dir.path(), true, None);
+        // `mlg format` only formats and must NOT insert Id: sections.
+        let formatted = crate::mlg::format::format(temp_dir.path(), None);
         assert!(
             formatted.successful,
-            "format --ids should succeed: {:#?}",
+            "format should succeed: {:#?}",
             user_events(&formatted.event_log)
         );
-        let after_format_ids = fs::read_to_string(&file).unwrap();
+        let after_format = fs::read_to_string(&file).unwrap();
         assert!(
-            after_format_ids.contains("Id: \""),
-            "format --ids should insert missing Id: sections:\n{after_format_ids}"
+            !after_format.contains("Id: \""),
+            "format must not insert Id: sections:\n{after_format}"
         );
         assert!(
-            !after_format_ids.contains("\n\n\n\n"),
-            "format --ids should normalize blank lines:\n{after_format_ids}"
+            !after_format.contains("\n\n\n\n"),
+            "format should normalize blank lines:\n{after_format}"
+        );
+
+        // `mlg id` generates missing Id: sections, after which `mlg check` passes.
+        let id_result = crate::mlg::id::id(temp_dir.path(), None);
+        assert!(
+            id_result.successful,
+            "id should succeed: {:#?}",
+            user_events(&id_result.event_log)
+        );
+        let after_id = fs::read_to_string(&file).unwrap();
+        assert_eq!(
+            after_id.matches("Id: \"").count(),
+            2,
+            "id should insert missing Id: sections:\n{after_id}"
+        );
+
+        let second_check = check(temp_dir.path(), &[], None);
+        assert!(
+            second_check.successful,
+            "check should succeed after mlg id: {:#?}",
+            user_events(&second_check.event_log)
+        );
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            after_id,
+            "check must leave files untouched on disk"
         );
     }
 }
@@ -15582,6 +15542,7 @@ mod type_info_tests {
 Declares: X
 Appendix:
 . called: "set"
+Id: "11111111-1111-4111-8111-111111111111"
 
 
 [\element:of{X}]
@@ -15589,6 +15550,7 @@ Declares: x
 when: X is \set
 Appendix:
 . called: "element"
+Id: "22222222-2222-4222-8222-222222222222"
 
 
 Theorem:
@@ -15597,6 +15559,7 @@ given:
 . x is \element:of{X}
 then:
 . x = x
+Id: "33333333-3333-4333-8333-333333333333"
 "#;
 
     /// The entries recorded for the line whose text is exactly `line`.

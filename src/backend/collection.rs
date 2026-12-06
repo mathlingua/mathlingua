@@ -53,14 +53,22 @@ impl SourceFileFilter {
 
 impl SourceCollection {
     pub(crate) fn load(root: &Path, event_log: &mut EventLog, origin: &str) -> Self {
-        Self::load_with_options(root, event_log, origin, false)
+        Self::load_internal(root, event_log, origin, false)
     }
 
-    pub(crate) fn load_with_options(
+    pub(crate) fn load_allowing_missing_ids(
         root: &Path,
         event_log: &mut EventLog,
         origin: &str,
-        read_only: bool,
+    ) -> Self {
+        Self::load_internal(root, event_log, origin, true)
+    }
+
+    fn load_internal(
+        root: &Path,
+        event_log: &mut EventLog,
+        origin: &str,
+        allow_missing_ids: bool,
     ) -> Self {
         let root = normalize_path(root);
         let root = match find_collection_root(&root) {
@@ -77,26 +85,15 @@ impl SourceCollection {
         );
 
         let source_files = resolve_collection_source_files(&root, event_log, origin);
-        let loaded_source_files = if read_only {
-            load_source_files_read_only(&source_files.source_files)
-        } else {
-            let (loaded, _) = ensure_source_file_ids(&source_files.source_files, event_log, origin);
-            let preface_paths = source_files
-                .preface_files
-                .iter()
-                .map(|(_, preface)| preface.clone())
-                .collect::<Vec<_>>();
-            let _ = ensure_source_file_ids(&preface_paths, event_log, origin);
-            loaded
-        };
-        Self::new(root, source_files, loaded_source_files, read_only)
+        let loaded_source_files = load_source_files_read_only(&source_files.source_files);
+        Self::new(root, source_files, loaded_source_files, allow_missing_ids)
     }
 
     fn new(
         root: PathBuf,
         source_files: SourceFileDiscovery,
         loaded_source_files: BTreeMap<PathBuf, LoadedProtoSource>,
-        read_only: bool,
+        allow_missing_ids: bool,
     ) -> Self {
         Self {
             root,
@@ -111,7 +108,7 @@ impl SourceCollection {
             loaded_source_files,
             proto_groups: BTreeMap::new(),
             view_type_info: CollectionTypeInfo::new(),
-            read_only,
+            allow_missing_ids,
         }
     }
 
@@ -145,7 +142,7 @@ impl SourceCollection {
         self.view_type_info = check_documents_collecting_all_type_info_with_options(
             &files,
             event_log,
-            self.read_only,
+            self.allow_missing_ids,
         );
     }
 
@@ -317,7 +314,7 @@ impl SourceCollection {
             &files,
             event_log,
             type_info_for,
-            self.read_only,
+            self.allow_missing_ids,
         )
     }
 
@@ -693,6 +690,7 @@ fn is_top_level_item_label(label: &str) -> bool {
             | "Axiom"
             | "Theorem"
             | "Conjecture"
+            | "Example"
             | "Person"
             | "Resource"
             | "Specify"
@@ -1207,7 +1205,7 @@ pub(crate) struct SourceCollection {
     loaded_source_files: BTreeMap<PathBuf, LoadedProtoSource>,
     proto_groups: BTreeMap<PathBuf, Vec<ProtoGroup>>,
     view_type_info: CollectionTypeInfo,
-    read_only: bool,
+    allow_missing_ids: bool,
 }
 
 #[cfg(test)]

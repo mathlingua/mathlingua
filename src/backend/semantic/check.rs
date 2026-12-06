@@ -539,7 +539,7 @@ fn validate_top_level_item_ids(
                 let message = if id.id_row.is_some() {
                     "`Id:` section must contain a quoted UUID"
                 } else {
-                    "Top-level item must include an `Id:` section"
+                    "Top-level item must include an `Id:` section (run `mlg id` to generate missing IDs)"
                 };
                 event_log.user_error_at_file_row(Some(ORIGIN), file.path.clone(), row, message);
                 continue;

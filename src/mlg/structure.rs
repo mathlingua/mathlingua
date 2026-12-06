@@ -58,7 +58,7 @@ pub fn structure(
     }
 
     let starting_event_count = event_log.events().len();
-    let mut collection = SourceCollection::load(cwd, &mut event_log, ORIGIN);
+    let mut collection = SourceCollection::load_allowing_missing_ids(cwd, &mut event_log, ORIGIN);
     collection.run_view_check_passes(&mut event_log, ORIGIN);
 
     let view = collection.build_view(&mut event_log);

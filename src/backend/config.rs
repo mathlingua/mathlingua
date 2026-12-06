@@ -61,6 +61,7 @@ impl Config {
 
     /// Whether `mlg check` should format first, or the default when a partial
     /// config omitted it.
+    #[cfg(test)]
     pub fn format_on_check(&self) -> bool {
         self.format_on_check.unwrap_or(DEFAULT_FORMAT_ON_CHECK)
     }

@@ -209,4 +209,75 @@ mod tests {
         assert_eq!(site.path, PathBuf::from("def.mlg"));
         assert_eq!(site.row, 0);
     }
+
+    #[test]
+    fn resolves_infix_command_with_optional_tail_arguments() {
+        let source = concat!(
+            "[A \\.set.intersect./ B]\n",
+            "Defines: C := A \\.bounded.set.intersect:in{U}./ B\n",
+            "Id: \"a\"\n\n",
+            "[A \\.bounded.set.intersect:?in{U}./ B]\n",
+            "Defines: C\n",
+            "Id: \"b\"\n\n",
+            "Theorem:\n",
+            "then: A \\.bounded.set.intersect./ B\n",
+            "Id: \"c\"\n",
+        );
+        let files = vec![parsed("sets.mlg", source)];
+
+        // Cursor on head chain (`bounded`) of usage with `:in{U}`
+        let cursor_head = offset_of(source, "\\.bounded.set.intersect:in{U}./", 3);
+        let site = find_definition(&files, source, cursor_head)
+            .expect("resolves infix command with tail argument");
+        assert_eq!(site.path, PathBuf::from("sets.mlg"));
+        assert_eq!(site.row, 4);
+        assert_eq!(site.column, 3);
+
+        // Cursor on tail label (`in`) of usage with `:in{U}`
+        let cursor_tail = offset_of(source, ":in{U}./", 2);
+        let site = find_definition(&files, source, cursor_tail)
+            .expect("resolves infix command from tail label");
+        assert_eq!(site.row, 4);
+        assert_eq!(site.column, 3);
+
+        // Cursor on usage that omits the optional `:in{U}` tail
+        let cursor_omitted = offset_of(source, "\\.bounded.set.intersect./", 5);
+        let site = find_definition(&files, source, cursor_omitted)
+            .expect("resolves infix command with omitted optional tail");
+        assert_eq!(site.row, 4);
+        assert_eq!(site.column, 3);
+    }
+
+    #[test]
+    fn resolves_infix_command_with_head_arguments() {
+        let def = "[A \\.op{X}./ B]\nDefines: C\nId: \"a\"\n";
+        let usage = "Theorem:\nthen: A \\.op{Y}./ B\nId: \"b\"\n";
+        let files = vec![parsed("def.mlg", def), parsed("thm.mlg", usage)];
+        let cursor = offset_of(usage, "\\.op{Y}./", 3);
+        let site = find_definition(&files, usage, cursor)
+            .expect("resolves infix command with head argument");
+        assert_eq!(site.path, PathBuf::from("def.mlg"));
+        assert_eq!(site.row, 0);
+        assert_eq!(site.column, 3);
+    }
+
+    #[test]
+    fn resolves_nested_command_inside_infix_command_argument() {
+        let source = concat!(
+            "[\\set]\nDeclares: S\nId: \"a\"\n\n",
+            "[A \\.bounded.set.intersect:?in{U}./ B]\nDefines: C\nId: \"b\"\n\n",
+            "Theorem:\nthen: A \\.bounded.set.intersect:in{\\set}./ B\nId: \"c\"\n",
+        );
+        let files = vec![parsed("sets.mlg", source)];
+
+        // Cursor on outer infix command resolves to its heading
+        let outer = offset_of(source, "\\.bounded.set.intersect:in{\\set}./", 4);
+        let outer_site = find_definition(&files, source, outer).expect("resolves outer infix");
+        assert_eq!(outer_site.row, 4);
+
+        // Cursor on inner `\set` resolves to `\set`
+        let inner = offset_of(source, "{\\set}./", 2);
+        let inner_site = find_definition(&files, source, inner).expect("resolves inner \\set");
+        assert_eq!(inner_site.row, 0);
+    }
 }

@@ -272,10 +272,7 @@ pub(super) fn signature_match_end(source: &str, offset: usize, signature: &str) 
     }
 
     if signature.starts_with("\\.") {
-        let tail = source.get(offset..)?;
-        return tail
-            .starts_with(signature)
-            .then(|| offset + signature.len());
+        return infix_command_match_end(source, offset, signature);
     }
 
     let parts: Vec<&str> = signature.split(':').collect();
@@ -599,6 +596,27 @@ fn shape_signature_matches_at(source: &str, offset: usize, shape: &SignatureShap
             .fallback_shapes
             .iter()
             .any(|fallback| shape_signature_matches_at(source, offset, fallback))
+}
+
+fn infix_command_match_end(source: &str, offset: usize, signature: &str) -> Option<usize> {
+    let body = signature
+        .strip_prefix("\\.")
+        .and_then(|text| text.strip_suffix("./"))?;
+    let parts: Vec<&str> = body.split(':').collect();
+    let first = parts.first()?;
+    let mut remaining = source.get(offset..)?.strip_prefix("\\.")?;
+    remaining = remaining.strip_prefix(first)?;
+    remaining = skip_argument_groups(remaining);
+
+    for part in parts.iter().skip(1) {
+        let after_colon = remaining.strip_prefix(':')?;
+        let after_marker = after_colon.strip_prefix('?').unwrap_or(after_colon);
+        remaining = after_marker.strip_prefix(part)?;
+        remaining = skip_argument_groups(remaining);
+    }
+
+    let rest = remaining.strip_prefix("./")?;
+    Some(source.len() - rest.len())
 }
 
 fn infix_spec_match_end(source: &str, offset: usize, signature: &str) -> Option<usize> {

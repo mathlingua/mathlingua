@@ -43,12 +43,18 @@ export function GroupCard({
   const [showSource, setShowSource] = useState(false);
   const [showProofSource, setShowProofSource] = useState(false);
   const headingTooltip = group.heading ?? undefined;
-  const headingLatex = group.heading_latex
-    ? capitalizeLeadingRenderedLatexWord(group.heading_latex)
+  const headingParts = group.heading_latex
+    ? (() => {
+        const split = splitHeadingLatex(group.heading_latex);
+        return {
+          called: capitalizeLeadingRenderedLatexWord(split.called),
+          written: split.written,
+        };
+      })()
     : null;
   const resourceCard = buildResourceCard(group);
   const parameterDestructurings = group.parameter_destructurings ?? [];
-  const hasHeading = resourceCard !== null || headingLatex !== null;
+  const hasHeading = resourceCard !== null || headingParts !== null;
   const bodyText = group.body_text?.trim() ? group.body_text : null;
   const proofText = group.proof_text?.trim() ? group.proof_text : null;
   const proofSource = group.proof_source?.trim() ? group.proof_source : null;
@@ -126,7 +132,9 @@ export function GroupCard({
                   className={
                     resourceCard
                       ? `${styles.heading} ${styles.resourceHeading}`
-                      : `${styles.heading} ${styles.headingLatex}`
+                      : headingParts?.written
+                        ? `${styles.heading} ${styles.headingLatex} ${styles.headingSplit}`
+                        : `${styles.heading} ${styles.headingLatex}`
                   }
                   title={resourceCard?.href ?? headingTooltip}
                 >
@@ -143,11 +151,31 @@ export function GroupCard({
                     ) : (
                       <MarkdownInline text={resourceCard.title} />
                     )
-                  ) : headingLatex ? (
-                    <LatexRenderer
-                      latex={headingLatex}
-                      onReferenceClick={onReferenceClick}
-                    />
+                  ) : headingParts ? (
+                    headingParts.written ? (
+                      <>
+                        <span className={styles.headingCalled}>
+                          <LatexRenderer
+                            latex={headingParts.called}
+                            onReferenceClick={onReferenceClick}
+                            wrap
+                          />
+                        </span>
+                        <span className={styles.headingWritten}>
+                          <LatexRenderer
+                            latex={headingParts.written}
+                            onReferenceClick={onReferenceClick}
+                            wrap
+                          />
+                        </span>
+                      </>
+                    ) : (
+                      <LatexRenderer
+                        latex={headingParts.called}
+                        onReferenceClick={onReferenceClick}
+                        wrap
+                      />
+                    )
                   ) : null}
                 </h3>
                 {parameterDestructurings.length > 0 ? (
@@ -637,6 +665,60 @@ function resourceFieldLabel(label: string): string {
 
 function isSafeResourceHref(href: string): boolean {
   return /^https?:\/\//i.test(href);
+}
+
+const TITLE_WRITTEN_MARKER = "\\quad\\htmlClass{mlg-title-written}{";
+
+/**
+ * Splits a backend-joined two-part card title
+ * (`<called>\quad\htmlClass{mlg-title-written}{<written>}`) into separate
+ * left (`called`) and right (`written`) LaTeX fragments so each half can wrap
+ * and align independently inside the card header.
+ */
+function splitHeadingLatex(latex: string): {
+  called: string;
+  written: string | null;
+} {
+  const markerIndex = latex.indexOf(TITLE_WRITTEN_MARKER);
+  if (markerIndex < 0) {
+    return { called: latex, written: null };
+  }
+
+  const contentStart = markerIndex + TITLE_WRITTEN_MARKER.length;
+  let depth = 1;
+  let index = contentStart;
+
+  for (; index < latex.length; index += 1) {
+    const char = latex[index];
+    if (char === "\\") {
+      index += 1;
+      continue;
+    }
+    if (char === "{") {
+      depth += 1;
+    } else if (char === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        break;
+      }
+    }
+  }
+
+  if (depth !== 0) {
+    return { called: latex, written: null };
+  }
+
+  if (latex.slice(index + 1).trim().length > 0) {
+    return { called: latex, written: null };
+  }
+
+  const called = latex.slice(0, markerIndex).trim();
+  const written = latex.slice(contentStart, index).trim();
+  if (!called || !written) {
+    return { called: latex, written: null };
+  }
+
+  return { called, written };
 }
 
 /**

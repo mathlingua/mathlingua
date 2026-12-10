@@ -15,6 +15,34 @@
   color: var(--muted);
 }
 
+.rendererWrap {
+  display: inline;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.rendererWrap :global(.katex) {
+  white-space: normal;
+  max-width: 100%;
+}
+
+.rendererWrap :global(.katex-html) {
+  white-space: normal;
+}
+
+.rendererWrap :global(.katex .base) {
+  display: inline;
+  white-space: normal;
+  width: auto;
+}
+
+.rendererWrap :global(.katex .vlist-t),
+.rendererWrap :global(.katex .msupsub),
+.rendererWrap :global(.katex .mfrac),
+.rendererWrap :global(.katex .sqrt) {
+  white-space: nowrap;
+}
+
 .rendererInteractive :global([data-mlg-ref]) {
   border-radius: var(--radius-inline-ref);
   cursor: pointer;

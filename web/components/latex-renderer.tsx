@@ -10,16 +10,23 @@ interface LatexRendererProps {
   latex: string;
   /** Called when a linked MathLingua definition reference is clicked. */
   onReferenceClick?: (referenceKey: string) => void;
+  /** Allow text-mode runs and math operator boundaries to wrap across lines. */
+  wrap?: boolean;
 }
 
 /** Renders trusted backend-produced LaTeX through KaTeX. */
-export function LatexRenderer({ latex, onReferenceClick }: LatexRendererProps) {
-  const html = katex.renderToString(latex, {
+export function LatexRenderer({
+  latex,
+  onReferenceClick,
+  wrap = false,
+}: LatexRendererProps) {
+  const renderedHtml = katex.renderToString(latex, {
     displayMode: false,
     strict: "ignore",
     throwOnError: false,
     trust: allowMathLinguaCommands,
   });
+  const html = wrap ? enableKatexWrapping(renderedHtml) : renderedHtml;
 
   const handleClick = (event: MouseEvent<HTMLSpanElement>) => {
     if (!onReferenceClick) {
@@ -44,17 +51,41 @@ export function LatexRenderer({ latex, onReferenceClick }: LatexRendererProps) {
     onReferenceClick(referenceKey);
   };
 
+  const className = [
+    styles.renderer,
+    onReferenceClick ? styles.rendererInteractive : "",
+    wrap ? styles.rendererWrap : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <span
-      className={
-        onReferenceClick
-          ? `${styles.renderer} ${styles.rendererInteractive}`
-          : styles.renderer
-      }
+      className={className}
       onClick={handleClick}
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );
+}
+
+/**
+ * Converts KaTeX's non-breaking spaces in `.katex-html` text runs into regular
+ * breakable spaces and inserts `<wbr>` between `.base` operator segments so
+ * long titles wrap cleanly instead of overflowing.
+ */
+function enableKatexWrapping(html: string): string {
+  const htmlStart = html.indexOf('<span class="katex-html"');
+  if (htmlStart < 0) {
+    return html;
+  }
+
+  const mathmlPrefix = html.slice(0, htmlStart);
+  const katexHtml = html
+    .slice(htmlStart)
+    .replace(/\u00A0/g, " ")
+    .replace(/<\/span><span class="base">/g, '</span><wbr><span class="base">');
+
+  return `${mathmlPrefix}${katexHtml}`;
 }
 
 /** The one `\htmlClass` the backend emits: the muted written form of a card title. */

@@ -531,8 +531,45 @@ function parseInline(text: string): ReactNode[] {
       }
     }
 
+    if (text.startsWith("***", index)) {
+      const tripleEnd = findClosingTripleStar(text, index + 3);
+      if (tripleEnd !== -1) {
+        nodes.push(
+          <strong key={nodes.length}>
+            <em>{parseInline(text.slice(index + 3, tripleEnd))}</em>
+          </strong>,
+        );
+        index = tripleEnd + 3;
+        continue;
+      }
+      // Handle asymmetrical openings like ***bold** and italic* vs ***italic* and bold**
+      const firstRun = peekFirstEmphasisRun(text, index + 3);
+      if (firstRun === 2) {
+        const singleEnd = findClosingSingleStar(text, index + 1);
+        if (singleEnd !== -1) {
+          nodes.push(
+            <em key={nodes.length}>
+              {parseInline(text.slice(index + 1, singleEnd))}
+            </em>,
+          );
+          index = singleEnd + 1;
+          continue;
+        }
+      }
+      const doubleEnd = findClosingDoubleStar(text, index + 2);
+      if (doubleEnd !== -1) {
+        nodes.push(
+          <strong key={nodes.length}>
+            {parseInline(text.slice(index + 2, doubleEnd))}
+          </strong>,
+        );
+        index = doubleEnd + 2;
+        continue;
+      }
+    }
+
     if (text.startsWith("**", index)) {
-      const end = text.indexOf("**", index + 2);
+      const end = findClosingDoubleStar(text, index + 2);
       if (end !== -1) {
         nodes.push(
           <strong key={nodes.length}>
@@ -545,7 +582,7 @@ function parseInline(text: string): ReactNode[] {
     }
 
     if (text[index] === "*") {
-      const end = text.indexOf("*", index + 1);
+      const end = findClosingSingleStar(text, index + 1);
       if (end !== -1) {
         nodes.push(
           <em key={nodes.length}>{parseInline(text.slice(index + 1, end))}</em>,
@@ -612,11 +649,216 @@ function KatexMath({
   );
 }
 
+function isEscaped(text: string, index: number): boolean {
+  let backslashes = 0;
+  let i = index - 1;
+  while (i >= 0 && text[i] === "\\") {
+    backslashes += 1;
+    i -= 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+/**
+ * If `index` starts an inline `$ ... $` math span or `` `...` `` code span,
+ * returns the index immediately after its closing delimiter; otherwise returns -1.
+ */
+function skipProtectedInlineSpan(text: string, index: number): number {
+  if (
+    text[index] === "$" &&
+    text[index + 1] !== "$" &&
+    !isEscaped(text, index)
+  ) {
+    const end = findNext(text, "$", index + 1);
+    if (end !== -1) {
+      return end + 1;
+    }
+  }
+
+  if (text[index] === "`") {
+    let tickCount = 1;
+    while (
+      index + tickCount < text.length &&
+      text[index + tickCount] === "`"
+    ) {
+      tickCount += 1;
+    }
+    const delimiter = "`".repeat(tickCount);
+    const end = text.indexOf(delimiter, index + tickCount);
+    if (end !== -1) {
+      return end + tickCount;
+    }
+  }
+
+  return -1;
+}
+
+function countAsteriskRun(text: string, index: number): number {
+  let run = 0;
+  while (index + run < text.length && text[index + run] === "*") {
+    run += 1;
+  }
+  return run;
+}
+
+function peekFirstEmphasisRun(text: string, start: number): number {
+  let i = start;
+  while (i < text.length) {
+    const skipped = skipProtectedInlineSpan(text, i);
+    if (skipped !== -1) {
+      i = skipped;
+      continue;
+    }
+    if (text[i] === "\\" && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (text[i] === "*") {
+      return countAsteriskRun(text, i);
+    }
+    i += 1;
+  }
+  return 0;
+}
+
+function findClosingTripleStar(text: string, start: number): number {
+  let i = start;
+  while (i < text.length) {
+    const skipped = skipProtectedInlineSpan(text, i);
+    if (skipped !== -1) {
+      i = skipped;
+      continue;
+    }
+    if (text[i] === "\\" && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (text[i] === "*") {
+      const run = countAsteriskRun(text, i);
+      if (run === 3) {
+        return i;
+      }
+      i += run;
+      continue;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
+function findClosingDoubleStar(text: string, start: number): number {
+  let i = start;
+  let inItalic = false;
+  let fallback = -1;
+
+  while (i < text.length) {
+    const skipped = skipProtectedInlineSpan(text, i);
+    if (skipped !== -1) {
+      i = skipped;
+      continue;
+    }
+    if (text[i] === "\\" && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (text[i] === "*") {
+      const run = countAsteriskRun(text, i);
+      if (run === 1) {
+        inItalic = !inItalic;
+        i += 1;
+        continue;
+      }
+      if (run === 2) {
+        if (!inItalic) {
+          return i;
+        }
+        if (fallback === -1) {
+          fallback = i;
+        }
+        i += 2;
+        continue;
+      }
+      if (run === 3) {
+        // Inside **bold *and italic***, the first * closes italic and the last ** closes bold;
+        // inside *italic **bold***, the first ** closes bold and the last * closes outer italic.
+        return inItalic ? i + 1 : i;
+      }
+      i += run;
+      continue;
+    }
+    i += 1;
+  }
+
+  return fallback;
+}
+
+function findClosingSingleStar(text: string, start: number): number {
+  let i = start;
+  let inBold = false;
+  let fallback = -1;
+
+  while (i < text.length) {
+    const skipped = skipProtectedInlineSpan(text, i);
+    if (skipped !== -1) {
+      i = skipped;
+      continue;
+    }
+    if (text[i] === "\\" && i + 1 < text.length) {
+      i += 2;
+      continue;
+    }
+    if (text[i] === "*") {
+      const run = countAsteriskRun(text, i);
+      if (run === 1) {
+        if (!inBold) {
+          return i;
+        }
+        if (fallback === -1) {
+          fallback = i;
+        }
+        i += 1;
+        continue;
+      }
+      if (run === 2) {
+        inBold = !inBold;
+        i += 2;
+        continue;
+      }
+      if (run === 3) {
+        if (inBold) {
+          // First ** closes nested bold; third * closes this outer italic span
+          return i + 2;
+        }
+        i += 3;
+        continue;
+      }
+      i += run;
+      continue;
+    }
+    i += 1;
+  }
+
+  return fallback;
+}
+
 function parseLink(
   text: string,
   start: number,
 ): { label: string; href: string; end: number } | null {
-  const labelEnd = text.indexOf("]", start + 1);
+  let labelEnd = -1;
+  let i = start + 1;
+  while (i < text.length) {
+    const skipped = skipProtectedInlineSpan(text, i);
+    if (skipped !== -1) {
+      i = skipped;
+      continue;
+    }
+    if (text[i] === "]") {
+      labelEnd = i;
+      break;
+    }
+    i += 1;
+  }
   if (labelEnd === -1 || text[labelEnd + 1] !== "(") {
     return null;
   }
@@ -663,7 +905,7 @@ function findNext(text: string, token: string, start: number): number {
       return -1;
     }
 
-    if (index === 0 || text[index - 1] !== "\\") {
+    if (!isEscaped(text, index)) {
       return index;
     }
 

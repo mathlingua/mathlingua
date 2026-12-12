@@ -576,7 +576,11 @@ impl ServerState {
         }
 
         for (key, summary) in self.render_registry.resource_summaries() {
-            let name = format!("${key}");
+            let name = if key.starts_with('$') {
+                key
+            } else {
+                format!("${key}")
+            };
             if seen.insert(name.clone()) {
                 resources.push(ResourceEntry {
                     name,
@@ -1242,5 +1246,52 @@ then:
         }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn resource_completion_from_render_registry_does_not_double_dollar_prefix() {
+        use super::ServerState;
+        use crate::backend::view::build_render_registry;
+        use crate::events::EventLog;
+        use crate::frontend::{ParsedSourceFile, SourceFileViewMetadata, parse_document, top_level_item_ids};
+        use lsp_types::{CompletionTextEdit, Url};
+        use std::path::PathBuf;
+
+        let bib_src = "[$ahlfors.1979]\nResource:\n. title: \"Complex Analysis\"\n. author: \"Lars V. Ahlfors\"\n";
+        let mut event_log = EventLog::new();
+        let bib_file = ParsedSourceFile {
+            path: PathBuf::from("bibliography.mlg"),
+            source: bib_src.to_string(),
+            document: parse_document(bib_src, &mut event_log),
+            item_ids: top_level_item_ids(bib_src),
+            view_metadata: SourceFileViewMetadata::default(),
+        };
+
+        let mut state = ServerState::new(None, true, false);
+        state.render_registry = build_render_registry(&[bib_file]);
+
+        let uri = Url::parse("file:///nonexistent/chapter.mlg").unwrap();
+        state.documents.insert(
+            uri.clone(),
+            "Theorem:\nthen: x = x\nAppendix:\n. references:\n  . $".to_string(),
+        );
+
+        let params = serde_json::json!({
+            "textDocument": { "uri": uri.as_str() },
+            "position": { "line": 4, "character": 5 }
+        });
+        let items = state
+            .completion_items(&params)
+            .expect("completion items should be returned");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].label, "$ahlfors.1979");
+        match items[0].text_edit.as_ref() {
+            Some(CompletionTextEdit::Edit(edit)) => {
+                assert_eq!(edit.new_text, "$ahlfors.1979");
+                assert_eq!(edit.range.start.character, 4);
+                assert_eq!(edit.range.end.character, 5);
+            }
+            other => panic!("expected textEdit replacing $, got {other:?}"),
+        }
     }
 }

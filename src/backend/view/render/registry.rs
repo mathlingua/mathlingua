@@ -56,12 +56,17 @@ impl RenderRegistry {
             .resources
             .iter()
             .map(|(key, resource)| {
-                let detail = if resource.title.is_empty() {
+                let title = resource
+                    .title
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let detail = if title.is_empty() {
                     "resource".to_string()
                 } else if resource.authors.is_empty() {
-                    resource.title.clone()
+                    title
                 } else {
-                    format!("{} ({})", resource.title, resource.authors.join(", "))
+                    format!("{title} ({})", resource.authors.join(", "))
                 };
                 (format!("${key}"), detail)
             })

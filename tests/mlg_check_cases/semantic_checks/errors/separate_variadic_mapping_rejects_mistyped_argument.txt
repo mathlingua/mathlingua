@@ -1,0 +1,41 @@
+== begin:description ==
+Rejects using a separate-argument variadic mapping result as a `\set` when one of its arguments fails the parameter's `\set` requirement.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\thing]
+Declares: T
+Appendix:
+. called: "thing"
+
+[\needs.set{S}]
+States:
+when: S is \set
+that: S = S
+Appendix:
+. called: "needs set $S?$"
+
+[\set.op]
+Declares: F(x_...) ::= y_
+specifies:
+. x is \set
+. y is \set
+Appendix:
+. called: "set operation"
+
+Theorem:
+given:
+. F is \set.op
+. a is \set
+. b is \thing
+then:
+. \needs.set{F(a)}
+. \needs.set{F(a, b)}
+== end:input ==
+== begin:output ==
+error: Could not establish requirement `F(a,b) is \set` for command `\needs.set`
+== end:output ==

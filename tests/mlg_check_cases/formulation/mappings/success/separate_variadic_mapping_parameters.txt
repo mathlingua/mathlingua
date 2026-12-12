@@ -1,0 +1,50 @@
+== begin:description ==
+Accepts separate-argument variadic mapping declarations `varphi(x_[i := 1...n])` and `varphi(x_...)` and checks each call argument separately.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[P \.and./ Q]
+States:
+when: P, Q is \\statement
+that:
+. allOf:
+  . P
+  . Q
+Appendix:
+. called: "$P?$ and $Q?$"
+
+[\formula]
+Declares: varphi(x_[i := 1...n]) is \\statement
+Appendix:
+. called: "formula"
+
+[\unbounded.formula]
+Declares: varphi(x_...) is \\statement
+Appendix:
+. called: "unbounded formula"
+
+[\set.predicate]
+Declares: R(x_...) ::= s_
+specifies:
+. x is \set
+. s is \\statement
+Appendix:
+. called: "set predicate"
+
+Theorem:
+given:
+. P is \formula
+. Q is \unbounded.formula
+. R is \set.predicate
+. a, b, c is \set
+then:
+. P(a) \.and./ P(a, b) \.and./ P(a, b, c)
+. Q(a) \.and./ Q(a, b) \.and./ Q(a, b, c)
+. R(a) \.and./ R(a, b) \.and./ R(a, b, c)
+== end:input ==
+== begin:output ==
+== end:output ==

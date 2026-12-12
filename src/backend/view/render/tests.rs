@@ -1741,3 +1741,33 @@ Defines: x is \real
         Some(r#"\left. f \right |_{value := x, index := n}"#.to_string())
     );
 }
+
+#[test]
+fn renders_variadic_mapping_declarations_as_separate_arguments() {
+    let registry = registry_for(
+        r#"Writing:
+. "varphi :~> \varphi"
+"#,
+    );
+
+    assert_eq!(
+        render_formulation_latex(r#"f(x_...)"#, &registry),
+        Some(r#"f(x_{1}, \ldots)"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"f(x_[i := 1...n])"#, &registry),
+        Some(r#"f(x_{1}, \ldots, x_{n})"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"f(x_[i := 0...n])"#, &registry),
+        Some(r#"f(x_{0}, \ldots, x_{n})"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"varphi(x_...) is \\statement"#, &registry),
+        Some(r#"\varphi(x_{1}, \ldots) \textrm{ is } \textrm{statement}"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"varphi(x_[i := 1...n]) is \\statement"#, &registry),
+        Some(r#"\varphi(x_{1}, \ldots, x_{n}) \textrm{ is } \textrm{statement}"#.to_string())
+    );
+}

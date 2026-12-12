@@ -889,10 +889,15 @@ fn placeholder_signature_for_command_header(
                         "variadic selector `{owner}.{name}_[...]` requires a ranged variadic mapping parameter"
                     ));
                 };
-                if name != &parameter.name || outer_index != &parameter.index {
+                let Some(range) = &parameter.range else {
+                    return Err(format!(
+                        "variadic selector `{owner}.{name}_[...]` requires a ranged variadic mapping parameter"
+                    ));
+                };
+                if name != &parameter.name || outer_index != &range.index {
                     return Err(format!(
                         "variadic selector `{owner}.{name}_[{outer_index}_[...]]` does not match mapping parameter `{}_[{}_:= {}...{}]`",
-                        parameter.name, parameter.index, parameter.start, parameter.length
+                        parameter.name, range.index, range.start, range.length
                     ));
                 }
                 MappingSelectorPattern::Variadic

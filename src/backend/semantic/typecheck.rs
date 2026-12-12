@@ -475,7 +475,7 @@ impl TypeContext {
                 subject,
                 inputs,
                 output,
-                variadic_tuple_input,
+                variadic_input,
             } => TypeFact::FunctionType {
                 subject: self.normalize_key(subject),
                 inputs: inputs
@@ -483,7 +483,7 @@ impl TypeContext {
                     .map(|spec| self.normalize_function_type_spec(spec))
                     .collect(),
                 output: self.normalize_function_type_spec(output),
-                variadic_tuple_input: *variadic_tuple_input,
+                variadic_input: *variadic_input,
             },
         }
     }
@@ -519,7 +519,7 @@ struct DescribedFunctionTarget {
     subject: String,
     inputs: Vec<String>,
     output: String,
-    variadic_tuple_input: bool,
+    variadic_input: FunctionVariadicInput,
 }
 
 #[derive(Clone, Debug)]
@@ -1478,10 +1478,7 @@ fn type_info_from_parts(
         })
         .unwrap_or_default();
     if let Some(fact) = described
-        .zip(declares_specifies)
-        .and_then(|(target, defines)| {
-            function_type_fact_from_declares_specifies(target, defines, &context)
-        })
+        .and_then(|target| function_type_fact_from_declares(target, declares_specifies, &context))
     {
         outputs.push(context.normalize_fact(&fact));
     }
@@ -7367,10 +7364,7 @@ fn assume_declares_function_type(
     specifies: &Option<DeclaresSpecifiesSection>,
     context: &mut TypeContext,
 ) {
-    let Some(specifies) = specifies else {
-        return;
-    };
-    if let Some(fact) = function_type_fact_from_declares_specifies(target, specifies, context) {
+    if let Some(fact) = function_type_fact_from_declares(target, specifies.as_ref(), context) {
         context.add_fact(fact);
     }
 }
@@ -9087,8 +9081,10 @@ fn collect_form_or_declaration_names(form: &FormOrDeclaration, names: &mut BTree
             }
             if let Some(parameter) = &form.variadic_parameter {
                 names.insert(parameter.name.clone());
-                names.insert(parameter.index.clone());
-                names.insert(parameter.length.clone());
+                if let Some(range) = &parameter.range {
+                    names.insert(range.index.clone());
+                    names.insert(range.length.clone());
+                }
             }
         }
         FormOrDeclarationKind::TupleDeclaration { name, form } => {
@@ -11204,14 +11200,14 @@ fn assume_function_declaration_parameter_specs(
         .find(|fact| matches!(fact, TypeFact::FunctionType { .. }));
     let Some(TypeFact::FunctionType {
         inputs,
-        variadic_tuple_input,
+        variadic_input,
         ..
     }) = function_type
     else {
         return;
     };
 
-    if variadic_tuple_input && inputs.len() == 1 {
+    if variadic_input != FunctionVariadicInput::None && inputs.len() == 1 {
         for parameter in parameters {
             context.add_fact(instantiate_function_type_spec(&inputs[0], &parameter));
         }
@@ -11717,7 +11713,7 @@ fn mapping_function_type_for_subject(
     subject: &str,
     context: &TypeContext,
     registry: &SignatureRegistry,
-) -> Option<(Vec<FunctionTypeFactSpec>, bool)> {
+) -> Option<(Vec<FunctionTypeFactSpec>, FunctionVariadicInput)> {
     let subject = context.normalize_key(subject);
     let mut seen = HashSet::new();
     context.facts.iter().find_map(|fact| {
@@ -11731,18 +11727,18 @@ fn mapping_function_type_from_fact(
     context: &TypeContext,
     registry: &SignatureRegistry,
     seen: &mut HashSet<TypeFact>,
-) -> Option<(Vec<FunctionTypeFactSpec>, bool)> {
+) -> Option<(Vec<FunctionTypeFactSpec>, FunctionVariadicInput)> {
     let fact = context.normalize_fact(fact);
     if !seen.insert(fact.clone()) || context.normalize_key(fact_subject(&fact)) != subject {
         return None;
     }
     if let TypeFact::FunctionType {
         inputs,
-        variadic_tuple_input,
+        variadic_input,
         ..
     } = &fact
     {
-        return Some((inputs.clone(), *variadic_tuple_input));
+        return Some((inputs.clone(), *variadic_input));
     }
 
     for output in type_instance_output_facts(&fact, context, registry) {
@@ -11822,9 +11818,10 @@ fn check_mapping_expression(
 
     if let Some(parameters) = mapping_pattern_names(binder)
         && parameters.len() > 1
-        && let Some((inputs, variadic_tuple_input)) = expected
+        && let Some((inputs, variadic_input)) = expected
             .and_then(|ty| {
-                function_input_specs_from_type(ty, context, registry).map(|inputs| (inputs, false))
+                function_input_specs_from_type(ty, context, registry)
+                    .map(|inputs| (inputs, FunctionVariadicInput::None))
             })
             .or_else(|| {
                 expected_subject.and_then(|subject| {
@@ -11836,11 +11833,21 @@ fn check_mapping_expression(
         for parameter in parameters {
             child.declare_name(parameter);
         }
-        if variadic_tuple_input && inputs.len() == 1 {
+        if variadic_input == FunctionVariadicInput::Tuple && inputs.len() == 1 {
             child.add_fact(instantiate_function_type_spec(
                 &inputs[0],
                 &key_for_expression(binder),
             ));
+        } else if variadic_input == FunctionVariadicInput::Separate
+            && inputs.len() == 1
+            && let Some(elements) = mapping_pattern_elements(binder)
+        {
+            for element in elements {
+                child.add_fact(instantiate_function_type_spec(
+                    &inputs[0],
+                    &key_for_expression(element),
+                ));
+            }
         } else if let Some(elements) = mapping_pattern_elements(binder)
             && elements.len() == inputs.len()
         {
@@ -13064,25 +13071,24 @@ fn check_function_call_inputs(
         let TypeFact::FunctionType {
             inputs,
             output: _,
-            variadic_tuple_input,
+            variadic_input,
             ..
         } = function_type
         else {
             continue;
         };
-        let argument_subjects = function_type_argument_subjects_from_expressions(
-            inputs.len(),
-            variadic_tuple_input,
-            arguments,
-            &requirement_context,
-            registry,
-        );
-        let Some(argument_subjects) = argument_subjects else {
+        let argument_keys = arguments
+            .iter()
+            .map(|argument| effective_key_for_expression(argument, &requirement_context, registry))
+            .collect::<Vec<_>>();
+        let Some(input_checks) =
+            function_type_input_checks(&inputs, variadic_input, &argument_keys)
+        else {
             continue;
         };
         matched_arity = true;
 
-        for (input, argument_subject) in inputs.iter().zip(argument_subjects) {
+        for (input, argument_subject) in input_checks {
             let required = instantiate_function_type_spec(input, &argument_subject);
             if !prove_fact(&required, &requirement_context, registry) {
                 emit_error(
@@ -13940,33 +13946,28 @@ fn command_declared_result_facts(
             let TypeFact::FunctionType {
                 inputs,
                 output,
-                variadic_tuple_input,
+                variadic_input,
                 ..
             } = function_type
             else {
                 continue;
             };
-            let Some(argument_subjects) = function_type_argument_subjects_from_keys(
-                inputs.len(),
-                variadic_tuple_input,
-                &arguments
-                    .iter()
-                    .map(|argument| effective_key_for_expression(argument, &child, registry))
-                    .collect::<Vec<_>>(),
-            ) else {
+            let argument_keys = arguments
+                .iter()
+                .map(|argument| effective_key_for_expression(argument, &child, registry))
+                .collect::<Vec<_>>();
+            let Some(input_checks) =
+                function_type_input_checks(&inputs, variadic_input, &argument_keys)
+            else {
                 continue;
             };
-            if inputs
-                .iter()
-                .zip(argument_subjects)
-                .all(|(input, argument)| {
-                    prove_fact(
-                        &instantiate_function_type_spec(input, &argument),
-                        &child,
-                        registry,
-                    )
-                })
-            {
+            if input_checks.into_iter().all(|(input, argument)| {
+                prove_fact(
+                    &instantiate_function_type_spec(input, &argument),
+                    &child,
+                    registry,
+                )
+            }) {
                 inferred.push(
                     child.normalize_fact(&instantiate_function_type_spec(&output, result_subject)),
                 );
@@ -13996,17 +13997,29 @@ fn function_call_output_facts(
             let TypeFact::FunctionType {
                 inputs,
                 output,
-                variadic_tuple_input,
+                variadic_input,
                 ..
             } = fact
             else {
                 return None;
             };
-            function_type_argument_subjects_from_keys(
-                inputs.len(),
-                variadic_tuple_input,
-                &arguments.iter().map(key_for_expression).collect::<Vec<_>>(),
-            )?;
+            let argument_keys = arguments
+                .iter()
+                .map(|argument| effective_key_for_expression(argument, context, registry))
+                .collect::<Vec<_>>();
+            let input_checks =
+                function_type_input_checks(&inputs, variadic_input, &argument_keys)?;
+            if variadic_input == FunctionVariadicInput::Separate
+                && !input_checks.into_iter().all(|(input, argument)| {
+                    prove_fact(
+                        &instantiate_function_type_spec(input, &argument),
+                        context,
+                        registry,
+                    )
+                })
+            {
+                return None;
+            }
             Some(context.normalize_fact(&instantiate_function_type_spec(&output, result_subject)))
         })
         .collect()
@@ -16842,7 +16855,7 @@ fn mapping_literal_establishes(
     let Some(TypeFact::FunctionType {
         inputs,
         output,
-        variadic_tuple_input,
+        variadic_input,
         ..
     }) = expected
     else {
@@ -16882,7 +16895,7 @@ fn mapping_literal_establishes(
     }
     let literal_context = context_with_spec_reductions(&literal_context, registry);
 
-    if variadic_tuple_input {
+    if variadic_input != FunctionVariadicInput::None {
         if inputs.len() != 1 {
             return false;
         }
@@ -17604,13 +17617,13 @@ fn unify_fact_with_holes(
             TypeFact::FunctionType {
                 inputs: req_inputs,
                 output: req_output,
-                variadic_tuple_input: req_var,
+                variadic_input: req_var,
                 ..
             },
             TypeFact::FunctionType {
                 inputs: act_inputs,
                 output: act_output,
-                variadic_tuple_input: act_var,
+                variadic_input: act_var,
                 ..
             },
         ) => {
@@ -21058,7 +21071,7 @@ fn function_type_implies_required(
         subject,
         inputs,
         output,
-        variadic_tuple_input,
+        variadic_input,
     } = fact
     else {
         return false;
@@ -21071,13 +21084,11 @@ fn function_type_implies_required(
         return false;
     }
 
-    let Some(argument_subjects) =
-        function_type_argument_subjects_from_keys(inputs.len(), *variadic_tuple_input, &arguments)
-    else {
+    let Some(input_checks) = function_type_input_checks(inputs, *variadic_input, &arguments) else {
         return false;
     };
 
-    for (input, argument) in inputs.iter().zip(argument_subjects) {
+    for (input, argument) in input_checks {
         let required_input = instantiate_function_type_spec(input, &argument);
         if !prove_fact_with_options(&required_input, context, registry, allow_viewable) {
             return false;
@@ -21132,49 +21143,50 @@ fn function_type_matches_call_arity(fact: &TypeFact, arity: usize) -> bool {
     match fact {
         TypeFact::FunctionType {
             inputs,
-            variadic_tuple_input,
+            variadic_input,
             ..
-        } => {
-            if *variadic_tuple_input {
+        } => match variadic_input {
+            FunctionVariadicInput::None => inputs.len() == arity,
+            FunctionVariadicInput::Tuple | FunctionVariadicInput::Separate => {
                 arity > 0 && inputs.len() == 1
-            } else {
-                inputs.len() == arity
             }
-        }
+        },
         _ => false,
     }
 }
 
-fn function_type_argument_subjects_from_expressions(
-    input_count: usize,
-    variadic_tuple_input: bool,
-    arguments: &[Expression],
-    context: &TypeContext,
-    registry: &SignatureRegistry,
-) -> Option<Vec<String>> {
-    let argument_keys = arguments
-        .iter()
-        .map(|argument| effective_key_for_expression(argument, context, registry))
-        .collect::<Vec<_>>();
-    function_type_argument_subjects_from_keys(input_count, variadic_tuple_input, &argument_keys)
-}
-
-fn function_type_argument_subjects_from_keys(
-    input_count: usize,
-    variadic_tuple_input: bool,
+fn function_type_input_checks<'a>(
+    inputs: &'a [FunctionTypeFactSpec],
+    variadic_input: FunctionVariadicInput,
     arguments: &[String],
-) -> Option<Vec<String>> {
-    if variadic_tuple_input {
-        if input_count == 1 && !arguments.is_empty() {
-            return Some(vec![tuple_key_for_function_arguments(arguments)]);
+) -> Option<Vec<(&'a FunctionTypeFactSpec, String)>> {
+    match variadic_input {
+        FunctionVariadicInput::None => {
+            if inputs.len() == arguments.len() {
+                Some(inputs.iter().zip(arguments.iter().cloned()).collect())
+            } else {
+                None
+            }
         }
-        return None;
-    }
-
-    if input_count == arguments.len() {
-        Some(arguments.to_vec())
-    } else {
-        None
+        FunctionVariadicInput::Tuple => {
+            if inputs.len() == 1 && !arguments.is_empty() {
+                Some(vec![(&inputs[0], tuple_key_for_function_arguments(arguments))])
+            } else {
+                None
+            }
+        }
+        FunctionVariadicInput::Separate => {
+            if inputs.len() == 1 && !arguments.is_empty() {
+                Some(
+                    arguments
+                        .iter()
+                        .map(|argument| (&inputs[0], argument.clone()))
+                        .collect(),
+                )
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -21726,8 +21738,10 @@ fn declare_form_or_declaration(form: &FormOrDeclaration, context: &mut TypeConte
             }
             if let Some(parameter) = &form.variadic_parameter {
                 context.declare_name(parameter.name.clone());
-                context.declare_name(parameter.index.clone());
-                context.declare_name(parameter.length.clone());
+                if let Some(range) = &parameter.range {
+                    context.declare_name(range.index.clone());
+                    context.declare_name(range.length.clone());
+                }
             }
         }
         FormOrDeclarationKind::TupleDeclaration { name, form } => {
@@ -22481,7 +22495,7 @@ fn substitute_fact(fact: &TypeFact, substitutions: &HashMap<String, String>) -> 
             subject,
             inputs,
             output,
-            variadic_tuple_input,
+            variadic_input,
         } => TypeFact::FunctionType {
             subject: substitute_key(subject, substitutions),
             inputs: inputs
@@ -22489,7 +22503,7 @@ fn substitute_fact(fact: &TypeFact, substitutions: &HashMap<String, String>) -> 
                 .map(|spec| substitute_function_type_spec(spec, substitutions))
                 .collect(),
             output: substitute_function_type_spec(output, substitutions),
-            variadic_tuple_input: *variadic_tuple_input,
+            variadic_input: *variadic_input,
         },
     }
 }
@@ -22607,6 +22621,86 @@ fn have_group_declarations(group: &HaveGroup) -> impl Iterator<Item = &Declarati
         })
 }
 
+fn function_form_variadic_input(form: &FunctionForm) -> FunctionVariadicInput {
+    if form.magnetic_placeholder.is_some() {
+        FunctionVariadicInput::Tuple
+    } else if let Some(parameter) = &form.variadic_parameter {
+        if parameter.tuple {
+            FunctionVariadicInput::Tuple
+        } else {
+            FunctionVariadicInput::Separate
+        }
+    } else {
+        FunctionVariadicInput::None
+    }
+}
+
+fn function_type_fact_from_declares(
+    target: &DeclaresTarget,
+    specifies: Option<&DeclaresSpecifiesSection>,
+    context: &TypeContext,
+) -> Option<TypeFact> {
+    if let Some(specifies) = specifies
+        && let Some(fact) = function_type_fact_from_declares_specifies(target, specifies, context)
+    {
+        return Some(fact);
+    }
+
+    let DeclaresTarget::Declaration(statement) = target else {
+        return None;
+    };
+    if statement.expansion.is_some() {
+        return None;
+    }
+    let Some(DeclarationRelation::Is(TypeExpression::Builtin { chain, .. })) = &statement.relation
+    else {
+        return None;
+    };
+    let IsSubjectKind::Forms(forms) = &statement.subject.kind else {
+        return None;
+    };
+    let [
+        IsSubjectForm::Form(FormOrDeclaration {
+            kind: FormOrDeclarationKind::FunctionDeclaration { name, form },
+            ..
+        }),
+    ] = forms.as_slice()
+    else {
+        return None;
+    };
+    let input_names = function_form_parameters(form);
+    if input_names.is_empty() {
+        return None;
+    }
+    let specs = specifies
+        .map(|s| function_type_specs_from_declares_specifies(s, context))
+        .unwrap_or_default();
+    let inputs = input_names
+        .iter()
+        .map(|param| {
+            specs
+                .get(param)
+                .cloned()
+                .unwrap_or_else(|| FunctionTypeFactSpec::Is {
+                    ty: BUILTIN_ANYTHING_SIGNATURE.to_owned(),
+                    signature: BUILTIN_ANYTHING_SIGNATURE.to_owned(),
+                })
+        })
+        .collect();
+    let builtin_sig = format!("\\\\{}", format_chain(chain));
+    let output = FunctionTypeFactSpec::Is {
+        ty: builtin_sig.clone(),
+        signature: builtin_sig,
+    };
+
+    Some(TypeFact::FunctionType {
+        subject: name.clone().unwrap_or_else(|| form.name.clone()),
+        inputs,
+        output,
+        variadic_input: function_form_variadic_input(form),
+    })
+}
+
 fn function_type_fact_from_declares_specifies(
     target: &DeclaresTarget,
     specifies: &DeclaresSpecifiesSection,
@@ -22628,7 +22722,7 @@ fn function_type_fact_from_declares_specifies(
                     subject: target.subject,
                     inputs,
                     output,
-                    variadic_tuple_input: target.variadic_tuple_input,
+                    variadic_input: target.variadic_input,
                 });
             }
         }
@@ -22646,7 +22740,7 @@ fn function_type_fact_from_declares_specifies(
         subject: target.subject,
         inputs,
         output,
-        variadic_tuple_input: target.variadic_tuple_input,
+        variadic_input: target.variadic_input,
     })
 }
 
@@ -22681,7 +22775,7 @@ fn described_function_target(target: &DeclaresTarget) -> Option<DescribedFunctio
         subject: name.clone().unwrap_or_else(|| form.name.clone()),
         inputs,
         output,
-        variadic_tuple_input: form.magnetic_placeholder.is_some(),
+        variadic_input: function_form_variadic_input(form),
     })
 }
 
@@ -22866,7 +22960,7 @@ fn facts_from_declaration_is(
                 subject,
                 inputs: inputs.clone(),
                 output: output.clone(),
-                variadic_tuple_input: false,
+                variadic_input: FunctionVariadicInput::None,
             })
             .collect();
     }
@@ -22916,7 +23010,7 @@ fn facts_from_declaration_is_in_context(
                 subject,
                 inputs: inputs.clone(),
                 output: output.clone(),
-                variadic_tuple_input: false,
+                variadic_input: FunctionVariadicInput::None,
             })
             .collect();
     }
@@ -22974,7 +23068,7 @@ fn facts_from_is_statement(statement: &IsStatement) -> Vec<TypeFact> {
                 subject,
                 inputs: inputs.clone(),
                 output: output.clone(),
-                variadic_tuple_input: false,
+                variadic_input: FunctionVariadicInput::None,
             })
             .collect();
     }
@@ -23299,7 +23393,7 @@ fn fact_from_type_assertion(subject: &Expression, ty: &TypeExpression) -> Option
             subject: key_for_expression(subject),
             inputs,
             output,
-            variadic_tuple_input: false,
+            variadic_input: FunctionVariadicInput::None,
         });
     }
 
@@ -23330,7 +23424,7 @@ fn fact_from_type_assertion_in_context(
             subject: key_for_expression(subject),
             inputs,
             output,
-            variadic_tuple_input: false,
+            variadic_input: FunctionVariadicInput::None,
         });
     }
 
@@ -23361,7 +23455,7 @@ fn fact_from_type_key_assertion_without_context(
             subject,
             inputs,
             output,
-            variadic_tuple_input: false,
+            variadic_input: FunctionVariadicInput::None,
         });
     }
 
@@ -23389,7 +23483,7 @@ fn fact_from_type_key_assertion(
             subject,
             inputs,
             output,
-            variadic_tuple_input: false,
+            variadic_input: FunctionVariadicInput::None,
         });
     }
 

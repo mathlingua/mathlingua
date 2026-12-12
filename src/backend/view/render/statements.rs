@@ -149,15 +149,15 @@ pub(super) fn render_form_or_declaration(
                         render_form_placeholder_name(&placeholder.name, registry)
                     }))
                     .chain(form.variadic_parameter.iter().map(|parameter| {
-                        let suffix = if parameter.tuple { "__" } else { "_" };
-                        format!(
-                            "{}{}[{} := {}\\ldots {}]",
-                            escape_math_identifier(&parameter.name, registry),
-                            suffix,
-                            escape_math_identifier(&parameter.index, registry),
-                            parameter.start,
-                            escape_math_identifier(&parameter.length, registry)
-                        )
+                        let base = escape_math_identifier(&parameter.name, registry);
+                        match &parameter.range {
+                            Some(range) => format!(
+                                "{base}_{{{}}}, \\ldots, {base}_{{{}}}",
+                                range.start,
+                                escape_math_identifier(&range.length, registry)
+                            ),
+                            None => format!("{base}_{{1}}, \\ldots"),
+                        }
                     }))
                     .collect::<Vec<_>>()
                     .join(", ");

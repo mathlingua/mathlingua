@@ -1067,6 +1067,11 @@ fn function_form_render_parameters(form: &FunctionForm) -> Vec<String> {
                 .iter()
                 .map(|placeholder| placeholder.name.clone()),
         )
+        .chain(
+            form.variadic_parameter
+                .iter()
+                .map(|parameter| parameter.name.clone()),
+        )
         .collect()
 }
 

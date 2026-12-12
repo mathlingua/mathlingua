@@ -9,7 +9,8 @@ use super::ast::{
     DeclarationRelation, DeclarationStatement, Expression, ExpressionAlias, ExpressionAliasLhs,
     ExpressionBinding, ExpressionKind, FormOrDeclaration, FormOrDeclarationKind, FunctionForm,
     FunctionNamedExpressionElement, FunctionNamedExpressionElementLhs, FunctionType,
-    FunctionTypeSpec, FunctionTypeSpecKind, FunctionVariadicParameter, IndexedCall,
+    FunctionTypeSpec, FunctionTypeSpecKind, FunctionVariadicParameter, FunctionVariadicRange,
+    IndexedCall,
     InfixCommandHeader, InfixSpec, InfixSpecExpressionRefinement, InfixSpecHeader,
     InfixSpecHeaderRefinement, IsOrRefinedStatementSpec, IsOrSpec, IsStatement, IsSubject,
     IsSubjectForm, IsSubjectKind, IsViaStatement, Label, LabelHeader, MappingParameterSelector,
@@ -4002,10 +4003,22 @@ fn parse_refined_predicate_expression_with_operator(
 
 fn parse_variadic_function_form(input: &str) -> Result<Option<FormOrDeclaration>, ParseError> {
     let input = input.trim();
-    let Some(open) = find_first_top_level_char(input, '(') else {
+    let (declared_name, form_input) = if let Some(assign) = find_top_level_substring(input, "::=") {
+        let lhs = input[..assign].trim();
+        let rhs = input[assign + 3..].trim();
+        if let Ok(name) = parse_name_token(lhs) {
+            (Some(name), rhs)
+        } else {
+            (None, input)
+        }
+    } else {
+        (None, input)
+    };
+
+    let Some(open) = find_first_top_level_char(form_input, '(') else {
         return Ok(None);
     };
-    let (inside, rest) = consume_balanced_prefix(&input[open..], '(', ')')?;
+    let (inside, rest) = consume_balanced_prefix(&form_input[open..], '(', ')')?;
     if !rest.trim().is_empty() || !inside.contains("...") {
         return Ok(None);
     }
@@ -4015,48 +4028,61 @@ fn parse_variadic_function_form(input: &str) -> Result<Option<FormOrDeclaration>
         ));
     }
 
-    let function_name = parse_name_token(&input[..open])?;
-    let bracket = inside
-        .find('[')
-        .ok_or_else(|| ParseError::custom("variadic mapping parameters require an index range"))?;
-    let raw_parameter = inside[..bracket].trim();
-    let (tuple, parameter_name) = if let Some(name) = raw_parameter.strip_suffix("__") {
-        (true, name)
-    } else if let Some(name) = raw_parameter.strip_suffix('_') {
-        (false, name)
+    let function_name = parse_name_token(&form_input[..open])?;
+    let trimmed_inside = inside.trim();
+    let (tuple, parameter_name, range) = if let Some(bracket) = trimmed_inside.find('[') {
+        let (tuple, parameter_name) =
+            parse_variadic_function_placeholder(trimmed_inside[..bracket].trim())?;
+        let (range_text, range_rest) = consume_balanced_prefix(&trimmed_inside[bracket..], '[', ']')?;
+        if !range_rest.trim().is_empty() {
+            return Err(ParseError::custom(
+                "unexpected text after variadic mapping parameter range",
+            ));
+        }
+        let assignment = find_top_level_definition(range_text).ok_or_else(|| {
+            ParseError::custom("variadic mapping parameters require `i := 1...n`")
+        })?;
+        let raw_index = range_text[..assignment].trim();
+        let index = if let Ok(placeholder) = parse_placeholder(raw_index) {
+            placeholder.name
+        } else {
+            parse_name_token(raw_index)?
+        };
+        let bounds = range_text[assignment + 2..].trim();
+        let (start, length) = if let Some(length) = bounds.strip_prefix("0...") {
+            (0, length)
+        } else if let Some(length) = bounds.strip_prefix("1...") {
+            (1, length)
+        } else {
+            return Err(ParseError::custom(
+                "variadic mapping parameter indices must start at 0 or 1",
+            ));
+        };
+        let length = parse_name_token(length.trim())?;
+        (
+            tuple,
+            parameter_name,
+            Some(FunctionVariadicRange {
+                index,
+                start,
+                length,
+            }),
+        )
+    } else if let Some(raw_parameter) = trimmed_inside.strip_suffix("...") {
+        let (tuple, parameter_name) = parse_variadic_function_placeholder(raw_parameter.trim())?;
+        (tuple, parameter_name, None)
     } else {
         return Err(ParseError::custom(
-            "variadic mapping parameters must end with `_` or `__`",
+            "variadic mapping parameters require `x_...` or `x_[i := 1...n]`",
         ));
     };
-    let parameter_name = parse_name_token(parameter_name)?;
-    let (range, range_rest) = consume_balanced_prefix(&inside[bracket..], '[', ']')?;
-    if !range_rest.trim().is_empty() {
-        return Err(ParseError::custom(
-            "unexpected text after variadic mapping parameter range",
-        ));
-    }
-    let assignment = find_top_level_definition(range)
-        .ok_or_else(|| ParseError::custom("variadic mapping parameters require `i_:=1...n`"))?;
-    let index = parse_placeholder(range[..assignment].trim())?.name;
-    let range = range[assignment + 2..].trim();
-    let (start, length) = if let Some(length) = range.strip_prefix("0...") {
-        (0, length)
-    } else if let Some(length) = range.strip_prefix("1...") {
-        (1, length)
-    } else {
-        return Err(ParseError::custom(
-            "variadic mapping parameter indices must start at 0 or 1",
-        ));
-    };
-    let length = parse_name_token(length.trim())?;
 
     Ok(Some(FormOrDeclaration::new(
         span_all(input),
         FormOrDeclarationKind::FunctionDeclaration {
-            name: None,
+            name: declared_name,
             form: FunctionForm {
-                span: span_all(input),
+                span: span_all(form_input),
                 name: function_name,
                 magnetic_placeholder: None,
                 placeholders: Vec::new(),
@@ -4064,13 +4090,25 @@ fn parse_variadic_function_form(input: &str) -> Result<Option<FormOrDeclaration>
                     span: span_all(inside),
                     name: parameter_name,
                     tuple,
-                    index,
-                    start,
-                    length,
+                    range,
                 }),
             },
         },
     )))
+}
+
+fn parse_variadic_function_placeholder(raw: &str) -> Result<(bool, String), ParseError> {
+    let (tuple, parameter_name) = if let Some(name) = raw.strip_suffix("__") {
+        (true, name)
+    } else if let Some(name) = raw.strip_suffix('_') {
+        (false, name)
+    } else {
+        return Err(ParseError::custom(
+            "variadic mapping parameters must end with `_` or `__`",
+        ));
+    };
+    let parameter_name = parse_name_token(parameter_name)?;
+    Ok((tuple, parameter_name))
 }
 
 fn parse_mapping_parameter_form(input: &str) -> Result<Option<FormOrDeclaration>, ParseError> {
@@ -5194,18 +5232,66 @@ mod tests {
     fn parses_ranged_variadic_mapping_header_forms() {
         let ordinary =
             parse_form_or_declaration("f(x_[i_:=1...n])").expect("ordinary variadic mapping form");
+        let plain_index = parse_form_or_declaration("varphi(x_[i := 1...n])")
+            .expect("plain-index variadic mapping form");
+        let unbounded =
+            parse_form_or_declaration("varphi(x_...)").expect("unbounded variadic mapping form");
         let tuple =
             parse_form_or_declaration("f(x__[i_:=1...n])").expect("tuple variadic mapping form");
+
         let FormOrDeclarationKind::FunctionDeclaration { form, .. } = ordinary.kind else {
             panic!("expected function declaration");
         };
         let parameter = form.variadic_parameter.expect("variadic parameter");
         assert_eq!(parameter.name, "x");
         assert!(!parameter.tuple);
+        assert_eq!(
+            parameter.range,
+            Some(super::FunctionVariadicRange {
+                index: "i".to_string(),
+                start: 1,
+                length: "n".to_string(),
+            })
+        );
+
+        let FormOrDeclarationKind::FunctionDeclaration { form, .. } = plain_index.kind else {
+            panic!("expected function declaration");
+        };
+        assert_eq!(form.name, "varphi");
+        let parameter = form.variadic_parameter.expect("variadic parameter");
+        assert_eq!(parameter.name, "x");
+        assert!(!parameter.tuple);
+        assert_eq!(
+            parameter.range,
+            Some(super::FunctionVariadicRange {
+                index: "i".to_string(),
+                start: 1,
+                length: "n".to_string(),
+            })
+        );
+
+        let FormOrDeclarationKind::FunctionDeclaration { form, .. } = unbounded.kind else {
+            panic!("expected function declaration");
+        };
+        assert_eq!(form.name, "varphi");
+        let parameter = form.variadic_parameter.expect("variadic parameter");
+        assert_eq!(parameter.name, "x");
+        assert!(!parameter.tuple);
+        assert_eq!(parameter.range, None);
+
         let FormOrDeclarationKind::FunctionDeclaration { form, .. } = tuple.kind else {
             panic!("expected function declaration");
         };
         assert!(form.variadic_parameter.expect("variadic parameter").tuple);
+
+        let decl_ranged =
+            parse_ordinary_declaration_statement(r"varphi(x_[i := 1...n]) is \\statement")
+                .expect("ranged variadic declaration statement");
+        assert!(decl_ranged.relation.is_some());
+        let decl_unbounded =
+            parse_ordinary_declaration_statement(r"varphi(x_...) is \\statement")
+                .expect("unbounded variadic declaration statement");
+        assert!(decl_unbounded.relation.is_some());
     }
 
     #[test]

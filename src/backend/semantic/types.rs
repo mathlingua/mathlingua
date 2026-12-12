@@ -201,8 +201,17 @@ pub(super) enum TypeFact {
         subject: String,
         inputs: Vec<FunctionTypeFactSpec>,
         output: FunctionTypeFactSpec,
-        variadic_tuple_input: bool,
+        variadic_input: FunctionVariadicInput,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum FunctionVariadicInput {
+    None,
+    /// `f(x__)`: multiple call arguments are bundled as one tuple argument.
+    Tuple,
+    /// `f(x_...)` or `f(x_[i := 1...n])`: any number of call arguments treated separately.
+    Separate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

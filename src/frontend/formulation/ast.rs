@@ -783,9 +783,16 @@ pub struct FunctionForm {
     pub name: String,
     pub magnetic_placeholder: Option<MagneticPlaceholder>,
     pub placeholders: Vec<Placeholder>,
-    /// A ranged variadic input such as `x_[i_:=1...n]` or the tuple-valued
-    /// `x__[i_:=1...n]`. This is distinct from the legacy unbounded `x__` form.
+    /// A variadic mapping input such as `x_...`, `x_[i := 1...n]`, or the
+    /// tuple-valued `x__[i := 1...n]`. Distinct from the legacy `x__` form.
     pub variadic_parameter: Option<FunctionVariadicParameter>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FunctionVariadicRange {
+    pub index: String,
+    pub start: usize,
+    pub length: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -793,9 +800,8 @@ pub struct FunctionVariadicParameter {
     pub span: Span,
     pub name: String,
     pub tuple: bool,
-    pub index: String,
-    pub start: usize,
-    pub length: String,
+    /// Present for ranged forms such as `x_[i := 1...n]`; `None` for unbounded `x_...`.
+    pub range: Option<FunctionVariadicRange>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

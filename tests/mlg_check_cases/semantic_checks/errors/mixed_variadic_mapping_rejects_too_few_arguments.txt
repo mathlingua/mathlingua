@@ -1,0 +1,35 @@
+== begin:description ==
+Rejects using a mixed fixed-plus-variadic mapping call with fewer arguments than its fixed parameter count.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\needs.set{S}]
+States:
+when: S is \set
+that: S = S
+Appendix:
+. called: "needs set $S?$"
+
+[\at.least.binary.op]
+Declares: g(x_, y_, z_[i := 1...n]) ::= r_
+specifies:
+. x is \set
+. y is \set
+. z is \set
+. r is \set
+Appendix:
+. called: "at-least-binary set operation"
+
+Theorem:
+given:
+. g is \at.least.binary.op
+. a is \set
+then: \needs.set{g(a)}
+== end:input ==
+== begin:output ==
+error: Could not establish requirement `g(a) is \set` for command `\needs.set`
+== end:output ==

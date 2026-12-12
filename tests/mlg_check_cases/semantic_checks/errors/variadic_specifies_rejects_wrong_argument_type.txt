@@ -1,0 +1,47 @@
+== begin:description ==
+Rejects calling a variadic mapping whose `specifies:` constrains `x_[i := 1...n] is \set` or `x_... is \set` with a non-`\set` argument.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\thing]
+Declares: T
+Appendix:
+. called: "thing"
+
+[\needs.statement{P}]
+States:
+when: P is \\statement
+that: P = P
+Appendix:
+. called: "needs statement $P?$"
+
+[\set.theory.formula]
+Declares: varphi(x_[i := 1...n]) is \\statement
+specifies: x_[i := 1...n] is \set
+Appendix:
+. called: "formula"
+
+[\set.theory.formula.open]
+Declares: varphi(x_[i := 1...n]) is \\statement
+specifies: x_... is \set
+Appendix:
+. called: "formula"
+
+Theorem:
+given:
+. P is \set.theory.formula
+. Q is \set.theory.formula.open
+. A is \set
+. t is \thing
+then:
+. \needs.statement{P(A, t)}
+. \needs.statement{Q(A, t)}
+== end:input ==
+== begin:output ==
+error: Could not establish requirement `P(A,t) is \\statement` for command `\needs.statement`
+error: Could not establish requirement `Q(A,t) is \\statement` for command `\needs.statement`
+== end:output ==

@@ -1770,4 +1770,32 @@ fn renders_variadic_mapping_declarations_as_separate_arguments() {
         render_formulation_latex(r#"varphi(x_[i := 1...n]) is \\statement"#, &registry),
         Some(r#"\varphi(x_{1}, \ldots, x_{n}) \textrm{ is } \textrm{statement}"#.to_string())
     );
+    assert_eq!(
+        render_formulation_latex(r#"f(x_, y_, z_[i := 1...n])"#, &registry),
+        Some(r#"f(x, y, z_{1}, \ldots, z_{n})"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"f(x_, y_, z_...)"#, &registry),
+        Some(r#"f(x, y, z_{1}, \ldots)"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"x_[i := 1...n] is \set"#, &registry),
+        Some(r#"x_{1}, \ldots, x_{n} \textrm{ is } \backslashset"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"x_... is \set"#, &registry),
+        Some(r#"x_{1}, \ldots \textrm{ is } \backslashset"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"x_[i := 0...n] is \set"#, &registry),
+        Some(r#"x_{0}, \ldots, x_{n} \textrm{ is } \backslashset"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"x_[i := 1...n] "in" A"#, &registry),
+        Some(r#"x_{1}, \ldots, x_{n} \in A"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"x_... "in" A"#, &registry),
+        Some(r#"x_{1}, \ldots \in A"#.to_string())
+    );
 }

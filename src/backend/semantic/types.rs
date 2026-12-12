@@ -319,6 +319,7 @@ pub(super) struct DisambiguationBranch {
 pub(super) enum TargetShape {
     Name,
     Function(usize),
+    VariadicFunction(usize),
     Tuple(usize),
     Set,
     Operator,

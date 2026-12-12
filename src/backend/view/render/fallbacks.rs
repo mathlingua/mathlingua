@@ -82,6 +82,17 @@ pub(super) fn render_placeholder_form(form: &PlaceholderForm, registry: &RenderR
         PlaceholderFormKind::Placeholder(placeholder) => {
             render_form_placeholder_name(&placeholder.name, registry)
         }
+        PlaceholderFormKind::Variadic(parameter) => {
+            let base = escape_math_identifier(&parameter.name, registry);
+            match &parameter.range {
+                Some(range) => format!(
+                    "{base}_{{{}}}, \\ldots, {base}_{{{}}}",
+                    range.start,
+                    escape_math_identifier(&range.length, registry)
+                ),
+                None => format!("{base}_{{1}}, \\ldots"),
+            }
+        }
         PlaceholderFormKind::Function {
             placeholder,
             arguments,

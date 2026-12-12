@@ -1,0 +1,50 @@
+== begin:description ==
+Accepts mixed fixed and trailing variadic mapping parameters such as `f(x_, y_, z_[i := 1...n])` and `f(x_, y_, z_...)` in `given:`, `Declares:`, `Refines:`, and calls with >= 2 arguments.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\formula]
+Declares: varphi(x_[i := 1...n]) is \\statement
+Appendix:
+. called: "formula"
+
+[\needs.set{S}]
+States:
+when: S is \set
+that: S = S
+Appendix:
+. called: "needs set $S?$"
+
+[\at.least.binary.op]
+Declares: g(x_, y_, z_[i := 1...n]) ::= r_
+specifies:
+. x is \set
+. y is \set
+. z is \set
+. r is \set
+Appendix:
+. called: "at-least-binary set operation"
+
+Theorem:
+given: f(x_, y_, z_[i := 1...n]) is \formula
+then: f is? \formula
+
+Theorem:
+given: f(x_, y_, z_...) is \formula
+then: f is? \formula
+
+Theorem:
+given:
+. g is \at.least.binary.op
+. a, b, c, d is \set
+then:
+. \needs.set{g(a, b)}
+. \needs.set{g(a, b, c)}
+. \needs.set{g(a, b, c, d)}
+== end:input ==
+== begin:output ==
+== end:output ==

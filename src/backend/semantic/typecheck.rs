@@ -870,10 +870,7 @@ fn declares_target_refines_shapes(target: &DeclaresTarget) -> (TargetShape, Opti
                     ..
                 },
             ..
-        }) => (
-            TargetShape::Name,
-            Some(TargetShape::Function(form.placeholders.len())),
-        ),
+        }) => (TargetShape::Name, Some(function_form_shape(form))),
         DeclaresTarget::Form(FormOrDeclaration {
             kind:
                 FormOrDeclarationKind::TupleDeclaration {
@@ -912,9 +909,7 @@ fn form_shape(form: &FormOrDeclaration) -> TargetShape {
         FormOrDeclarationKind::Name(_) | FormOrDeclarationKind::MappingParameter { .. } => {
             TargetShape::Name
         }
-        FormOrDeclarationKind::FunctionDeclaration { form, .. } => {
-            TargetShape::Function(form.placeholders.len())
-        }
+        FormOrDeclarationKind::FunctionDeclaration { form, .. } => function_form_shape(form),
         FormOrDeclarationKind::TupleDeclaration { form, .. } => {
             TargetShape::Tuple(form.elements.len())
         }
@@ -922,6 +917,14 @@ fn form_shape(form: &FormOrDeclaration) -> TargetShape {
         FormOrDeclarationKind::InfixOperator { .. }
         | FormOrDeclarationKind::PrefixOperator { .. }
         | FormOrDeclarationKind::PostfixOperator { .. } => TargetShape::Operator,
+    }
+}
+
+fn function_form_shape(form: &FunctionForm) -> TargetShape {
+    if form.magnetic_placeholder.is_some() || form.variadic_parameter.is_some() {
+        TargetShape::VariadicFunction(form.placeholders.len())
+    } else {
+        TargetShape::Function(form.placeholders.len())
     }
 }
 
@@ -5549,6 +5552,21 @@ fn validate_refines_target(
 /// always sufficient, and an exact subject may omit the expansion. Every shape
 /// it does include must match the base declaration. Tuple expansions additionally
 /// preserve each component's positional shape.
+fn target_shape_refines(base: &TargetShape, refined: &TargetShape) -> bool {
+    if base == refined {
+        return true;
+    }
+    match (base, refined) {
+        (TargetShape::VariadicFunction(base_min), TargetShape::VariadicFunction(refined_min)) => {
+            refined_min >= base_min
+        }
+        (TargetShape::VariadicFunction(base_min), TargetShape::Function(arity)) => {
+            arity >= base_min
+        }
+        _ => false,
+    }
+}
+
 fn refines_target_shapes_match(
     subject: &TargetShape,
     expansion: Option<&TargetShape>,
@@ -5558,13 +5576,21 @@ fn refines_target_shapes_match(
     if expansion.is_none() && *subject == TargetShape::Name {
         return true;
     }
-    if info.described_subject_shape.as_ref() != Some(subject) {
+    if !info
+        .described_subject_shape
+        .as_ref()
+        .is_some_and(|base| target_shape_refines(base, subject))
+    {
         return false;
     }
     let Some(expansion) = expansion else {
         return true;
     };
-    if info.described_expansion_shape.as_ref() != Some(expansion) {
+    if !info
+        .described_expansion_shape
+        .as_ref()
+        .is_some_and(|base| target_shape_refines(base, expansion))
+    {
         return false;
     }
     component_shapes.is_none_or(|actual| info.component_shapes == actual)
@@ -5618,6 +5644,7 @@ fn format_target_shape(shape: &TargetShape) -> String {
     match shape {
         TargetShape::Name => "value".to_owned(),
         TargetShape::Function(arity) => format!("function/{arity}"),
+        TargetShape::VariadicFunction(min_arity) => format!("function/{min_arity}+"),
         TargetShape::Tuple(arity) => format!("tuple/{arity}"),
         TargetShape::Set => "set".to_owned(),
         TargetShape::Operator => "operator".to_owned(),
@@ -9137,6 +9164,13 @@ fn collect_placeholder_form_names(form: &PlaceholderForm, names: &mut BTreeSet<S
         PlaceholderFormKind::Placeholder(placeholder) => {
             names.insert(placeholder.name.clone());
         }
+        PlaceholderFormKind::Variadic(parameter) => {
+            names.insert(parameter.name.clone());
+            if let Some(range) = &parameter.range {
+                names.insert(range.index.clone());
+                names.insert(range.length.clone());
+            }
+        }
         PlaceholderFormKind::Function {
             placeholder,
             arguments,
@@ -11207,13 +11241,13 @@ fn assume_function_declaration_parameter_specs(
         return;
     };
 
-    if variadic_input != FunctionVariadicInput::None && inputs.len() == 1 {
+    if let Some(input_checks) = function_type_input_checks(&inputs, variadic_input, &parameters) {
+        for (input, parameter) in input_checks {
+            context.add_fact(instantiate_function_type_spec(input, &parameter));
+        }
+    } else if variadic_input != FunctionVariadicInput::None && inputs.len() == 1 {
         for parameter in parameters {
             context.add_fact(instantiate_function_type_spec(&inputs[0], &parameter));
-        }
-    } else if inputs.len() == parameters.len() {
-        for (input, parameter) in inputs.iter().zip(parameters) {
-            context.add_fact(instantiate_function_type_spec(input, &parameter));
         }
     }
 }
@@ -11838,24 +11872,16 @@ fn check_mapping_expression(
                 &inputs[0],
                 &key_for_expression(binder),
             ));
-        } else if variadic_input == FunctionVariadicInput::Separate
-            && inputs.len() == 1
-            && let Some(elements) = mapping_pattern_elements(binder)
-        {
-            for element in elements {
-                child.add_fact(instantiate_function_type_spec(
-                    &inputs[0],
-                    &key_for_expression(element),
-                ));
-            }
         } else if let Some(elements) = mapping_pattern_elements(binder)
-            && elements.len() == inputs.len()
+            && let element_keys = elements
+                .iter()
+                .map(|element| key_for_expression(element))
+                .collect::<Vec<_>>()
+            && let Some(input_checks) =
+                function_type_input_checks(&inputs, variadic_input, &element_keys)
         {
-            for (input, element) in inputs.iter().zip(elements) {
-                child.add_fact(instantiate_function_type_spec(
-                    input,
-                    &key_for_expression(element),
-                ));
+            for (input, element_key) in input_checks {
+                child.add_fact(instantiate_function_type_spec(input, &element_key));
             }
         } else {
             emit_error(
@@ -15907,6 +15933,13 @@ fn collect_defined_set_predicate_names(predicate: &SetPredicate, names: &mut Vec
 fn collect_defined_placeholder_form_names(form: &PlaceholderForm, names: &mut Vec<String>) {
     match &form.kind {
         PlaceholderFormKind::Placeholder(placeholder) => names.push(placeholder.name.clone()),
+        PlaceholderFormKind::Variadic(parameter) => {
+            names.push(parameter.name.clone());
+            if let Some(range) = &parameter.range {
+                names.push(range.index.clone());
+                names.push(range.length.clone());
+            }
+        }
         PlaceholderFormKind::Function {
             placeholder,
             arguments,
@@ -16895,25 +16928,24 @@ fn mapping_literal_establishes(
     }
     let literal_context = context_with_spec_reductions(&literal_context, registry);
 
-    if variadic_input != FunctionVariadicInput::None {
+    let input_checks = if variadic_input == FunctionVariadicInput::Tuple {
         if inputs.len() != 1 {
             return false;
         }
-        for parameter in &parameters {
-            let required_input = instantiate_function_type_spec(&inputs[0], parameter);
-            if !prove_fact_or_literal(&required_input, &literal_context, registry, depth) {
-                return false;
-            }
-        }
+        parameters
+            .iter()
+            .map(|parameter| (&inputs[0], parameter.clone()))
+            .collect::<Vec<_>>()
     } else {
-        if inputs.len() != parameters.len() {
+        let Some(checks) = function_type_input_checks(&inputs, variadic_input, &parameters) else {
             return false;
-        }
-        for (input, parameter) in inputs.iter().zip(&parameters) {
-            let required_input = instantiate_function_type_spec(input, parameter);
-            if !prove_fact_or_literal(&required_input, &literal_context, registry, depth) {
-                return false;
-            }
+        };
+        checks
+    };
+    for (input, parameter) in input_checks {
+        let required_input = instantiate_function_type_spec(input, &parameter);
+        if !prove_fact_or_literal(&required_input, &literal_context, registry, depth) {
+            return false;
         }
     }
 
@@ -20336,6 +20368,9 @@ fn bind_set_target_to_key(
             PlaceholderFormKind::Placeholder(placeholder) => {
                 bind_cast_name_to_key(&placeholder.name, actual, substitutions, context)
             }
+            PlaceholderFormKind::Variadic(parameter) => {
+                bind_cast_name_to_key(&parameter.name, actual, substitutions, context)
+            }
             PlaceholderFormKind::Function {
                 placeholder,
                 arguments,
@@ -21147,8 +21182,13 @@ fn function_type_matches_call_arity(fact: &TypeFact, arity: usize) -> bool {
             ..
         } => match variadic_input {
             FunctionVariadicInput::None => inputs.len() == arity,
-            FunctionVariadicInput::Tuple | FunctionVariadicInput::Separate => {
-                arity > 0 && inputs.len() == 1
+            FunctionVariadicInput::Tuple => arity > 0 && inputs.len() == 1,
+            FunctionVariadicInput::Separate => {
+                let Some(fixed_count) = inputs.len().checked_sub(1) else {
+                    return false;
+                };
+                let min_arity = if fixed_count == 0 { 1 } else { fixed_count };
+                arity >= min_arity
             }
         },
         _ => false,
@@ -21176,16 +21216,17 @@ fn function_type_input_checks<'a>(
             }
         }
         FunctionVariadicInput::Separate => {
-            if inputs.len() == 1 && !arguments.is_empty() {
-                Some(
-                    arguments
-                        .iter()
-                        .map(|argument| (&inputs[0], argument.clone()))
-                        .collect(),
-                )
-            } else {
-                None
+            let fixed_count = inputs.len().checked_sub(1)?;
+            let min_arity = if fixed_count == 0 { 1 } else { fixed_count };
+            if arguments.len() < min_arity {
+                return None;
             }
+            let mut pairs = Vec::with_capacity(arguments.len());
+            for (index, argument) in arguments.iter().enumerate() {
+                let spec_index = index.min(fixed_count);
+                pairs.push((&inputs[spec_index], argument.clone()));
+            }
+            Some(pairs)
         }
     }
 }
@@ -21492,6 +21533,9 @@ fn check_placeholder_form(
         PlaceholderFormKind::Placeholder(placeholder) => {
             check_name(&placeholder.name, context, path, locator, event_log);
         }
+        PlaceholderFormKind::Variadic(parameter) => {
+            check_name(&parameter.name, context, path, locator, event_log);
+        }
         PlaceholderFormKind::Function {
             placeholder,
             arguments,
@@ -21795,6 +21839,13 @@ fn declare_placeholder_form(form: &PlaceholderForm, context: &mut TypeContext) {
     match &form.kind {
         PlaceholderFormKind::Placeholder(placeholder) => {
             context.declare_name(placeholder.name.clone());
+        }
+        PlaceholderFormKind::Variadic(parameter) => {
+            context.declare_name(parameter.name.clone());
+            if let Some(range) = &parameter.range {
+                context.declare_name(range.index.clone());
+                context.declare_name(range.length.clone());
+            }
         }
         PlaceholderFormKind::Function {
             placeholder,
@@ -24670,6 +24721,7 @@ fn function_form_parameters(form: &FunctionForm) -> Vec<String> {
 fn key_for_placeholder_form(form: &PlaceholderForm) -> String {
     match &form.kind {
         PlaceholderFormKind::Placeholder(placeholder) => placeholder.name.clone(),
+        PlaceholderFormKind::Variadic(parameter) => parameter.name.clone(),
         PlaceholderFormKind::Function {
             placeholder,
             arguments,
@@ -25372,6 +25424,7 @@ fn described_target_subject_key(target: &DeclaresTarget) -> String {
 fn placeholder_pattern_name(form: &PlaceholderForm) -> Option<String> {
     match &form.kind {
         PlaceholderFormKind::Placeholder(placeholder) => Some(placeholder.name.clone()),
+        PlaceholderFormKind::Variadic(parameter) => Some(parameter.name.clone()),
         PlaceholderFormKind::Function { placeholder, .. } => Some(placeholder.name.clone()),
     }
 }

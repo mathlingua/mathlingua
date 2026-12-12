@@ -36,6 +36,7 @@ pub(super) fn primary_form_name(form: &FormOrDeclaration) -> Option<String> {
 pub(super) fn primary_placeholder_form_name(form: &PlaceholderForm) -> Option<String> {
     match &form.kind {
         PlaceholderFormKind::Placeholder(placeholder) => Some(placeholder.name.clone()),
+        PlaceholderFormKind::Variadic(parameter) => Some(parameter.name.clone()),
         PlaceholderFormKind::Function { placeholder, .. } => Some(placeholder.name.clone()),
     }
 }

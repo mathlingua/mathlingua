@@ -1,0 +1,79 @@
+== begin:description ==
+Accepts variadic placeholder subjects `x_[i := 1...n]` and `x_...` in `specifies:` declarations to type every separate argument of a variadic mapping.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\needs.statement{P}]
+States:
+when: P is \\statement
+that: P = P
+Appendix:
+. called: "needs statement $P?$"
+
+[\needs.set{S}]
+States:
+when: S is \set
+that: S = S
+Appendix:
+. called: "needs set $S?$"
+
+[\set.theory.formula]
+Declares: varphi(x_[i := 1...n]) is \\statement
+specifies: x_[i := 1...n] is \set
+Appendix:
+. called: "formula"
+
+[\set.theory.formula.open]
+Declares: varphi(x_[i := 1...n]) is \\statement
+specifies: x_... is \set
+Appendix:
+. called: "formula"
+
+[\set.theory.formula.indexed.spec]
+Declares: varphi(x_...) is \\statement
+specifies: x_[i := 1...n] is \set
+Appendix:
+. called: "formula"
+
+[\variadic.set.op]
+Declares: g(x_, y_[i := 1...n]) ::= r_
+specifies:
+. x_ is \set
+. y_[i := 1...n] is \set
+. r_ is \set
+Appendix:
+. called: "variadic set operation"
+
+Theorem:
+given:
+. P is \set.theory.formula
+. Q is \set.theory.formula.open
+. R is \set.theory.formula.indexed.spec
+. A, B, C is \set
+then:
+. \needs.statement{P(A)}
+. \needs.statement{P(A, B, C)}
+. \needs.statement{Q(A, B)}
+. \needs.statement{R(A, B)}
+
+Theorem:
+given: f(x_, y_, z_[i := 1...n]) is \set.theory.formula
+then:
+. x is? \set
+. y is? \set
+. z is? \set
+
+Theorem:
+given:
+. g is \variadic.set.op
+. A, B, C is \set
+then:
+. \needs.set{g(A)}
+. \needs.set{g(A, B, C)}
+== end:input ==
+== begin:output ==
+== end:output ==

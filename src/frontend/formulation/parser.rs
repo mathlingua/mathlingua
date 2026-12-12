@@ -1281,6 +1281,14 @@ pub(super) fn parse_placeholder_form(input: &str) -> Result<PlaceholderForm, Par
         ));
     }
 
+    if input.contains("...") {
+        let parameter = parse_variadic_function_parameter(input)?;
+        return Ok(PlaceholderForm::new(
+            span_all(input),
+            PlaceholderFormKind::Variadic(parameter),
+        ));
+    }
+
     parse_placeholder(input).map(|placeholder| {
         PlaceholderForm::new(
             span_all(input),
@@ -4022,18 +4030,47 @@ fn parse_variadic_function_form(input: &str) -> Result<Option<FormOrDeclaration>
     if !rest.trim().is_empty() || !inside.contains("...") {
         return Ok(None);
     }
-    if find_first_top_level_char(inside, ',').is_some() {
-        return Err(ParseError::custom(
-            "a variadic mapping parameter must be the mapping's only parameter",
-        ));
-    }
 
     let function_name = parse_name_token(&form_input[..open])?;
-    let trimmed_inside = inside.trim();
-    let (tuple, parameter_name, range) = if let Some(bracket) = trimmed_inside.find('[') {
+    let raw_params = split_top_level(inside, ',')?;
+    let Some((raw_variadic, raw_fixed)) = raw_params.split_last() else {
+        return Ok(None);
+    };
+
+    let mut placeholders = Vec::with_capacity(raw_fixed.len());
+    for raw in raw_fixed {
+        if raw.contains("...") {
+            return Err(ParseError::custom(
+                "variadic mapping parameter must be the last parameter",
+            ));
+        }
+        placeholders.push(parse_placeholder(raw.trim())?);
+    }
+
+    let variadic_parameter = parse_variadic_function_parameter(raw_variadic)?;
+
+    Ok(Some(FormOrDeclaration::new(
+        span_all(input),
+        FormOrDeclarationKind::FunctionDeclaration {
+            name: declared_name,
+            form: FunctionForm {
+                span: span_all(form_input),
+                name: function_name,
+                magnetic_placeholder: None,
+                placeholders,
+                variadic_parameter: Some(variadic_parameter),
+            },
+        },
+    )))
+}
+
+fn parse_variadic_function_parameter(input: &str) -> Result<FunctionVariadicParameter, ParseError> {
+    let trimmed_variadic = input.trim();
+    let (tuple, parameter_name, range) = if let Some(bracket) = trimmed_variadic.find('[') {
         let (tuple, parameter_name) =
-            parse_variadic_function_placeholder(trimmed_inside[..bracket].trim())?;
-        let (range_text, range_rest) = consume_balanced_prefix(&trimmed_inside[bracket..], '[', ']')?;
+            parse_variadic_function_placeholder(trimmed_variadic[..bracket].trim())?;
+        let (range_text, range_rest) =
+            consume_balanced_prefix(&trimmed_variadic[bracket..], '[', ']')?;
         if !range_rest.trim().is_empty() {
             return Err(ParseError::custom(
                 "unexpected text after variadic mapping parameter range",
@@ -4068,7 +4105,7 @@ fn parse_variadic_function_form(input: &str) -> Result<Option<FormOrDeclaration>
                 length,
             }),
         )
-    } else if let Some(raw_parameter) = trimmed_inside.strip_suffix("...") {
+    } else if let Some(raw_parameter) = trimmed_variadic.strip_suffix("...") {
         let (tuple, parameter_name) = parse_variadic_function_placeholder(raw_parameter.trim())?;
         (tuple, parameter_name, None)
     } else {
@@ -4077,24 +4114,12 @@ fn parse_variadic_function_form(input: &str) -> Result<Option<FormOrDeclaration>
         ));
     };
 
-    Ok(Some(FormOrDeclaration::new(
-        span_all(input),
-        FormOrDeclarationKind::FunctionDeclaration {
-            name: declared_name,
-            form: FunctionForm {
-                span: span_all(form_input),
-                name: function_name,
-                magnetic_placeholder: None,
-                placeholders: Vec::new(),
-                variadic_parameter: Some(FunctionVariadicParameter {
-                    span: span_all(inside),
-                    name: parameter_name,
-                    tuple,
-                    range,
-                }),
-            },
-        },
-    )))
+    Ok(FunctionVariadicParameter {
+        span: span_all(trimmed_variadic),
+        name: parameter_name,
+        tuple,
+        range,
+    })
 }
 
 fn parse_variadic_function_placeholder(raw: &str) -> Result<(bool, String), ParseError> {
@@ -5292,6 +5317,43 @@ mod tests {
             parse_ordinary_declaration_statement(r"varphi(x_...) is \\statement")
                 .expect("unbounded variadic declaration statement");
         assert!(decl_unbounded.relation.is_some());
+
+        let mixed_ranged = parse_form_or_declaration("f(x_, y_, z_[i := 1...n])")
+            .expect("mixed fixed and ranged variadic mapping form");
+        let FormOrDeclarationKind::FunctionDeclaration { form, .. } = mixed_ranged.kind else {
+            panic!("expected function declaration");
+        };
+        assert_eq!(form.name, "f");
+        assert_eq!(
+            form.placeholders
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["x", "y"]
+        );
+        let parameter = form.variadic_parameter.expect("variadic parameter");
+        assert_eq!(parameter.name, "z");
+        assert!(!parameter.tuple);
+        assert_eq!(
+            parameter.range,
+            Some(super::FunctionVariadicRange {
+                index: "i".to_string(),
+                start: 1,
+                length: "n".to_string(),
+            })
+        );
+
+        let mixed_unbounded = parse_form_or_declaration("f(x_, y_, z_...)")
+            .expect("mixed fixed and unbounded variadic mapping form");
+        let FormOrDeclarationKind::FunctionDeclaration { form, .. } = mixed_unbounded.kind else {
+            panic!("expected function declaration");
+        };
+        assert_eq!(form.placeholders.len(), 2);
+        assert_eq!(form.variadic_parameter.as_ref().map(|p| p.name.as_str()), Some("z"));
+        assert_eq!(form.variadic_parameter.as_ref().and_then(|p| p.range.as_ref()), None);
+
+        assert!(parse_form_or_declaration("f(x_..., y_)").is_err());
+        assert!(parse_form_or_declaration("f(x_[i := 1...n], y_)").is_err());
     }
 
     #[test]
@@ -7351,6 +7413,66 @@ mod tests {
         assert!(matches!(
             &context.arguments[1],
             CommandContextArgument::Assignment { name, .. } if name == "B"
+        ));
+    }
+
+    #[test]
+    fn parses_variadic_placeholder_subjects_in_declarations() {
+        use super::{FunctionVariadicRange, parse_refined_declaration_statement};
+
+        let indexed =
+            parse_refined_declaration_statement(r#"x_[i := 1...n] is \set"#).unwrap();
+        let IsSubjectKind::Forms(forms) = indexed.subject.kind else {
+            panic!("expected subject forms");
+        };
+        assert_eq!(forms.len(), 1);
+        match &forms[0] {
+            IsSubjectForm::PlaceholderForm(PlaceholderForm {
+                kind: PlaceholderFormKind::Variadic(param),
+                ..
+            }) => {
+                assert_eq!(param.name, "x");
+                assert!(!param.tuple);
+                assert_eq!(
+                    param.range,
+                    Some(FunctionVariadicRange {
+                        index: "i".to_owned(),
+                        start: 1,
+                        length: "n".to_owned(),
+                    })
+                );
+            }
+            other => panic!("expected variadic placeholder form, got {other:?}"),
+        }
+
+        let open = parse_refined_declaration_statement(r#"x_... is \set"#).unwrap();
+        let IsSubjectKind::Forms(forms) = open.subject.kind else {
+            panic!("expected subject forms");
+        };
+        assert_eq!(forms.len(), 1);
+        match &forms[0] {
+            IsSubjectForm::PlaceholderForm(PlaceholderForm {
+                kind: PlaceholderFormKind::Variadic(param),
+                ..
+            }) => {
+                assert_eq!(param.name, "x");
+                assert!(!param.tuple);
+                assert_eq!(param.range, None);
+            }
+            other => panic!("expected variadic placeholder form, got {other:?}"),
+        }
+
+        let quoted =
+            parse_refined_declaration_statement(r#"x_[i := 1...n] "in" A"#).unwrap();
+        assert!(matches!(
+            quoted.relation,
+            Some(DeclarationRelation::Spec { ref operator, .. }) if operator == "in"
+        ));
+
+        let open_quoted = parse_refined_declaration_statement(r#"x_... "in" A"#).unwrap();
+        assert!(matches!(
+            open_quoted.relation,
+            Some(DeclarationRelation::Spec { ref operator, .. }) if operator == "in"
         ));
     }
 

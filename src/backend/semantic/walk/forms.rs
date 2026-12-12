@@ -33,7 +33,7 @@ pub(in crate::backend::semantic) fn walk_placeholder_form(
     _visit: &mut impl FnMut(&SignatureShape),
 ) {
     match &form.kind {
-        PlaceholderFormKind::Placeholder(_) => {}
+        PlaceholderFormKind::Placeholder(_) | PlaceholderFormKind::Variadic(_) => {}
         PlaceholderFormKind::Function { .. } => {}
     }
 }

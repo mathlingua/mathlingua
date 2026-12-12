@@ -847,7 +847,13 @@ fn placeholder_signature_for_command_header(
         };
         let pattern = match selector {
             MappingParameterSelector::Exact { name, .. } => {
-                if let Some(parameter) = &mapping.variadic_parameter {
+                if let Some(index) = mapping
+                    .placeholders
+                    .iter()
+                    .position(|parameter| parameter.name == *name)
+                {
+                    MappingSelectorPattern::Exact(index + 1)
+                } else if let Some(parameter) = &mapping.variadic_parameter {
                     if name != &parameter.name {
                         return Err(format!(
                             "`{owner}.{name}_` is not a parameter of variadic mapping `{owner}`"
@@ -855,14 +861,7 @@ fn placeholder_signature_for_command_header(
                     }
                     MappingSelectorPattern::Variadic
                 } else {
-                    let Some(index) = mapping
-                        .placeholders
-                        .iter()
-                        .position(|parameter| parameter.name == *name)
-                    else {
-                        return Err(format!("`{owner}.{name}_` is not a parameter of `{owner}`"));
-                    };
-                    MappingSelectorPattern::Exact(index + 1)
+                    return Err(format!("`{owner}.{name}_` is not a parameter of `{owner}`"));
                 }
             }
             MappingParameterSelector::Arbitrary { name, .. } => {
@@ -1388,6 +1387,7 @@ fn key_for_set_target(target: &SetTarget) -> String {
 fn key_for_placeholder_form(form: &PlaceholderForm) -> String {
     match &form.kind {
         PlaceholderFormKind::Placeholder(placeholder) => placeholder.name.clone(),
+        PlaceholderFormKind::Variadic(parameter) => parameter.name.clone(),
         PlaceholderFormKind::Function {
             placeholder,
             arguments,

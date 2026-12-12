@@ -887,6 +887,7 @@ impl PlaceholderForm {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PlaceholderFormKind {
     Placeholder(Placeholder),
+    Variadic(FunctionVariadicParameter),
     Function {
         placeholder: Placeholder,
         arguments: Vec<Placeholder>,

@@ -48,6 +48,27 @@ impl RenderRegistry {
         copy.link_references = link_references;
         copy
     }
+
+    /// Returns `(name_with_sigil, summary)` pairs for every `Resource:` entry in
+    /// the collection (e.g. `("$ahlfors.1979", "Complex Analysis (Lars V. Ahlfors)")`).
+    pub(crate) fn resource_summaries(&self) -> Vec<(String, String)> {
+        let mut entries = self
+            .resources
+            .iter()
+            .map(|(key, resource)| {
+                let detail = if resource.title.is_empty() {
+                    "resource".to_string()
+                } else if resource.authors.is_empty() {
+                    resource.title.clone()
+                } else {
+                    format!("{} ({})", resource.title, resource.authors.join(", "))
+                };
+                (format!("${key}"), detail)
+            })
+            .collect::<Vec<_>>();
+        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        entries
+    }
 }
 
 #[derive(Clone, Debug)]

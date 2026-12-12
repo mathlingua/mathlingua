@@ -7,7 +7,8 @@ use crate::events::EventLog;
 use crate::frontend::ProtoParser;
 use crate::mlg::check::{CheckDiagnostic, check_collecting_type_info, check_diagnostics_report};
 use crate::mlg::completion::{
-    CandidateKind, CompletionCandidate, Signature, collect_signatures, complete_with_signatures,
+    CandidateKind, CompletionCandidate, ResourceEntry, Signature, collect_resources,
+    collect_signatures, complete_with_signatures_and_resources,
 };
 use lsp_server::{Connection, ErrorCode, Message, Notification, Request, RequestId, Response};
 use lsp_types::{
@@ -55,8 +56,8 @@ pub fn lsp() -> LspResult {
             },
         )),
         completion_provider: Some(CompletionOptions {
-            // Pop up command completions as soon as a `\` is typed.
-            trigger_characters: Some(vec!["\\".to_string()]),
+            // Pop up command completions on `\` and resource completions on `$`.
+            trigger_characters: Some(vec!["\\".to_string(), "$".to_string()]),
             ..Default::default()
         }),
         // Jump from a `\`-command usage to the top-level item that defines it.
@@ -109,6 +110,13 @@ pub fn lsp() -> LspResult {
                     let _ = connection.sender.send(Message::Response(response));
                 } else if req.method == HoverRequest::METHOD {
                     let response = state.handle_hover(req.id.clone(), &req.params);
+                    let _ = connection.sender.send(Message::Response(response));
+                } else {
+                    let response = Response::new_err(
+                        req.id.clone(),
+                        ErrorCode::MethodNotFound as i32,
+                        format!("Unhandled method: {}", req.method),
+                    );
                     let _ = connection.sender.send(Message::Response(response));
                 }
             }
@@ -294,12 +302,22 @@ impl ServerState {
         let position = params.text_document_position.position;
         let text = self.documents.get(&uri)?;
         let signatures = self.all_signatures();
+        let line_has_dollar = text
+            .split('\n')
+            .nth(position.line as usize)
+            .is_some_and(|line| line.contains('$'));
+        let resources = if line_has_dollar {
+            self.all_resources(&uri)
+        } else {
+            Vec::new()
+        };
         let snippets = self.snippets;
-        let items = complete_with_signatures(
+        let items = complete_with_signatures_and_resources(
             text,
             position.line as usize,
             position.character as usize,
             &signatures,
+            &resources,
         )
         .into_iter()
         .map(|candidate| completion_item(candidate, position, snippets))
@@ -540,6 +558,58 @@ impl ServerState {
             }
         }
         signatures
+    }
+
+    /// `$`-resource definitions from open documents, the last checked render
+    /// registry, and `.mlg` files in the collection on disk (deduplicated so
+    /// unsaved edits in open buffers take precedence).
+    fn all_resources(&self, uri: &Url) -> Vec<ResourceEntry> {
+        let mut seen = HashSet::new();
+        let mut resources = Vec::new();
+
+        for text in self.documents.values() {
+            for entry in collect_resources(text) {
+                if seen.insert(entry.name.clone()) {
+                    resources.push(entry);
+                }
+            }
+        }
+
+        for (key, summary) in self.render_registry.resource_summaries() {
+            let name = format!("${key}");
+            if seen.insert(name.clone()) {
+                resources.push(ResourceEntry {
+                    name,
+                    detail: summary,
+                });
+            }
+        }
+
+        if let Ok(file_path) = uri.to_file_path() {
+            let root = project_root_for(&file_path, self.workspace_root.as_deref());
+            let content_dir = root.join("content");
+            let scan_root = if content_dir.is_dir() {
+                content_dir
+            } else {
+                root
+            };
+            for path in collect_mlg_files_under(&scan_root) {
+                if let Ok(disk_uri) = Url::from_file_path(&path) {
+                    if self.documents.contains_key(&disk_uri) {
+                        continue;
+                    }
+                }
+                if let Ok(source) = std::fs::read_to_string(&path) {
+                    for entry in collect_resources(&source) {
+                        if seen.insert(entry.name.clone()) {
+                            resources.push(entry);
+                        }
+                    }
+                }
+            }
+        }
+
+        resources
     }
 
     /// Re-checks the collection, republishing diagnostics and refreshing the type
@@ -795,6 +865,7 @@ fn completion_item(
     let kind = match candidate.kind {
         CandidateKind::Section => CompletionItemKind::KEYWORD,
         CandidateKind::Command => CompletionItemKind::FUNCTION,
+        CandidateKind::Resource => CompletionItemKind::REFERENCE,
     };
     let use_snippet = candidate.snippet && snippets;
     let new_text = if candidate.snippet && !snippets {
@@ -867,6 +938,42 @@ fn project_root_for(file: &Path, workspace_root: Option<&Path>) -> PathBuf {
     workspace_root
         .map(Path::to_path_buf)
         .unwrap_or_else(|| start.to_path_buf())
+}
+
+fn collect_mlg_files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(current) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let path = entry.path();
+            if file_type.is_dir() {
+                let skip = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| {
+                        name.starts_with('.')
+                            || matches!(name, "target" | "node_modules" | "docs" | "dist" | "build")
+                    });
+                if !skip {
+                    stack.push(path);
+                }
+            } else if file_type.is_file()
+                && path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("mlg"))
+            {
+                files.push(path);
+            }
+        }
+    }
+    files
 }
 
 fn uri_for_diagnostic(diag: &CheckDiagnostic, root: &Path) -> Option<Url> {
@@ -1071,5 +1178,69 @@ then:
         assert!(markup3.value.contains("### Theorem"));
         assert!(markup3.value.contains("Types on line 3"));
         assert!(markup3.value.contains("y    is \\real"));
+    }
+
+    #[test]
+    fn resource_reference_completion_suggests_resources_from_open_and_disk_files() {
+        use super::ServerState;
+        use lsp_types::{CompletionItemKind, CompletionTextEdit, Url};
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "mlg-lsp-resource-completion-{}",
+            std::process::id()
+        ));
+        let content_dir = temp_dir.join("content");
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&content_dir).unwrap();
+        std::fs::write(temp_dir.join("mlg.json"), r#"{"name":"test"}"#).unwrap();
+        std::fs::write(
+            content_dir.join("bibliography.mlg"),
+            "[$ahlfors.1979]\nResource:\n. title: \"Complex Analysis\"\n. author: \"Lars V. Ahlfors\"\n",
+        )
+        .unwrap();
+
+        let chapter_path = content_dir.join("chapter.mlg");
+        let chapter_uri = Url::from_file_path(&chapter_path).unwrap();
+        let chapter_text = "Theorem:\nthen: x = x\nAppendix:\n. references:\n  . $ahl";
+
+        let mut state = ServerState::new(Some(temp_dir.clone()), true, false);
+        state
+            .documents
+            .insert(chapter_uri.clone(), chapter_text.to_string());
+
+        let open_bib_uri = Url::from_file_path(content_dir.join("extra.mlg")).unwrap();
+        state.documents.insert(
+            open_bib_uri,
+            "[$ahlfors.1966]\nResource:\n. title: \"Lectures on Quasiconformal Mappings\"\n"
+                .to_string(),
+        );
+
+        let params = serde_json::json!({
+            "textDocument": { "uri": chapter_uri.as_str() },
+            "position": { "line": 4, "character": 8 }
+        });
+        let items = state
+            .completion_items(&params)
+            .expect("completion items should be returned");
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, vec!["$ahlfors.1966", "$ahlfors.1979"]);
+        assert_eq!(items[0].kind, Some(CompletionItemKind::REFERENCE));
+        assert_eq!(items[1].kind, Some(CompletionItemKind::REFERENCE));
+        assert_eq!(
+            items[1].detail.as_deref(),
+            Some("Complex Analysis (Lars V. Ahlfors)")
+        );
+        match items[1].text_edit.as_ref() {
+            Some(CompletionTextEdit::Edit(edit)) => {
+                assert_eq!(edit.new_text, "$ahlfors.1979");
+                assert_eq!(edit.range.start.line, 4);
+                assert_eq!(edit.range.start.character, 4);
+                assert_eq!(edit.range.end.line, 4);
+                assert_eq!(edit.range.end.character, 8);
+            }
+            other => panic!("expected textEdit replacing $ahl, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

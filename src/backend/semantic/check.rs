@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 
 pub(super) struct DefinitionItem<'a> {
     kind: DefinitionKind,
@@ -306,6 +307,7 @@ fn check_documents_collecting_type_infos(
     validate_top_level_item_ids(files, event_log, allow_missing_ids);
     validate_top_level_writing_count(files, event_log);
     validate_documented_mapping_writing(files, event_log);
+    validate_resource_references(files, event_log);
 
     let mut registry = SignatureRegistry::default();
     for file in files {
@@ -405,6 +407,103 @@ fn validate_documented_mapping_writing(files: &[ParsedSourceFile], event_log: &m
             }
         }
     }
+}
+
+fn references_section(item: &TopLevelItem) -> Option<&ReferencesSection> {
+    match item {
+        TopLevelItem::Disambiguates(group) => group.references.as_ref(),
+        TopLevelItem::Declares(group) => group.references.as_ref(),
+        TopLevelItem::Defines(group) => group.references.as_ref(),
+        TopLevelItem::Realizes(group) => group.references.as_ref(),
+        TopLevelItem::Refines(group) => group.references.as_ref(),
+        TopLevelItem::States(group) => group.references.as_ref(),
+        TopLevelItem::Equivalent(group) => group.references.as_ref(),
+        TopLevelItem::Axiom(group) => group.references.as_ref(),
+        TopLevelItem::Theorem(group) => group.references.as_ref(),
+        TopLevelItem::Example(group) => group.references.as_ref(),
+        TopLevelItem::Conjecture(group) => group.references.as_ref(),
+        TopLevelItem::Relation(group) => group.references.as_ref(),
+        _ => None,
+    }
+}
+
+fn validate_resource_references(files: &[ParsedSourceFile], event_log: &mut EventLog) {
+    let mut defined_resources = HashSet::<String>::new();
+    for file in files {
+        for item in &file.document.items {
+            if let TopLevelItem::Resource(group) = item {
+                defined_resources.insert(group.heading.parts.join("."));
+            }
+        }
+    }
+
+    for file in files {
+        let mut locator = SourceLocator::new(&file.source);
+        for (index, item) in file.document.items.iter().enumerate() {
+            locator.begin_item();
+            let Some(references) = references_section(item) else {
+                continue;
+            };
+            let fallback_row = file
+                .item_ids
+                .get(index)
+                .map(|id| id.group_row)
+                .unwrap_or_default();
+
+            for ref_item in &references.arguments {
+                match ref_item {
+                    ReferenceItem::Resource(header) => {
+                        check_resource_header_defined(
+                            header,
+                            &defined_resources,
+                            file,
+                            &mut locator,
+                            fallback_row,
+                            event_log,
+                        );
+                    }
+                    ReferenceItem::ForEntry(for_group) => {
+                        for header in &for_group.entry.arguments {
+                            check_resource_header_defined(
+                                header,
+                                &defined_resources,
+                                file,
+                                &mut locator,
+                                fallback_row,
+                                event_log,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn check_resource_header_defined(
+    header: &ResourceHeader,
+    defined_resources: &HashSet<String>,
+    file: &ParsedSourceFile,
+    locator: &mut SourceLocator<'_>,
+    fallback_row: usize,
+    event_log: &mut EventLog,
+) {
+    let key = header.parts.join(".");
+    if defined_resources.contains(&key) {
+        return;
+    }
+    let position = locator
+        .locate_resource_reference(&key)
+        .or(Some(SourcePosition {
+            row: fallback_row,
+            column: 0,
+        }));
+    emit_error(
+        event_log,
+        &file.path,
+        position,
+        format!("Undefined resource `${key}`"),
+    );
 }
 
 fn documented_section(item: &TopLevelItem) -> Option<&DocumentedSection> {
@@ -842,6 +941,69 @@ Id: "33333333-3333-4333-8333-333333333333"
                 .is_some_and(|message| message.message.contains("Unrecognized symbol `missing`"))),
             "{:#?}",
             invalid_alias_log.events()
+        );
+    }
+
+    #[test]
+    fn validates_resource_references_against_defined_resources() {
+        let bib = parsed_file(
+            "bibliography.mlg",
+            r#"[$ahlfors.1979]
+Resource:
+. title: "Complex Analysis"
+. author: "Lars V. Ahlfors"
+Id: "11111111-1111-4111-8111-111111111111"
+"#,
+        );
+        let valid_usage = parsed_file(
+            "valid.mlg",
+            r#"Theorem:
+given: x is \\expression
+then: (x = x)[:1:]
+Appendix:
+. references:
+  . $ahlfors.1979:page{17}
+  . for: (:1:)
+    entry: $ahlfors.1979
+Id: "22222222-2222-4222-8222-222222222222"
+"#,
+        );
+        let mut valid_log = EventLog::new();
+        check_documents(&[bib.clone(), valid_usage], &mut valid_log);
+        assert!(!valid_log.has_errors(), "{:#?}", valid_log.events());
+
+        let invalid_usage = parsed_file(
+            "invalid.mlg",
+            r#"Theorem:
+given: x is \\expression
+then: (x = x)[:1:]
+Appendix:
+. references:
+  . $missing.book:page{5}
+  . for: (:1:)
+    entry: $missing.entry
+Id: "33333333-3333-4333-8333-333333333333"
+"#,
+        );
+        let mut invalid_log = EventLog::new();
+        check_documents(&[bib, invalid_usage], &mut invalid_log);
+        let messages: Vec<&str> = invalid_log
+            .events()
+            .iter()
+            .filter_map(|event| event.as_message())
+            .map(|message| message.message.as_str())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("Undefined resource `$missing.book`")),
+            "expected undefined `$missing.book` diagnostic, got {messages:#?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("Undefined resource `$missing.entry`")),
+            "expected undefined `$missing.entry` diagnostic, got {messages:#?}"
         );
     }
 }

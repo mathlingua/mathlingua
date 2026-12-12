@@ -163,6 +163,35 @@ impl<'a> SourceLocator<'a> {
         self.symbol_cursor = offset.saturating_add(name.len());
         Some(self.position_at_offset(offset))
     }
+
+    pub(super) fn locate_resource_reference(&mut self, key: &str) -> Option<SourcePosition> {
+        let needle = format!("${key}");
+        let window = self.item_window();
+        let raw_window = &self.source[..self.item_end.min(self.source.len())];
+        let offset = find_resource_occurrence(window, &needle, self.reference_cursor)
+            .or_else(|| find_resource_occurrence(window, &needle, self.item_start))
+            .or_else(|| find_resource_occurrence(raw_window, &needle, self.reference_cursor))
+            .or_else(|| find_resource_occurrence(raw_window, &needle, self.item_start))?;
+        self.reference_cursor = offset.saturating_add(needle.len());
+        Some(self.position_at_offset(offset))
+    }
+}
+
+fn find_resource_occurrence(text: &str, needle: &str, from: usize) -> Option<usize> {
+    let mut cursor = from.min(text.len());
+    while cursor < text.len() {
+        let rel = text[cursor..].find(needle)?;
+        let offset = cursor + rel;
+        let before = text[..offset].chars().next_back();
+        let after = text[offset + needle.len()..].chars().next();
+        let valid_before = before != Some('[');
+        let valid_after = !after.is_some_and(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'));
+        if valid_before && valid_after {
+            return Some(offset);
+        }
+        cursor = offset + 1;
+    }
+    None
 }
 
 #[derive(Clone, Copy)]

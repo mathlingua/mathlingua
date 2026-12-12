@@ -25,6 +25,8 @@ pub enum CandidateKind {
     Section,
     /// A `\`-command signature (e.g. `\function:on{A}:to{B}`).
     Command,
+    /// A `$`-resource reference (e.g. `$ahlfors.1979`).
+    Resource,
 }
 
 /// A single completion suggestion.
@@ -58,14 +60,26 @@ pub struct Signature {
     pub kind: Option<String>,
 }
 
+/// A resource entry harvested from a top-level `[$...]` heading, e.g.
+/// `$ahlfors.1979`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourceEntry {
+    /// The resource identifier including its leading `$` (e.g. `$ahlfors.1979`).
+    pub name: String,
+    /// Human-readable summary (title / author) shown next to the label.
+    pub detail: String,
+}
+
 /// Compute completions for `text` at the zero-based `line` / `character`
 /// (character counted in Unicode scalar values, which matches LSP offsets for
-/// the ASCII section syntax handled here).
-pub fn complete_with_signatures(
+/// the ASCII section syntax handled here), including both `\`-command
+/// signatures and `$`-resource references.
+pub fn complete_with_signatures_and_resources(
     text: &str,
     line: usize,
     character: usize,
     signatures: &[Signature],
+    resources: &[ResourceEntry],
 ) -> Vec<CompletionCandidate> {
     let lines: Vec<&str> = text.split('\n').collect();
     if line >= lines.len() {
@@ -74,6 +88,9 @@ pub fn complete_with_signatures(
     let cur = lines[line];
     let before: String = cur.chars().take(character).collect();
 
+    if let Some(items) = resource_completions(&lines, line, &before, resources) {
+        return items;
+    }
     if let Some(items) = command_completions(&before, signatures) {
         return items;
     }
@@ -85,6 +102,33 @@ pub fn complete_with_signatures(
         return sections;
     }
     formulation_keyword_completions(&before)
+}
+
+/// Harvest the `$`-resource entries declared by top-level `[$...]` headings in
+/// `text`. Extracts the resource's `. title:` (and `. author:` when present) to
+/// populate the completion detail string.
+pub fn collect_resources(text: &str) -> Vec<ResourceEntry> {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut resources = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.len() < 3 || !trimmed.starts_with("[$") || !trimmed.ends_with(']') {
+            continue;
+        }
+        let inner = trimmed[1..trimmed.len() - 1].trim();
+        if !inner.starts_with('$') || inner.len() < 2 {
+            continue;
+        }
+        if heading_kind(&lines, index).as_deref() != Some("Resource") {
+            continue;
+        }
+        let detail = extract_resource_detail(&lines, index);
+        resources.push(ResourceEntry {
+            name: inner.to_string(),
+            detail,
+        });
+    }
+    resources
 }
 
 /// Harvest the command signatures declared by top-level `[...]` headings in
@@ -704,6 +748,210 @@ fn command_completions(before: &str, signatures: &[Signature]) -> Option<Vec<Com
     Some(candidates)
 }
 
+/// Suggest `$`-resource references when the cursor is typing a `$...` token
+/// outside quoted text and outside a `[$...]` definition heading.
+fn resource_completions(
+    lines: &[&str],
+    line: usize,
+    before: &str,
+    resources: &[ResourceEntry],
+) -> Option<Vec<CompletionCandidate>> {
+    let (typed, start_byte) = resource_prefix(before)?;
+    // Do not suggest resource references while declaring a new `[$...]` heading.
+    if start_byte > 0 && before.as_bytes()[start_byte - 1] == b'[' {
+        return None;
+    }
+    // Do not hijack `$...$` LaTeX math inside quoted prose strings.
+    if is_inside_quoted_text(lines, line, &before[..start_byte]) {
+        return None;
+    }
+
+    let replace_chars = typed.chars().count();
+    let typed_lower = typed.to_ascii_lowercase();
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+
+    for resource in resources {
+        if !resource.name.to_ascii_lowercase().starts_with(&typed_lower)
+            || !seen.insert(resource.name.as_str())
+        {
+            continue;
+        }
+        candidates.push(CompletionCandidate {
+            label: resource.name.clone(),
+            insert: resource.name.clone(),
+            detail: resource.detail.clone(),
+            snippet: false,
+            replace_chars,
+            kind: CandidateKind::Resource,
+        });
+    }
+
+    candidates.sort_by(|left, right| left.label.cmp(&right.label));
+    Some(candidates)
+}
+
+/// The `$`-resource prefix ending at the cursor, returning `(prefix, start_byte)`,
+/// or `None` if the cursor is not immediately after a `$` resource token.
+fn resource_prefix(before: &str) -> Option<(&str, usize)> {
+    for (index, ch) in before.char_indices().rev() {
+        if ch == '$' {
+            return Some((&before[index..], index));
+        }
+        if !(ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-' | '`')) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Returns true when the cursor position `(line, before_token)` lies inside an
+/// open `"` or `"""` text literal within the enclosing top-level item.
+fn is_inside_quoted_text(lines: &[&str], line: usize, before_token: &str) -> bool {
+    // Walk back to the start of the enclosing top-level item (two consecutive
+    // blank lines or start of file).
+    let mut start_line = line;
+    while start_line > 0 {
+        if start_line >= 2
+            && lines[start_line - 1].trim().is_empty()
+            && lines[start_line - 2].trim().is_empty()
+        {
+            break;
+        }
+        start_line -= 1;
+    }
+
+    let mut quote_mode: Option<usize> = None; // Some(1) for `"..."`, Some(3) for `"""..."""`
+    for row in start_line..=line {
+        let slice = if row == line {
+            before_token
+        } else {
+            lines[row]
+        };
+        let bytes = slice.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            match quote_mode {
+                None => {
+                    // Stop scanning a line at an unquoted `--` comment.
+                    if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'-') {
+                        break;
+                    }
+                    if bytes[i] == b'"' {
+                        if bytes.get(i + 1) == Some(&b'"') && bytes.get(i + 2) == Some(&b'"') {
+                            quote_mode = Some(3);
+                            i += 3;
+                        } else {
+                            quote_mode = Some(1);
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    i += 1;
+                }
+                Some(3) => {
+                    if bytes[i] == b'"'
+                        && bytes.get(i + 1) == Some(&b'"')
+                        && bytes.get(i + 2) == Some(&b'"')
+                    {
+                        quote_mode = None;
+                        i += 3;
+                    } else {
+                        i += 1;
+                    }
+                }
+                Some(_) => {
+                    if bytes[i] == b'"' {
+                        quote_mode = None;
+                    }
+                    i += 1;
+                }
+            }
+        }
+    }
+
+    quote_mode.is_some()
+}
+
+/// Extracts a concise `"Title (Author)"` or `"Title"` summary from the lines
+/// following a `[$...]` `Resource:` heading.
+fn extract_resource_detail(lines: &[&str], heading_index: usize) -> String {
+    let mut title: Option<String> = None;
+    let mut authors: Vec<String> = Vec::new();
+    let mut in_author_list = false;
+
+    let mut i = heading_index + 1;
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            if i + 1 < lines.len() && lines[i + 1].trim().is_empty() {
+                break;
+            }
+            i += 1;
+            continue;
+        }
+        if trimmed.starts_with('[') || trimmed.starts_with("Id:") {
+            break;
+        }
+
+        if let Some(rest) = trimmed.strip_prefix(". title:") {
+            in_author_list = false;
+            title = extract_quoted_field_value(lines, i, rest.trim());
+        } else if let Some(rest) = trimmed.strip_prefix(". author:") {
+            let rest = rest.trim();
+            if rest.is_empty() {
+                in_author_list = true;
+            } else {
+                in_author_list = false;
+                if let Some(val) = extract_quoted_field_value(lines, i, rest) {
+                    authors.push(val);
+                }
+            }
+        } else if in_author_list {
+            if let Some(rest) = trimmed.strip_prefix(". ") {
+                if let Some(val) = extract_quoted_field_value(lines, i, rest.trim()) {
+                    authors.push(val);
+                }
+            } else {
+                in_author_list = false;
+            }
+        } else if trimmed.starts_with(". ") {
+            in_author_list = false;
+        }
+        i += 1;
+    }
+
+    match title {
+        Some(t) if !authors.is_empty() => format!("{t} ({})", authors.join(", ")),
+        Some(t) => t,
+        None => "resource".to_string(),
+    }
+}
+
+fn extract_quoted_field_value(lines: &[&str], start_line: usize, rest: &str) -> Option<String> {
+    let rest = rest.strip_prefix('"')?;
+    if let Some(end) = rest.find('"') {
+        return Some(rest[..end].trim().to_string());
+    }
+    let mut parts = vec![rest.trim().to_string()];
+    for line in &lines[start_line + 1..] {
+        let trimmed = line.trim();
+        if let Some(end) = trimmed.find('"') {
+            let tail = trimmed[..end].trim();
+            if !tail.is_empty() {
+                parts.push(tail.to_string());
+            }
+            break;
+        }
+        if !trimmed.is_empty() {
+            parts.push(trimmed.to_string());
+        }
+    }
+    let joined = parts.join(" ");
+    (!joined.is_empty()).then_some(joined)
+}
+
 /// The `\`-command or `\\`-builtin fragment ending at the cursor, including the
 /// leading `\` or `\\`, or `None` if the run of characters before the cursor is
 /// not a command being typed.
@@ -1134,7 +1382,13 @@ mod tests {
     /// Convenience wrapper that sources command signatures from `text` itself,
     /// as the single-document case does.
     fn complete(text: &str, line: usize, character: usize) -> Vec<CompletionCandidate> {
-        complete_with_signatures(text, line, character, &collect_signatures(text))
+        complete_with_signatures_and_resources(
+            text,
+            line,
+            character,
+            &collect_signatures(text),
+            &[],
+        )
     }
 
     fn labels(cands: &[CompletionCandidate]) -> Vec<String> {
@@ -1457,5 +1711,94 @@ mod tests {
         assert_eq!(signatures.len(), 1);
         assert_eq!(signatures[0].text, "\\domain{R}");
         assert_eq!(signatures[0].kind.as_deref(), Some("Defines"));
+    }
+
+    #[test]
+    fn collect_resources_reads_headings_and_details() {
+        let text = r#"[$ahlfors.1979]
+Resource:
+. title: "Complex Analysis: An Introduction to the Theory of Analytic
+  Functions of One Complex Variable"
+. author: "Lars V. Ahlfors"
+. year: "1979"
+
+
+[$stein.shakarchi.2005]
+Resource:
+. title: "Real Analysis"
+. author:
+  . "Elias M. Stein"
+  . "Rami Shakarchi"
+. year: "2005"
+"#;
+        let resources = collect_resources(text);
+        assert_eq!(resources.len(), 2);
+        assert_eq!(resources[0].name, "$ahlfors.1979");
+        assert_eq!(
+            resources[0].detail,
+            "Complex Analysis: An Introduction to the Theory of Analytic Functions of One Complex Variable (Lars V. Ahlfors)"
+        );
+        assert_eq!(resources[1].name, "$stein.shakarchi.2005");
+        assert_eq!(
+            resources[1].detail,
+            "Real Analysis (Elias M. Stein, Rami Shakarchi)"
+        );
+    }
+
+    #[test]
+    fn resource_completion_offers_matching_resources_on_dollar_and_prefix() {
+        let resources = vec![
+            ResourceEntry {
+                name: "$ahlfors.1979".to_string(),
+                detail: "Complex Analysis (Lars V. Ahlfors)".to_string(),
+            },
+            ResourceEntry {
+                name: "$enderton.1977".to_string(),
+                detail: "Elements of Set Theory (Herbert B. Enderton)".to_string(),
+            },
+        ];
+
+        let text = "Theorem:\nthen: x = x\nAppendix:\n. references:\n  . $";
+        let all = complete_with_signatures_and_resources(text, 4, 5, &[], &resources);
+        assert_eq!(labels(&all), vec!["$ahlfors.1979", "$enderton.1977"]);
+        assert_eq!(all[0].kind, CandidateKind::Resource);
+        assert_eq!(all[0].replace_chars, 1);
+        assert!(!all[0].snippet);
+
+        let text_prefix = "Theorem:\nthen: x = x\nAppendix:\n. references:\n  . $ahl";
+        let filtered = complete_with_signatures_and_resources(text_prefix, 4, 8, &[], &resources);
+        assert_eq!(labels(&filtered), vec!["$ahlfors.1979"]);
+        assert_eq!(filtered[0].replace_chars, 4);
+        assert_eq!(filtered[0].insert, "$ahlfors.1979");
+        assert_eq!(filtered[0].detail, "Complex Analysis (Lars V. Ahlfors)");
+
+        let text_entry = "Theorem:\nthen: x = x\nAppendix:\n. references:\n  . for: \"x\"\n    entry: $end";
+        let entry_filtered =
+            complete_with_signatures_and_resources(text_entry, 5, 15, &[], &resources);
+        assert_eq!(labels(&entry_filtered), vec!["$enderton.1977"]);
+        assert_eq!(entry_filtered[0].replace_chars, 4);
+    }
+
+    #[test]
+    fn resource_completion_does_not_trigger_inside_quoted_math_or_resource_headings() {
+        let resources = vec![ResourceEntry {
+            name: "$ahlfors.1979".to_string(),
+            detail: "Complex Analysis".to_string(),
+        }];
+
+        // Inline LaTeX math inside a Text item
+        let prose = "Text: \"Let $ahl";
+        assert!(complete_with_signatures_and_resources(prose, 0, 15, &[], &resources).is_empty());
+
+        // Multiline quoted description
+        let multiline_desc = "Defines: x\nAppendix:\n. description: \"For all\n  $ahl";
+        assert!(
+            complete_with_signatures_and_resources(multiline_desc, 3, 6, &[], &resources)
+                .is_empty()
+        );
+
+        // Declaring a new resource heading `[$...]`
+        let heading = "[$ahl";
+        assert!(complete_with_signatures_and_resources(heading, 0, 5, &[], &resources).is_empty());
     }
 }

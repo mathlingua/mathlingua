@@ -1,0 +1,24 @@
+== begin:description ==
+Rejects a `$...` resource reference in `references:` that does not match any defined `Resource:` item.
+== end:description ==
+== begin:input ==
+[$known.book]
+Resource:
+. title: "Known Book"
+. author: "Author"
+
+Theorem:
+given: x
+then:
+. (x = x)[:1:]
+Appendix:
+. references:
+  . $known.book:page{12}
+  . $missing.book:page{5}
+  . for: (:1:)
+    entry: $missing.entry
+== end:input ==
+== begin:output ==
+error: Undefined resource `$missing.book`
+error: Undefined resource `$missing.entry`
+== end:output ==

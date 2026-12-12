@@ -1,0 +1,27 @@
+== begin:description ==
+Accepts optional :part{}, :chapter{}, :section{}, :page{}, and :offset{} locator parameters in any subset on resource citations.
+== end:description ==
+== begin:input ==
+[$some.book]
+Resource:
+. title: "Some Book"
+
+[$some.article]
+Resource:
+. title: "Some Article"
+
+Theorem:
+given: x is \\anything
+then: x = x
+Appendix:
+. references:
+  . $some.book
+  . $some.book:part{1}
+  . $some.book:chapter{1}
+  . $some.book:chapter{1}:section{1}
+  . $some.book:part{1}:chapter{1}:section{1}
+  . $some.book:part{1}:chapter{2}:section{1.4}:page{17}:offset{3}
+  . $some.article:section{1}
+== end:input ==
+== begin:output ==
+== end:output ==

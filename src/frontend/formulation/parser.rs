@@ -1835,35 +1835,138 @@ pub fn parse_author_header(input: &str) -> Result<AuthorHeader, ParseError> {
 ///
 /// Resource headings share dotted path validation with labels but use a
 /// different sigil to keep bibliography-style entries visually separate.
+/// Optional trailing locator parameters `:part{...}`, `:chapter{...}`,
+/// `:section{...}`, `:page{...}`, and `:offset{...}` may follow the dotted
+/// resource path in any subset.
 pub fn parse_resource_header(input: &str) -> Result<ResourceHeader, ParseError> {
     let input = input.trim();
     let rest = input
         .strip_prefix('$')
         .ok_or_else(|| ParseError::custom("resource headers must start with `$`"))?;
-    let (path, page) = match rest.strip_suffix('}') {
-        Some(without_close) if without_close.rfind(":page{").is_some() => {
-            let argument_start = without_close
-                .rfind(":page{")
-                .expect("page suffix was checked above");
-            let page_text = without_close[argument_start + ":page{".len()..].trim();
-            let page = page_text.parse::<u64>().map_err(|_| {
-                ParseError::custom("resource `page` arguments must be positive integers")
-            })?;
-            if page == 0 {
-                return Err(ParseError::custom(
-                    "resource `page` arguments must be positive integers",
-                ));
-            }
-            (&without_close[..argument_start], Some(page))
+
+    let (path, tail) = split_resource_tail(rest);
+    let mut part = None;
+    let mut chapter = None;
+    let mut section = None;
+    let mut page = None;
+    let mut offset = None;
+
+    let mut remaining = tail;
+    while !remaining.is_empty() {
+        let after_colon = remaining.strip_prefix(':').ok_or_else(|| {
+            ParseError::custom(format!("invalid resource parameter `{remaining}`"))
+        })?;
+        let Some(open_brace) = after_colon.find('{') else {
+            return Err(ParseError::custom(format!(
+                "resource parameter `:{after_colon}` must have a `{{...}}` argument"
+            )));
+        };
+        let param_name = &after_colon[..open_brace];
+        let after_open = &after_colon[open_brace + 1..];
+        let Some(close_brace) = after_open.find('}') else {
+            return Err(ParseError::custom(format!(
+                "unclosed `{{` in resource parameter `:{param_name}`"
+            )));
+        };
+        let value = after_open[..close_brace].trim();
+        if value.contains('{') {
+            return Err(ParseError::custom(format!(
+                "invalid `{{` in resource `{param_name}` argument"
+            )));
         }
-        _ => (rest, None),
-    };
+
+        match param_name {
+            "part" => {
+                if part.is_some() {
+                    return Err(ParseError::custom("duplicate resource parameter `:part`"));
+                }
+                if value.is_empty() {
+                    return Err(ParseError::custom("resource `part` arguments cannot be empty"));
+                }
+                part = Some(value.to_string());
+            }
+            "chapter" => {
+                if chapter.is_some() {
+                    return Err(ParseError::custom("duplicate resource parameter `:chapter`"));
+                }
+                if value.is_empty() {
+                    return Err(ParseError::custom(
+                        "resource `chapter` arguments cannot be empty",
+                    ));
+                }
+                chapter = Some(value.to_string());
+            }
+            "section" => {
+                if section.is_some() {
+                    return Err(ParseError::custom("duplicate resource parameter `:section`"));
+                }
+                if value.is_empty() {
+                    return Err(ParseError::custom(
+                        "resource `section` arguments cannot be empty",
+                    ));
+                }
+                section = Some(value.to_string());
+            }
+            "page" => {
+                if page.is_some() {
+                    return Err(ParseError::custom("duplicate resource parameter `:page`"));
+                }
+                let parsed = value.parse::<u64>().map_err(|_| {
+                    ParseError::custom("resource `page` arguments must be positive integers")
+                })?;
+                if parsed == 0 {
+                    return Err(ParseError::custom(
+                        "resource `page` arguments must be positive integers",
+                    ));
+                }
+                page = Some(parsed);
+            }
+            "offset" => {
+                if offset.is_some() {
+                    return Err(ParseError::custom("duplicate resource parameter `:offset`"));
+                }
+                let parsed = value.parse::<u64>().map_err(|_| {
+                    ParseError::custom("resource `offset` arguments must be positive integers")
+                })?;
+                if parsed == 0 {
+                    return Err(ParseError::custom(
+                        "resource `offset` arguments must be positive integers",
+                    ));
+                }
+                offset = Some(parsed);
+            }
+            _ => {
+                return Err(ParseError::custom(format!(
+                    "unknown resource parameter `:{param_name}`"
+                )));
+            }
+        }
+
+        remaining = &after_open[close_brace + 1..];
+    }
+
     let parts = parse_dotted_parts(path)?;
     Ok(ResourceHeader {
         span: span_all(input),
         parts,
+        part,
+        chapter,
+        section,
         page,
+        offset,
     })
+}
+
+fn split_resource_tail(rest: &str) -> (&str, &str) {
+    let mut in_backticks = false;
+    for (idx, ch) in rest.char_indices() {
+        match ch {
+            '`' => in_backticks = !in_backticks,
+            ':' if !in_backticks => return (&rest[..idx], &rest[idx..]),
+            _ => {}
+        }
+    }
+    (rest, "")
 }
 
 /// Parses a topic heading beginning with `#`.
@@ -5175,6 +5278,55 @@ mod tests {
             text.to_string(),
             "resource `page` arguments must be positive integers"
         );
+    }
+
+    #[test]
+    fn parses_optional_resource_locator_parameters() {
+        let bare = parse_resource_header("$some.book").expect("bare resource");
+        assert_eq!(bare.parts, vec!["some", "book"]);
+        assert_eq!(bare.part, None);
+        assert_eq!(bare.chapter, None);
+        assert_eq!(bare.section, None);
+        assert_eq!(bare.page, None);
+        assert_eq!(bare.offset, None);
+
+        let part_only = parse_resource_header("$some.book:part{1}").expect("part only");
+        assert_eq!(part_only.part.as_deref(), Some("1"));
+        assert_eq!(part_only.chapter, None);
+        assert_eq!(part_only.section, None);
+
+        let chapter_only = parse_resource_header("$some.book:chapter{2}").expect("chapter only");
+        assert_eq!(chapter_only.part, None);
+        assert_eq!(chapter_only.chapter.as_deref(), Some("2"));
+        assert_eq!(chapter_only.section, None);
+
+        let section_only =
+            parse_resource_header("$some.article:section{1}").expect("section only");
+        assert_eq!(section_only.parts, vec!["some", "article"]);
+        assert_eq!(section_only.part, None);
+        assert_eq!(section_only.chapter, None);
+        assert_eq!(section_only.section.as_deref(), Some("1"));
+
+        let ch_sec = parse_resource_header("$some.book:chapter{1}:section{1.2}")
+            .expect("chapter and section");
+        assert_eq!(ch_sec.part, None);
+        assert_eq!(ch_sec.chapter.as_deref(), Some("1"));
+        assert_eq!(ch_sec.section.as_deref(), Some("1.2"));
+
+        let full = parse_resource_header(
+            "$some.book:part{I}:chapter{2}:section{3}:page{42}:offset{10}",
+        )
+        .expect("all optional resource parameters");
+        assert_eq!(full.part.as_deref(), Some("I"));
+        assert_eq!(full.chapter.as_deref(), Some("2"));
+        assert_eq!(full.section.as_deref(), Some("3"));
+        assert_eq!(full.page, Some(42));
+        assert_eq!(full.offset, Some(10));
+
+        assert!(parse_resource_header("$some.book:chapter{}").is_err());
+        assert!(parse_resource_header("$some.book:chapter{1}:chapter{2}").is_err());
+        assert!(parse_resource_header("$some.book:unknown{1}").is_err());
+        assert!(parse_resource_header("$some.book:offset{0}").is_err());
     }
 
     // ===============================[ expressions ]=====================================

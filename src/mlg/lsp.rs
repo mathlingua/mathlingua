@@ -56,8 +56,9 @@ pub fn lsp() -> LspResult {
             },
         )),
         completion_provider: Some(CompletionOptions {
-            // Pop up command completions on `\` and resource completions on `$`.
-            trigger_characters: Some(vec!["\\".to_string(), "$".to_string()]),
+            // Pop up command completions on `\`, resource completions on `$`,
+            // and resource parameter completions on `:`.
+            trigger_characters: Some(vec!["\\".to_string(), "$".to_string(), ":".to_string()]),
             ..Default::default()
         }),
         // Jump from a `\`-command usage to the top-level item that defines it.

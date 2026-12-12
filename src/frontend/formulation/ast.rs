@@ -91,8 +91,16 @@ pub struct AuthorHeader {
 pub struct ResourceHeader {
     pub span: Span,
     pub parts: Vec<String>,
+    /// Optional part locator (for example `:part{1}` or `:part{I}`).
+    pub part: Option<String>,
+    /// Optional chapter locator (for example `:chapter{2}` or `:chapter{I}`).
+    pub chapter: Option<String>,
+    /// Optional section locator (for example `:section{1}` or `:section{1.2}`).
+    pub section: Option<String>,
     /// Optional logical page number requested from a PDF resource.
     pub page: Option<u64>,
+    /// Optional per-reference PDF page offset override.
+    pub offset: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

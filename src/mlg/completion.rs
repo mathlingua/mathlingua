@@ -88,6 +88,9 @@ pub fn complete_with_signatures_and_resources(
     let cur = lines[line];
     let before: String = cur.chars().take(character).collect();
 
+    if let Some(items) = resource_param_completions(&lines, line, &before) {
+        return items;
+    }
     if let Some(items) = resource_completions(&lines, line, &before, resources) {
         return items;
     }
@@ -746,6 +749,84 @@ fn command_completions(before: &str, signatures: &[Signature]) -> Option<Vec<Com
     }
 
     Some(candidates)
+}
+
+/// Optional trailing locator parameters on a `$resource` reference.
+const RESOURCE_PARAMS: &[(&str, &str, &str)] = &[
+    (":part{1}", ":part{${1:1}}", "resource part"),
+    (":chapter{1}", ":chapter{${1:1}}", "resource chapter"),
+    (":section{1}", ":section{${1:1}}", "resource section"),
+    (":page{1}", ":page{${1:1}}", "resource page"),
+    (":offset{1}", ":offset{${1:1}}", "resource page offset"),
+];
+
+/// Suggest optional `:part{}`, `:chapter{}`, `:section{}`, `:page{}`, and
+/// `:offset{}` parameters when typing `:` after a `$resource` reference.
+fn resource_param_completions(
+    lines: &[&str],
+    line: usize,
+    before: &str,
+) -> Option<Vec<CompletionCandidate>> {
+    let (full_token, start_byte, typed_param) = resource_param_prefix(before)?;
+    if start_byte > 0 && before.as_bytes()[start_byte - 1] == b'[' {
+        return None;
+    }
+    if is_inside_quoted_text(lines, line, &before[..start_byte]) {
+        return None;
+    }
+
+    let already_used = &full_token[..full_token.len() - typed_param.len()];
+    let replace_chars = typed_param.chars().count();
+    let typed_lower = typed_param.to_ascii_lowercase();
+    let candidates = RESOURCE_PARAMS
+        .iter()
+        .filter(|&&(label, _, _)| {
+            let param_prefix = &label[..label.find('{').unwrap_or(label.len()) + 1];
+            !already_used.contains(param_prefix)
+                && label.to_ascii_lowercase().starts_with(&typed_lower)
+        })
+        .map(|&(label, insert, detail)| CompletionCandidate {
+            label: label.to_string(),
+            insert: insert.to_string(),
+            detail: detail.to_string(),
+            snippet: true,
+            replace_chars,
+            kind: CandidateKind::Section,
+        })
+        .collect();
+    Some(candidates)
+}
+
+/// If `before` ends with `$some.resource:partial` (or `$some.resource:part{1}:partial`),
+/// returns `(full_token, token_start_byte, typed_param_starting_with_colon)`.
+fn resource_param_prefix(before: &str) -> Option<(&str, usize, &str)> {
+    let token_start = before
+        .char_indices()
+        .rev()
+        .find(|&(_, ch)| ch.is_whitespace() || matches!(ch, '"' | '[' | '('))
+        .map(|(i, ch)| i + ch.len_utf8())
+        .unwrap_or(0);
+    let token = &before[token_start..];
+    if !token.starts_with('$') || token.len() < 2 {
+        return None;
+    }
+    let colon_idx = token.rfind(':')?;
+    let param_tail = &token[colon_idx..];
+    // Only complete a parameter name right after `:` (not once `{` is open).
+    if !param_tail[1..].chars().all(|ch| ch.is_ascii_alphabetic()) {
+        return None;
+    }
+    let prefix_before_colon = &token[1..colon_idx];
+    // Ensure there is a non-empty resource path before the first `:` and no unclosed `{`.
+    if prefix_before_colon.is_empty() || prefix_before_colon.starts_with(':') {
+        return None;
+    }
+    let open_count = prefix_before_colon.chars().filter(|&c| c == '{').count();
+    let close_count = prefix_before_colon.chars().filter(|&c| c == '}').count();
+    if open_count != close_count {
+        return None;
+    }
+    Some((token, token_start, param_tail))
 }
 
 /// Suggest `$`-resource references when the cursor is typing a `$...` token
@@ -1800,5 +1881,38 @@ Resource:
         // Declaring a new resource heading `[$...]`
         let heading = "[$ahl";
         assert!(complete_with_signatures_and_resources(heading, 0, 5, &[], &resources).is_empty());
+    }
+
+    #[test]
+    fn resource_param_completion_offers_unused_optional_params() {
+        let text = "Theorem:\nthen: x = x\nAppendix:\n. references:\n  . $enderton.1977:";
+        let all = complete_with_signatures_and_resources(text, 4, 19, &[], &[]);
+        assert_eq!(
+            labels(&all),
+            vec![
+                ":part{1}",
+                ":chapter{1}",
+                ":section{1}",
+                ":page{1}",
+                ":offset{1}",
+            ]
+        );
+        assert_eq!(all[1].replace_chars, 1);
+        assert!(all[1].snippet);
+        assert_eq!(all[1].insert, ":chapter{${1:1}}");
+
+        let chained =
+            "Theorem:\nthen: x = x\nAppendix:\n. references:\n  . $enderton.1977:part{1}:ch";
+        let filtered = complete_with_signatures_and_resources(chained, 4, 29, &[], &[]);
+        assert_eq!(labels(&filtered), vec![":chapter{1}"]);
+        assert_eq!(filtered[0].replace_chars, 3);
+
+        // Already-used `:part{1}` is not re-offered
+        let after_part =
+            "Theorem:\nthen: x = x\nAppendix:\n. references:\n  . $enderton.1977:part{1}:";
+        let remaining = complete_with_signatures_and_resources(after_part, 4, 27, &[], &[]);
+        assert!(!labels(&remaining).contains(&":part{1}".to_string()));
+        assert!(labels(&remaining).contains(&":chapter{1}".to_string()));
+        assert!(labels(&remaining).contains(&":section{1}".to_string()));
     }
 }

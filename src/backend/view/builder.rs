@@ -2329,6 +2329,82 @@ Id: "32dd9150-8f43-46ee-aa6c-97809fc9ea8d"
     }
 
     #[test]
+    fn renders_part_chapter_section_and_offset_resource_parameters() {
+        let temp_dir = TestDir::new();
+        let root = temp_dir.path().join("repo");
+        let content = root.join("content");
+        let file = content.join("references.mlg");
+        let source = r#"Theorem:
+then: x = x
+Appendix:
+. references:
+  . $some.book:part{1}:chapter{2}:section{1.4}
+  . $some.book:section{3}:page{4}:offset{5}
+Id: "fb5d306e-e1ed-4970-ba0e-03884d28ae7b"
+
+
+[$some.book]
+Resource:
+. title: "Real Analysis"
+. author: "Royden"
+. offset: "3"
+. url: "https://example.com/royden.pdf"
+Id: "32dd9150-8f43-46ee-aa6c-97809fc9ea8d"
+"#;
+
+        fs::create_dir_all(&content).unwrap();
+        fs::write(&file, source).unwrap();
+
+        let mut parse_log = EventLog::new();
+        let document = parse_document(source, &mut parse_log);
+        assert!(!parse_log.has_errors(), "{:#?}", parse_log.events());
+        let parsed_file = ParsedSourceFile {
+            path: file,
+            source: source.to_string(),
+            document,
+            item_ids: top_level_item_ids(source),
+            view_metadata: SourceFileViewMetadata::default(),
+        };
+        let mut event_log = EventLog::new();
+        let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
+            .expect("expected view");
+
+        let appendix = view.files[0].items[0]
+            .sections
+            .iter()
+            .find(|section| section.label == "Appendix")
+            .expect("expected Appendix section");
+        let ArgumentView::Group {
+            sections: ref_sections,
+            ..
+        } = &appendix.arguments[0]
+        else {
+            panic!("expected references group");
+        };
+        let references = &ref_sections[0];
+        assert_eq!(references.arguments.len(), 2);
+        assert_eq!(
+            references.arguments[0],
+            ArgumentView::Reference {
+                source: "$some.book:part{1}:chapter{2}:section{1.4}".to_string(),
+                text: "Real Analysis (Royden), Part 1, Ch. 2, §1.4".to_string(),
+                href: Some("https://example.com/royden.pdf".to_string()),
+                label: None,
+            }
+        );
+        assert_eq!(
+            references.arguments[1],
+            ArgumentView::Reference {
+                source: "$some.book:section{3}:page{4}:offset{5}".to_string(),
+                text: "Real Analysis (Royden), §3".to_string(),
+                href: Some("https://example.com/royden.pdf#page=8".to_string()),
+                label: None,
+            }
+        );
+        assert!(!event_log.has_errors());
+    }
+
+    #[test]
     fn splits_labeled_formulations_with_justification_and_reference_labels() {
         use super::split_labeled_formulation;
 

@@ -236,26 +236,48 @@ pub(in crate::backend::view) fn render_resource_reference(
 ) -> RenderedResourceReference {
     let key = reference.parts.join(".");
     let Some(resource) = registry.resources.get(&key) else {
-        let page = reference
-            .page
-            .map(|page| format!(":page{{{page}}}"))
-            .unwrap_or_default();
+        let mut fallback = format!("${key}");
+        if let Some(part) = &reference.part {
+            fallback.push_str(&format!(":part{{{part}}}"));
+        }
+        if let Some(chapter) = &reference.chapter {
+            fallback.push_str(&format!(":chapter{{{chapter}}}"));
+        }
+        if let Some(section) = &reference.section {
+            fallback.push_str(&format!(":section{{{section}}}"));
+        }
+        if let Some(page) = reference.page {
+            fallback.push_str(&format!(":page{{{page}}}"));
+        }
+        if let Some(offset) = reference.offset {
+            fallback.push_str(&format!(":offset{{{offset}}}"));
+        }
         return RenderedResourceReference {
-            text: format!("${key}{page}"),
+            text: fallback,
             href: None,
         };
     };
 
-    let text = if resource.authors.is_empty() {
+    let mut text = if resource.authors.is_empty() {
         resource.title.clone()
     } else {
         format!("{} ({})", resource.title, resource.authors.join(", "))
     };
+    if let Some(part) = &reference.part {
+        text.push_str(&format!(", Part {part}"));
+    }
+    if let Some(chapter) = &reference.chapter {
+        text.push_str(&format!(", Ch. {chapter}"));
+    }
+    if let Some(section) = &reference.section {
+        text.push_str(&format!(", §{section}"));
+    }
     let href = resource.url.as_ref().map(|url| {
         if let Some(page) = reference.page
             && is_pdf_url(url)
         {
-            let physical_page = page.saturating_add(resource.offset.saturating_sub(1));
+            let effective_offset = reference.offset.unwrap_or(resource.offset);
+            let physical_page = page.saturating_add(effective_offset.saturating_sub(1));
             return format!(
                 "{}#page={physical_page}",
                 url.split('#').next().unwrap_or(url)

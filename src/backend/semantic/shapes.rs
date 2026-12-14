@@ -603,15 +603,58 @@ pub(super) fn add_expression_curly_groups(
     groups: &[CurlyExpressionArgs],
 ) {
     for args in groups {
+        let count = if let Some(row_lengths) = args.rows.clone() {
+            ArgCount::Exact2D { row_lengths }
+        } else {
+            curly_expression_arg_count(&args.expressions)
+        };
         arg_groups.push(ArgGroupShape {
             delimiter: ArgDelimiter::Curly,
-            count: args
-                .rows
-                .clone()
-                .map_or(ArgCount::Exact(args.expressions.len()), |row_lengths| {
-                    ArgCount::Exact2D { row_lengths }
-                }),
+            count,
         });
+    }
+}
+
+fn direct_expression_variadic_slice(expression: &Expression) -> Option<&VariadicSlice> {
+    match &expression.kind {
+        ExpressionKind::VariadicSlice(slice) => Some(slice),
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            direct_expression_variadic_slice(expression)
+        }
+        _ => None,
+    }
+}
+
+fn curly_expression_arg_count(expressions: &[Expression]) -> ArgCount {
+    if expressions.len() == 1
+        && direct_expression_variadic_slice(&expressions[0])
+            .is_some_and(|slice| slice.dimensions.is_some())
+    {
+        return ArgCount::VariadicCall2D;
+    }
+    let slice_positions: Vec<(usize, &VariadicSlice)> = expressions
+        .iter()
+        .enumerate()
+        .filter_map(|(index, expression)| {
+            direct_expression_variadic_slice(expression).map(|slice| (index, slice))
+        })
+        .collect();
+    if slice_positions.is_empty() {
+        return ArgCount::Exact(expressions.len());
+    }
+    let leading_fixed = slice_positions[0].0;
+    let symbolic_length = if slice_positions.len() == 1
+        && slice_positions[0].0 + 1 == expressions.len()
+        && slice_positions[0].1.dimensions.is_none()
+    {
+        slice_positions[0].1.end.clone()
+    } else {
+        None
+    };
+    ArgCount::VariadicCall {
+        leading_fixed,
+        total_expressions: expressions.len(),
+        symbolic_length,
     }
 }
 
@@ -1144,6 +1187,7 @@ fn heading_arg_group_shape(args: &CurlyHeadingArgs) -> ArgGroupShape {
                 }
             }
             Some(variadic) => ArgCount::Variadic {
+                fixed: args.forms.len(),
                 length: variadic.length.clone(),
             },
             None => match args.forms.as_slice() {
@@ -1157,6 +1201,7 @@ fn heading_arg_group_shape(args: &CurlyHeadingArgs) -> ArgGroupShape {
                         ..
                     },
                 ] => ArgCount::Variadic {
+                    fixed: 0,
                     length: Some(length.clone()),
                 },
                 _ => ArgCount::Exact(args.forms.len()),
@@ -1179,10 +1224,10 @@ fn heading_group_parameters(groups: &[CurlyHeadingArgs]) -> Vec<String> {
     groups
         .iter()
         .flat_map(|args| {
-            args.variadic
+            args.forms
                 .iter()
-                .map(|variadic| variadic.name.clone())
-                .chain(args.forms.iter().filter_map(primary_form_name))
+                .filter_map(primary_form_name)
+                .chain(args.variadic.iter().map(|variadic| variadic.name.clone()))
         })
         .collect()
 }
@@ -1214,7 +1259,20 @@ fn paren_heading_group_key_suffix(groups: &[ParenHeadingArgs]) -> String {
 fn append_heading_curly_key_groups(key: &mut String, groups: &[CurlyHeadingArgs]) {
     for args in groups {
         key.push('{');
+        if !args.forms.is_empty() {
+            key.push_str(
+                &args
+                    .forms
+                    .iter()
+                    .map(key_for_form_or_declaration)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
         if let Some(variadic) = &args.variadic {
+            if !args.forms.is_empty() {
+                key.push(',');
+            }
             key.push_str(&variadic.name);
             if let Some(dimensions) = &variadic.dimensions {
                 key.push_str(&format!(
@@ -1236,15 +1294,6 @@ fn append_heading_curly_key_groups(key: &mut String, groups: &[CurlyHeadingArgs]
                     key.push_str(length);
                 }
             }
-        } else {
-            key.push_str(
-                &args
-                    .forms
-                    .iter()
-                    .map(key_for_form_or_declaration)
-                    .collect::<Vec<_>>()
-                    .join(","),
-            );
         }
         key.push('}');
     }
@@ -1412,9 +1461,13 @@ fn format_arg_count(count: &ArgCount) -> String {
             .collect::<Vec<_>>()
             .join(";"),
         ArgCount::Variadic {
+            fixed,
             length: Some(length),
-        } => format!("1+:{length}"),
-        ArgCount::Variadic { length: None } => "1+".to_string(),
+        } => format!("{}+:{length}", fixed + 1),
+        ArgCount::Variadic {
+            fixed,
+            length: None,
+        } => format!("{}+", fixed + 1),
         ArgCount::Variadic2D {
             row_length,
             column_length,
@@ -1423,5 +1476,12 @@ fn format_arg_count(count: &ArgCount) -> String {
             row_length.as_deref().unwrap_or("1+"),
             column_length.as_deref().unwrap_or("1+")
         ),
+        ArgCount::VariadicCall {
+            leading_fixed,
+            symbolic_length: Some(length),
+            ..
+        } => format!("{}+:{length}", leading_fixed + 1),
+        ArgCount::VariadicCall { leading_fixed, .. } => format!("{}+", leading_fixed + 1),
+        ArgCount::VariadicCall2D => "2D:1+x1+".to_string(),
     }
 }

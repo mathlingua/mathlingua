@@ -838,11 +838,18 @@ fn render_parameter_substitutions(
     let variadic_values = render
         .variadic_parameters
         .iter()
-        .filter_map(|(parameter, group_index)| {
-            groups
-                .get(*group_index)
-                .cloned()
-                .map(|values| (parameter.name.clone(), (parameter, values)))
+        .filter_map(|(parameter, group_index, fixed_count)| {
+            groups.get(*group_index).map(|group| {
+                let sliced = if *fixed_count > 0 && *fixed_count <= group.values.len() {
+                    RenderedArgumentGroup {
+                        values: group.values[*fixed_count..].to_vec(),
+                        rows: group.rows.clone(),
+                    }
+                } else {
+                    group.clone()
+                };
+                (parameter.name.clone(), (parameter, sliced))
+            })
         })
         .collect::<HashMap<_, _>>();
 
@@ -898,7 +905,9 @@ fn render_parameter_substitutions(
                     }
                 }
                 for (offset, value) in variadic.values.iter().enumerate() {
-                    let starts = if parameter.index.is_some() {
+                    let starts = if let Some(start) = parameter.explicit_start {
+                        vec![start]
+                    } else if parameter.index.is_some() {
                         vec![parameter.start]
                     } else {
                         vec![0, 1]

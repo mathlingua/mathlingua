@@ -340,11 +340,11 @@ pub(super) fn render_variadic_parameter(
         &VariadicSlice {
             span: parameter.span,
             name: parameter.name.clone(),
-            start: Some(if parameter.index.is_some() {
+            start: Some(parameter.explicit_start.unwrap_or(if parameter.index.is_some() {
                 parameter.start
             } else {
                 1
-            }),
+            })),
             index: parameter.index.clone(),
             end: Some(parameter.length.clone().unwrap_or_else(|| ".".to_owned())),
             dimensions: None,
@@ -415,11 +415,11 @@ pub(super) fn render_variadic_parameter_elements(
         )];
     }
     let name = escape_math_identifier(&parameter.name, registry);
-    let start = if parameter.index.is_some() {
+    let start = parameter.explicit_start.unwrap_or(if parameter.index.is_some() {
         parameter.start
     } else {
         1
-    };
+    });
     let mut elements = vec![format!("{name}_{{{start}}}"), "\\ldots".to_owned()];
     if let Some(index) = &parameter.index {
         elements.push(format!(
@@ -939,13 +939,17 @@ fn render_variadic_slice_parts(
     }
     let name = escape_math_identifier(&slice.name, registry);
     let Some(start) = slice.start else {
+        let end = slice.end.as_deref().unwrap_or(".");
         return vec![
             VariadicRenderPart::Element(format!("{name}_{{1}}")),
             VariadicRenderPart::Ellipsis,
-            VariadicRenderPart::Element(format!("{name}_{{.}}")),
+            VariadicRenderPart::Element(format!(
+                "{name}_{{{}}}",
+                escape_math_identifier(end, registry)
+            )),
         ];
     };
-    let end = slice.end.as_deref().unwrap_or("n");
+    let end = slice.end.as_deref().unwrap_or(".");
     let mut parts = vec![
         VariadicRenderPart::Element(format!("{name}_{{{start}}}")),
         VariadicRenderPart::Ellipsis,

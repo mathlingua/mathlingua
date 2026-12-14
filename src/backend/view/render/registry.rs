@@ -95,7 +95,7 @@ pub(in crate::backend::view) struct RenderedResourceReference {
 pub(super) struct CommandRender {
     pub(super) subject_variable: Option<String>,
     pub(super) parameters: Vec<String>,
-    pub(super) variadic_parameters: Vec<(VariadicParameter, usize)>,
+    pub(super) variadic_parameters: Vec<(VariadicParameter, usize, usize)>,
     pub(super) mapping_parameter: Option<MappingParameterRender>,
     /// The form used wherever the item is named inline, such as `X is \foo`.
     pub(super) called: String,

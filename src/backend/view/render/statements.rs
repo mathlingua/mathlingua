@@ -118,6 +118,7 @@ pub(super) fn render_is_subject(subject: &IsSubject, registry: &RenderRegistry) 
             .map(|form| match form {
                 IsSubjectForm::Form(form) => render_form_or_declaration(form, registry),
                 IsSubjectForm::PlaceholderForm(form) => render_placeholder_form(form, registry),
+                IsSubjectForm::Variadic(parameter) => render_variadic_parameter(parameter, registry),
             })
             .collect::<Vec<_>>()
             .join(", "),

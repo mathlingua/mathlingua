@@ -1,0 +1,147 @@
+== begin:description ==
+Accepts mixed fixed and variadic curly command headers (`[\cmd{a, x...}]`, `[\cmd{a, b, x[i_ := 1...n]}]`, plain index names `i`) and passing variadic slices in curly command calls and function/mapping calls.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\needs.set{S}]
+States:
+when: S is \set
+that: S = S
+Appendix:
+. called: "needs set $S?$"
+
+[\needs.statement{P}]
+States:
+when: P is \\statement
+that: P
+Appendix:
+. called: "needs statement $P?$"
+
+[\only.variadic{x...}]
+States:
+when: x[i_ := 1...n] is \set
+that: x[i] = x[i]
+Appendix:
+. called: "only variadic"
+
+[\combine{a, x...}]
+States:
+when:
+. a is \set
+. x... is \set
+that: a = a
+Appendix:
+. written: "a? ; x?{..., ...}"
+
+[\combine.ranged{a, b, x[i_ := 1...n]}]
+States:
+when:
+. a, b is \set
+. x[i_ := 1...n] is \set
+that:
+. \needs.set{a}
+. \needs.set{b}
+. \needs.set{x[i]}
+Appendix:
+. called: "combine ranged"
+
+[\combine.plain{a, x[i := 1...n]}]
+States:
+when:
+. a is \set
+. x[i := 1...n] is \set
+that: \needs.set{x[i]}
+Appendix:
+. called: "combine plain"
+
+[\same.mixed{a, x...n}:and{b, y...n}]
+States:
+when:
+. a, b is \set
+. x[1...n] is \set
+. y[1...n] is \set
+that: x[1...n] = y[1...n]
+Appendix:
+. called: "same mixed"
+
+[\pack.sets{a, x[i_ := 1...n]}]
+Defines: T is \set
+when:
+. a is \set
+. x[i_ := 1...n] is \set
+Appendix:
+. called: "pack sets"
+
+[\set.formula]
+Declares: varphi(x_[i := 1...n]) is \\statement
+specifies: x_[i := 1...n] is \set
+Appendix:
+. called: "set formula"
+
+[\mixed.op]
+Declares: g(u_, v_, w_[i := 1...n]) ::= r_
+specifies:
+. u_, v_ is \set
+. w_[i := 1...n] is \set
+. r_ is \set
+Appendix:
+. called: "mixed variadic op"
+
+Theorem:
+given:
+. A, B, C, D, E, F is \set
+. varphi is \set.formula
+. g is \mixed.op
+then:
+. \only.variadic{A}
+. \only.variadic{A, B, C}
+. \combine{A, B}
+. \combine{A, B, C}
+. \combine.ranged{A, B, C}
+. \combine.ranged{A, B, C, D}
+. \combine.plain{A, B, C}
+. \same.mixed{A, B, C}:and{D, E, F}
+. \needs.set{\pack.sets{A, B, C}}
+. forAll:
+  . x[i_ := 1...n] is \set
+  . y[i_ := 1...n] is \set
+  then:
+  . \needs.set{\pack.sets{A, x...}}
+  . \needs.set{\pack.sets{A, x[1...n]}}
+  . \needs.set{\pack.sets{A, x[i_ := 1...n]}}
+  . \only.variadic{x...}
+  . \only.variadic{x[1...n]}
+  . \only.variadic{x[i_ := 1...n]}
+  . \only.variadic{x[i := 1...n]}
+  . \only.variadic{A, x...}
+  . \combine{A, x...}
+  . \combine{A, B, x...}
+  . \combine{A, x[1...n]}
+  . \combine{A, x[i_ := 1...n]}
+  . \combine.ranged{A, B, x[1...n]}
+  . \combine.ranged{A, B, x[i_ := 1...n]}
+  . \combine.ranged{A, B, x...}
+  . \combine.plain{A, x[1...n]}
+  . \same.mixed{A, x[1...n]}:and{B, y[1...n]}
+  . \same.mixed{A, x[i_ := 1...n]}:and{B, y[i_ := 1...n]}
+  . \same.mixed{A, x...}:and{B, y...}
+  . \needs.statement{varphi(x...)}
+  . \needs.statement{varphi(x[1...n])}
+  . \needs.statement{varphi(x[i_ := 1...n])}
+  . \needs.statement{varphi(A, x...)}
+  . \needs.set{g(A, B, x...)}
+  . \needs.set{g(A, B, x[1...n])}
+  . \needs.set{g(A, B, x[i_ := 1...n])}
+. forAll: z... is \set
+  then:
+  . \only.variadic{z...}
+  . \combine{A, z...}
+  . \needs.statement{varphi(z...)}
+  . \needs.set{g(A, B, z...)}
+== end:input ==
+== begin:output ==
+== end:output ==

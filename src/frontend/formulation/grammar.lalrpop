@@ -912,6 +912,28 @@ PrimaryExpression: ast::Expression = {
             dimensions: None,
         }),
     ),
+    <l:@L> <name:Name> "..." <end:Name> <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::VariadicSlice(ast::VariadicSlice {
+            span: Span::new(l, r),
+            name,
+            start: None,
+            index: None,
+            end: Some(end),
+            dimensions: None,
+        }),
+    ),
+    <l:@L> <name:Name> "[" <start:VariadicStart> "..." "]" <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::VariadicSlice(ast::VariadicSlice {
+            span: Span::new(l, r),
+            name,
+            start: Some(start),
+            index: None,
+            end: None,
+            dimensions: None,
+        }),
+    ),
     <l:@L> <name:Name> "[" <start:VariadicStart> "..." <end:Name> "]" <r:@R> => ast::Expression::new(
         Span::new(l, r),
         ExpressionKind::VariadicSlice(ast::VariadicSlice {
@@ -923,15 +945,62 @@ PrimaryExpression: ast::Expression = {
             dimensions: None,
         }),
     ),
-    <l:@L> <name:Name> "[" <start:VariadicStart> "..." <index:Placeholder> "..." <end:Name> "]" <r:@R> => ast::Expression::new(
+    <l:@L> <name:Name> "[" <start:VariadicStart> "..." <index:IndexName> "..." <end:Name> "]" <r:@R> => ast::Expression::new(
         Span::new(l, r),
         ExpressionKind::VariadicSlice(ast::VariadicSlice {
             span: Span::new(l, r),
             name,
             start: Some(start),
-            index: Some(index.name),
+            index: Some(index),
             end: Some(end),
             dimensions: None,
+        }),
+    ),
+    <l:@L> <name:Name> "[" <index:IndexName> ":=" <start:VariadicStart> "..." "]" <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::VariadicSlice(ast::VariadicSlice {
+            span: Span::new(l, r),
+            name,
+            start: Some(start),
+            index: Some(index),
+            end: None,
+            dimensions: None,
+        }),
+    ),
+    <l:@L> <name:Name> "[" <index:IndexName> ":=" <start:VariadicStart> "..." <end:Name> "]" <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::VariadicSlice(ast::VariadicSlice {
+            span: Span::new(l, r),
+            name,
+            start: Some(start),
+            index: Some(index),
+            end: Some(end),
+            dimensions: None,
+        }),
+    ),
+    <l:@L> <name:Name> "[" "..." "," "..." "]" <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::VariadicSlice(ast::VariadicSlice {
+            span: Span::new(l, r),
+            name,
+            start: None,
+            index: None,
+            end: None,
+            dimensions: Some(ast::VariadicSliceDimensions {
+                rows: ast::VariadicSliceAxis::All,
+                columns: ast::VariadicSliceAxis::All,
+            }),
+        }),
+    ),
+    <l:@L> <target:Name> "[" <index:CommandExpression> "]" <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::IndexedCall(ast::IndexedCall {
+            span: Span::new(l, r),
+            target,
+            indices: vec![ast::Expression::new(
+                index.span,
+                ExpressionKind::Command(index),
+            )],
         }),
     ),
     <l:@L> <placeholder:Placeholder> <r:@R> => ast::Expression::new(

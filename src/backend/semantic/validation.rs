@@ -107,23 +107,76 @@ pub(super) fn resolve_definition_signature<'a>(
     Ok(Some(best_signature))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BoundVariadicLength {
+    Exact(usize),
+    Symbolic(String),
+}
+
 pub(super) fn argument_groups_match(expected: &[ArgGroupShape], actual: &[ArgGroupShape]) -> bool {
     if actual.len() > expected.len() {
         return false;
     }
 
-    let mut lengths = HashMap::<String, usize>::new();
+    let mut lengths = HashMap::<String, BoundVariadicLength>::new();
     for (expected, actual) in expected.iter().zip(actual) {
         if expected.delimiter != actual.delimiter {
             return false;
         }
-        let actual_count = match &actual.count {
-            ArgCount::Exact(count) => count,
+        match &actual.count {
+            ArgCount::Exact(actual_count) => match &expected.count {
+                ArgCount::Exact(expected_count) if *expected_count != *actual_count => {
+                    return false;
+                }
+                ArgCount::Exact(_) => {}
+                ArgCount::Exact2D { .. }
+                | ArgCount::Variadic2D { .. }
+                | ArgCount::VariadicCall { .. }
+                | ArgCount::VariadicCall2D => return false,
+                ArgCount::Variadic { fixed, .. } if *actual_count < *fixed + 1 => return false,
+                ArgCount::Variadic {
+                    fixed,
+                    length: Some(length),
+                } => {
+                    let bound = BoundVariadicLength::Exact(*actual_count - *fixed);
+                    match lengths.insert(length.clone(), bound.clone()) {
+                        Some(previous) if previous != bound => return false,
+                        _ => {}
+                    }
+                }
+                ArgCount::Variadic { length: None, .. } => {}
+            },
+            ArgCount::VariadicCall {
+                leading_fixed,
+                total_expressions,
+                symbolic_length,
+            } => match &expected.count {
+                ArgCount::Variadic { fixed, length } => {
+                    if *leading_fixed < *fixed {
+                        return false;
+                    }
+                    if let (Some(len_name), Some(sym)) = (length, symbolic_length)
+                        && *leading_fixed == *fixed
+                        && *total_expressions == *fixed + 1
+                    {
+                        let bound = BoundVariadicLength::Symbolic(sym.clone());
+                        match lengths.insert(len_name.clone(), bound.clone()) {
+                            Some(previous) if previous != bound => return false,
+                            _ => {}
+                        }
+                    }
+                }
+                _ => return false,
+            },
+            ArgCount::VariadicCall2D => {
+                if !matches!(expected.count, ArgCount::Variadic2D { .. }) {
+                    return false;
+                }
+            }
             ArgCount::Variadic { .. } | ArgCount::Variadic2D { .. } => {
                 if expected.count != actual.count {
                     return false;
                 }
-                continue;
             }
             ArgCount::Exact2D { row_lengths } => {
                 let Some(columns) = row_lengths.first().copied() else {
@@ -140,30 +193,17 @@ pub(super) fn argument_groups_match(expected: &[ArgGroupShape], actual: &[ArgGro
                         let rows = row_lengths.len();
                         for (name, value) in [(row_length, rows), (column_length, columns)] {
                             if let Some(name) = name {
-                                match lengths.insert(name.clone(), value) {
-                                    Some(previous) if previous != value => return false,
+                                let bound = BoundVariadicLength::Exact(value);
+                                match lengths.insert(name.clone(), bound.clone()) {
+                                    Some(previous) if previous != bound => return false,
                                     _ => {}
                                 }
                             }
                         }
-                        continue;
                     }
                     _ => return false,
                 }
             }
-        };
-        match &expected.count {
-            ArgCount::Exact(expected_count) if *expected_count != *actual_count => return false,
-            ArgCount::Exact(_) => {}
-            ArgCount::Exact2D { .. } | ArgCount::Variadic2D { .. } => return false,
-            ArgCount::Variadic { .. } if *actual_count == 0 => return false,
-            ArgCount::Variadic {
-                length: Some(length),
-            } => match lengths.insert(length.clone(), *actual_count) {
-                Some(previous) if previous != *actual_count => return false,
-                _ => {}
-            },
-            ArgCount::Variadic { length: None } => {}
         }
     }
 

@@ -297,7 +297,7 @@ pub enum FunctionTypeSpecKind {
 pub struct CurlyHeadingArgs {
     pub span: Span,
     pub forms: Vec<FormOrDeclaration>,
-    /// A variadic parameter occupies an entire curly argument group.
+    /// Optional trailing variadic parameter in this curly argument group.
     pub variadic: Option<VariadicParameter>,
 }
 
@@ -311,6 +311,9 @@ pub struct VariadicParameter {
     pub index: Option<String>,
     /// The first index, restricted by the parser to 0 or 1.
     pub start: usize,
+    /// Explicit start when bracketed (`0` or `1` in `x[0...n]`, `x[i_ := 1...n]`);
+    /// `None` for unbracketed `x...` and `x...n`.
+    pub explicit_start: Option<usize>,
     /// Present only for a two-dimensional variadic curly parameter.
     pub dimensions: Option<VariadicParameterDimensions>,
 }
@@ -1014,6 +1017,7 @@ pub struct IsSubject {
 pub enum IsSubjectForm {
     Form(FormOrDeclaration),
     PlaceholderForm(PlaceholderForm),
+    Variadic(VariadicParameter),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

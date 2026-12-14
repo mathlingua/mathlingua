@@ -50,9 +50,11 @@ pub(super) enum ArgCount {
     Exact2D {
         row_lengths: Vec<usize>,
     },
-    /// One or more arguments. Equal non-`None` length names across groups require
-    /// those groups to receive the same number of arguments.
+    /// Leading fixed parameters (`fixed`) followed by one or more variadic arguments.
+    /// Equal non-`None` length names across groups require those groups to receive
+    /// the same number of variadic arguments.
     Variadic {
+        fixed: usize,
         length: Option<String>,
     },
     /// A rectangular, nonempty two-dimensional variadic curly argument.
@@ -60,6 +62,14 @@ pub(super) enum ArgCount {
         row_length: Option<String>,
         column_length: Option<String>,
     },
+    /// A call-site curly argument group containing one or more 1D variadic slices.
+    VariadicCall {
+        leading_fixed: usize,
+        total_expressions: usize,
+        symbolic_length: Option<String>,
+    },
+    /// A call-site curly argument group containing a 2D variadic slice.
+    VariadicCall2D,
 }
 
 #[derive(Clone, Debug)]

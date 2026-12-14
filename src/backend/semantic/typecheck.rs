@@ -255,6 +255,8 @@ struct TargetSpecificationSite {
 struct VariadicActual {
     values: Vec<String>,
     rows: Option<Vec<usize>>,
+    is_symbolic_call: bool,
+    symbolic_length: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -8599,8 +8601,14 @@ fn collect_is_subject_covered_symbols(subject: &IsSubject, covered: &mut BTreeSe
     match &subject.kind {
         IsSubjectKind::Forms(forms) => {
             for form in forms {
-                if let IsSubjectForm::Form(form) = form {
-                    collect_form_or_declaration_target_symbols(form, covered);
+                match form {
+                    IsSubjectForm::Form(form) => {
+                        collect_form_or_declaration_target_symbols(form, covered);
+                    }
+                    IsSubjectForm::Variadic(variadic) => {
+                        covered.insert(variadic.name.clone());
+                    }
+                    IsSubjectForm::PlaceholderForm(_) => {}
                 }
             }
         }
@@ -8654,7 +8662,7 @@ fn is_subject_first_form(subject: &IsSubject) -> Option<&FormOrDeclaration> {
     match &subject.kind {
         IsSubjectKind::Forms(forms) => forms.iter().find_map(|form| match form {
             IsSubjectForm::Form(form) => Some(form),
-            IsSubjectForm::PlaceholderForm(_) => None,
+            IsSubjectForm::PlaceholderForm(_) | IsSubjectForm::Variadic(_) => None,
         }),
         IsSubjectKind::Operator(_) => None,
     }
@@ -8706,8 +8714,14 @@ fn collect_is_subject_target_symbols(subject: &IsSubject, symbols: &mut BTreeSet
     match &subject.kind {
         IsSubjectKind::Forms(forms) => {
             for form in forms {
-                if let IsSubjectForm::Form(form) = form {
-                    collect_form_or_declaration_target_symbols(form, symbols);
+                match form {
+                    IsSubjectForm::Form(form) => {
+                        collect_form_or_declaration_target_symbols(form, symbols);
+                    }
+                    IsSubjectForm::Variadic(variadic) => {
+                        symbols.insert(variadic.name.clone());
+                    }
+                    IsSubjectForm::PlaceholderForm(_) => {}
                 }
             }
         }
@@ -8794,8 +8808,14 @@ fn collect_is_subject_target_symbols_list(subject: &IsSubject, symbols: &mut Vec
     match &subject.kind {
         IsSubjectKind::Forms(forms) => {
             for form in forms {
-                if let IsSubjectForm::Form(form) = form {
-                    collect_form_or_declaration_target_symbols_list(form, symbols);
+                match form {
+                    IsSubjectForm::Form(form) => {
+                        collect_form_or_declaration_target_symbols_list(form, symbols);
+                    }
+                    IsSubjectForm::Variadic(variadic) => {
+                        symbols.push(variadic.name.clone());
+                    }
+                    IsSubjectForm::PlaceholderForm(_) => {}
                 }
             }
         }
@@ -9156,6 +9176,10 @@ fn collect_is_subject_names(subject: &IsSubject, names: &mut BTreeSet<String>) {
                     IsSubjectForm::Form(form) => collect_form_or_declaration_names(form, names),
                     IsSubjectForm::PlaceholderForm(form) => {
                         collect_placeholder_form_names(form, names)
+                    }
+                    IsSubjectForm::Variadic(variadic) => {
+                        names.insert(variadic.name.clone());
+                        names.extend(variadic_parameter_auxiliary_names(variadic));
                     }
                 }
             }
@@ -9633,7 +9657,7 @@ fn validate_when_declaration(
         Some(DeclarationRelation::Is(_))
         | Some(DeclarationRelation::Spec { .. })
         | Some(DeclarationRelation::InfixSpec { .. }) => {
-            for subject in declaration_subject_keys(statement) {
+            for subject in declaration_when_subject_names(statement) {
                 validate_when_subject(
                     &subject,
                     parameters,
@@ -9645,6 +9669,22 @@ fn validate_when_declaration(
             }
         }
         None => emit_invalid_when_clause_error(path, locator, event_log),
+    }
+}
+
+fn declaration_when_subject_names(statement: &DeclarationStatement) -> Vec<String> {
+    match &statement.subject.kind {
+        IsSubjectKind::Forms(forms) => forms
+            .iter()
+            .map(|form| match form {
+                IsSubjectForm::Form(form) => {
+                    primary_form_name(form).unwrap_or_else(|| key_for_form_or_declaration(form))
+                }
+                IsSubjectForm::PlaceholderForm(form) => key_for_placeholder_form(form),
+                IsSubjectForm::Variadic(variadic) => variadic.name.clone(),
+            })
+            .collect(),
+        IsSubjectKind::Operator(operator) => vec![operator.text.clone()],
     }
 }
 
@@ -11199,6 +11239,11 @@ fn assume_builtin_binding_argument(
                                 registry,
                                 event_log,
                             );
+                            if let Some(fact) =
+                                fact_from_expression_in_context(&expression, context)
+                            {
+                                context.add_fact(fact);
+                            }
                         }
                         Err(expression_error) => emit_builtin_command_error(
                             command,
@@ -11218,6 +11263,9 @@ fn assume_builtin_binding_argument(
         }
         BuiltinCommandArgument::Expression(expression) => {
             assume_fact_expression(expression, context, path, locator, registry, event_log);
+            if let Some(fact) = fact_from_expression_in_context(expression, context) {
+                context.add_fact(fact);
+            }
         }
         BuiltinCommandArgument::LabelRef(label) => emit_builtin_command_error(
             command,
@@ -11409,6 +11457,10 @@ fn check_declaration_definition(
     let Some(definition) = &statement.definition else {
         return;
     };
+    if is_variadic_subject(&statement.subject) {
+        check_variadic_operand(definition, context, path, locator, registry, event_log);
+        return;
+    }
     if matches!(definition.kind, ExpressionKind::Mapping { .. }) {
         let expected = match &statement.relation {
             Some(DeclarationRelation::Is(ty)) => Some(ty),
@@ -11909,7 +11961,17 @@ fn assume_declaration_statement(
         statement, context, path, locator, registry, event_log,
     );
     declare_inferred_parameters(statement, context, path, locator, registry, event_log);
+    let preexisting_variadic_lengths = collect_preexisting_variadic_lengths(&statement.subject, context);
     declare_is_subject(&statement.subject, context);
+    register_variadic_declaration_index_types(
+        &statement.subject,
+        &preexisting_variadic_lengths,
+        context,
+        path,
+        locator,
+        registry,
+        event_log,
+    );
     if let Some(expansion) = &statement.expansion {
         declare_is_subject(expansion, context);
     }
@@ -12764,7 +12826,7 @@ fn check_expression(
                 event_log,
                 path,
                 locator.locate_symbol(&slice.name),
-                "a variadic slice is only valid with `:=`, `=`, `!=`, `is`, `is?`, a quoted specification operator, `map`, or a reduce builtin".to_owned(),
+                "a variadic slice is only valid with `:=`, `=`, `!=`, `is`, `is?`, a quoted specification operator, command or function arguments, `map`, or a reduce builtin".to_owned(),
             );
         }
         ExpressionKind::VariadicAssignment { target, value } => {
@@ -12787,7 +12849,7 @@ fn check_expression(
                 check_name(name, context, path, locator, event_log);
             }
             for argument in arguments {
-                check_expression(argument, context, path, locator, registry, event_log);
+                check_variadic_operand(argument, context, path, locator, registry, event_log);
             }
             if function_types.is_empty() {
                 if !check_provided_callable_owner_function(
@@ -12823,7 +12885,7 @@ fn check_expression(
         } => {
             check_expression(owner, context, path, locator, registry, event_log);
             for argument in arguments {
-                check_expression(argument, context, path, locator, registry, event_log);
+                check_variadic_operand(argument, context, path, locator, registry, event_log);
             }
             check_provided_member(
                 owner, name, arguments, context, path, locator, registry, event_log,
@@ -12942,7 +13004,7 @@ fn check_expression(
             );
             let active_command = active_infix_command(command, context);
             for expression in infix_command_arguments(&active_command) {
-                check_expression(expression, context, path, locator, registry, event_log);
+                check_variadic_operand(expression, context, path, locator, registry, event_log);
             }
             check_expression(right, context, path, locator, registry, event_log);
         }
@@ -13138,24 +13200,14 @@ fn check_expression(
             check_command_predicate(command, context, path, locator, registry, event_log);
         }
         ExpressionKind::IsBuiltinPredicate { subject, ty } => {
-            check_variadic_operand(subject, context, path, locator, registry, event_log);
-            if direct_variadic_slice(subject).is_none() {
-                check_builtin_type_predicate(
-                    subject, ty, false, context, path, locator, registry, event_log,
-                );
-            } else {
-                check_type_expression(ty, context, path, locator, registry, event_log);
-            }
+            check_builtin_type_predicate(
+                subject, ty, false, context, path, locator, registry, event_log,
+            );
         }
         ExpressionKind::IsNotBuiltinPredicate { subject, ty } => {
-            check_variadic_operand(subject, context, path, locator, registry, event_log);
-            if direct_variadic_slice(subject).is_none() {
-                check_builtin_type_predicate(
-                    subject, ty, true, context, path, locator, registry, event_log,
-                );
-            } else {
-                check_type_expression(ty, context, path, locator, registry, event_log);
-            }
+            check_builtin_type_predicate(
+                subject, ty, true, context, path, locator, registry, event_log,
+            );
         }
         ExpressionKind::IsRefinedPredicate { subject, command }
         | ExpressionKind::IsNotRefinedPredicate { subject, command } => {
@@ -13163,7 +13215,7 @@ fn check_expression(
             check_refined_command_expression(command, context, path, locator, registry, event_log);
             let active_command = active_refined_command_expression(command, context);
             for expression in refined_command_expression_arguments(&active_command) {
-                check_expression(expression, context, path, locator, registry, event_log);
+                check_variadic_operand(expression, context, path, locator, registry, event_log);
             }
         }
         ExpressionKind::IsType { subject, ty } => {
@@ -13718,7 +13770,7 @@ fn check_type_expression(
             check_command_type_expression(command, context, path, locator, registry, event_log);
             let active_command = active_command_expression(command, context);
             for expression in command_expression_arguments(&active_command) {
-                check_expression(expression, context, path, locator, registry, event_log);
+                check_variadic_operand(expression, context, path, locator, registry, event_log);
             }
         }
         TypeExpression::RefinedCommand(command) => {
@@ -13727,7 +13779,7 @@ fn check_type_expression(
             );
             let active_command = active_refined_command_expression(command, context);
             for expression in refined_command_expression_arguments(&active_command) {
-                check_expression(expression, context, path, locator, registry, event_log);
+                check_variadic_operand(expression, context, path, locator, registry, event_log);
             }
         }
         TypeExpression::Tuple(tuple) => {
@@ -13805,7 +13857,7 @@ fn check_builtin_type_predicate(
     event_log: &mut EventLog,
 ) {
     let position = builtin_predicate_position(subject, context, locator);
-    check_expression(subject, context, path, locator, registry, event_log);
+    check_variadic_operand(subject, context, path, locator, registry, event_log);
     check_type_expression(ty, context, path, locator, registry, event_log);
     let Some(required) = fact_from_type_assertion_in_context(subject, ty, context) else {
         return;
@@ -13898,9 +13950,12 @@ fn check_function_call_inputs(
             .iter()
             .map(|argument| effective_key_for_expression(argument, &requirement_context, registry))
             .collect::<Vec<_>>();
-        let Some(input_checks) =
-            function_type_input_checks(&inputs, variadic_input, &argument_keys)
-        else {
+        let Some(input_checks) = function_type_input_checks_for_expressions(
+            &inputs,
+            variadic_input,
+            arguments,
+            &argument_keys,
+        ) else {
             continue;
         };
         matched_arity = true;
@@ -14771,6 +14826,15 @@ fn expression_result_facts(
                 Vec::new()
             }
         }
+        ExpressionKind::SubsetCall(SubsetCall::One { target, .. } | SubsetCall::Two { target, .. }) => {
+            variadic_element_result_facts(target, result_subject, context)
+        }
+        ExpressionKind::IndexedCall(call) => {
+            variadic_element_result_facts(&call.target, result_subject, context)
+        }
+        ExpressionKind::VariadicSlice(slice) => {
+            variadic_element_result_facts(&slice.name, result_subject, context)
+        }
         _ => Vec::new(),
     };
 
@@ -14863,8 +14927,12 @@ fn function_call_output_facts(
                 .iter()
                 .map(|argument| effective_key_for_expression(argument, context, registry))
                 .collect::<Vec<_>>();
-            let input_checks =
-                function_type_input_checks(&inputs, variadic_input, &argument_keys)?;
+            let input_checks = function_type_input_checks_for_expressions(
+                &inputs,
+                variadic_input,
+                arguments,
+                &argument_keys,
+            )?;
             if variadic_input == FunctionVariadicInput::Separate
                 && !input_checks.into_iter().all(|(input, argument)| {
                     prove_fact(
@@ -16192,7 +16260,7 @@ fn check_command_argument_expressions(
         }
     }
     for expression in command_expression_arguments(command) {
-        check_expression(
+        check_variadic_operand(
             expression,
             &argument_context,
             path,
@@ -17925,7 +17993,7 @@ fn command_parameter_substitutions(
     }
 
     let actual_arg_groups = actual_arg_groups.expect("checked above");
-    let mut variadic_shapes = HashMap::new();
+    let mut variadic_shapes = HashMap::<String, (usize, Option<Vec<usize>>, bool, Option<String>)>::new();
     let mut variadics = info.variadic_parameters.iter();
     for (expected, actual) in info.arg_groups.iter().zip(actual_arg_groups) {
         if matches!(
@@ -17933,15 +18001,39 @@ fn command_parameter_substitutions(
             ArgCount::Variadic { .. } | ArgCount::Variadic2D { .. }
         ) && let Some(parameter) = variadics.next()
         {
-            match &actual.count {
-                ArgCount::Exact(count) => {
-                    variadic_shapes.insert(parameter.name.clone(), (*count, None));
-                }
-                ArgCount::Exact2D { row_lengths } => {
+            match (&expected.count, &actual.count) {
+                (ArgCount::Variadic { fixed, .. }, ArgCount::Exact(count)) => {
                     variadic_shapes.insert(
                         parameter.name.clone(),
-                        (row_lengths.iter().sum(), Some(row_lengths.clone())),
+                        (count.saturating_sub(*fixed), None, false, None),
                     );
+                }
+                (
+                    ArgCount::Variadic { fixed, .. },
+                    ArgCount::VariadicCall {
+                        leading_fixed,
+                        total_expressions,
+                        symbolic_length,
+                    },
+                ) => {
+                    let sym = if *leading_fixed == *fixed && *total_expressions == *fixed + 1 {
+                        symbolic_length.clone()
+                    } else {
+                        None
+                    };
+                    variadic_shapes.insert(
+                        parameter.name.clone(),
+                        (total_expressions.saturating_sub(*fixed), None, true, sym),
+                    );
+                }
+                (ArgCount::Variadic2D { .. }, ArgCount::Exact2D { row_lengths }) => {
+                    variadic_shapes.insert(
+                        parameter.name.clone(),
+                        (row_lengths.iter().sum(), Some(row_lengths.clone()), false, None),
+                    );
+                }
+                (ArgCount::Variadic2D { .. }, ArgCount::VariadicCall2D) => {
+                    variadic_shapes.insert(parameter.name.clone(), (1, None, true, None));
                 }
                 _ => {}
             }
@@ -17952,7 +18044,9 @@ fn command_parameter_substitutions(
     let mut grouped_actuals = HashMap::new();
     let mut actual_index = 0usize;
     for parameter in &info.parameters {
-        if let Some((count, rows)) = variadic_shapes.get(parameter).cloned() {
+        if let Some((count, rows, is_symbolic_call, symbolic_length)) =
+            variadic_shapes.get(parameter).cloned()
+        {
             let end = (actual_index + count).min(actuals.len());
             let values = actuals[actual_index..end]
                 .iter()
@@ -17960,7 +18054,15 @@ fn command_parameter_substitutions(
                 .collect::<Vec<_>>();
             actual_index = end;
             substitutions.insert(parameter.clone(), format!("({})", values.join(",")));
-            grouped_actuals.insert(parameter.clone(), VariadicActual { values, rows });
+            grouped_actuals.insert(
+                parameter.clone(),
+                VariadicActual {
+                    values,
+                    rows,
+                    is_symbolic_call,
+                    symbolic_length,
+                },
+            );
         } else if let Some(actual) = actuals.get(actual_index) {
             substitutions.insert(parameter.clone(), context.normalize_key(actual));
             actual_index += 1;
@@ -17994,13 +18096,21 @@ fn command_parameter_substitutions(
             }
         } else {
             if let Some(length) = &variadic.length {
-                substitutions.insert(length.clone(), values.len().to_string());
-                if let Some(last) = values.last() {
-                    substitutions.insert(format!("{}[{length}]", variadic.name), last.clone());
+                if actual.is_symbolic_call {
+                    if let Some(sym) = &actual.symbolic_length {
+                        substitutions.insert(length.clone(), sym.clone());
+                    }
+                } else {
+                    substitutions.insert(length.clone(), values.len().to_string());
+                    if let Some(last) = values.last() {
+                        substitutions.insert(format!("{}[{length}]", variadic.name), last.clone());
+                    }
                 }
             }
             for (offset, value) in values.iter().enumerate() {
-                let starts = if variadic.index.is_some() {
+                let starts = if let Some(start) = variadic.explicit_start {
+                    vec![start]
+                } else if variadic.index.is_some() {
                     vec![variadic.start]
                 } else {
                     vec![0, 1]
@@ -18070,6 +18180,10 @@ fn instantiate_variadic_fact(
                     value,
                     actuals.get(&parameter.name),
                 );
+                let fact_subj = fact_subject(fact);
+                if variadic_slice_base_name(fact_subj) == Some(parameter.name.as_str()) {
+                    element_substitutions.insert(fact_subj.to_owned(), value.clone());
+                }
             }
             substitute_fact(fact, &element_substitutions)
         })
@@ -18084,38 +18198,38 @@ fn add_variadic_element_substitutions(
     actual: Option<&VariadicActual>,
 ) {
     substitutions.insert(format!("{}...", parameter.name), value.to_owned());
-    if let (Some(dimensions), Some(rows)) = (
-        &parameter.dimensions,
-        actual.and_then(|actual| actual.rows.as_ref()),
-    ) {
-        let columns = rows.first().copied().unwrap_or(0);
-        if columns > 0 {
-            let row = dimensions.row_start + offset / columns;
-            let column = dimensions.column_start + offset % columns;
-            substitutions.insert(
-                format!("{}[{row},{column}]", parameter.name),
-                value.to_owned(),
-            );
-            substitutions.insert(
-                format!(
-                    "{}[{},{}]",
-                    parameter.name, dimensions.row_index, dimensions.column_index
-                ),
-                value.to_owned(),
-            );
-            substitutions.insert(
-                format_two_dimensional_parameter_slice(parameter),
-                value.to_owned(),
-            );
-            // A whole-axis selection is the dimension-independent spelling for
-            // every cell.  It is especially useful when the header omits `m`
-            // and `n`, and must expand element-by-element just like the fully
-            // indexed range above.
-            substitutions.insert(format!("{}[...,...]", parameter.name), value.to_owned());
+    if let Some(dimensions) = &parameter.dimensions {
+        substitutions.insert(
+            format!(
+                "{}[{},{}]",
+                parameter.name, dimensions.row_index, dimensions.column_index
+            ),
+            value.to_owned(),
+        );
+        substitutions.insert(
+            format_two_dimensional_parameter_slice(parameter),
+            value.to_owned(),
+        );
+        substitutions.insert(format!("{}[...,...]", parameter.name), value.to_owned());
+        if let Some(rows) = actual.and_then(|actual| actual.rows.as_ref()) {
+            let columns = rows.first().copied().unwrap_or(0);
+            if columns > 0 {
+                let row = dimensions.row_start + offset / columns;
+                let column = dimensions.column_start + offset % columns;
+                substitutions.insert(
+                    format!("{}[{row},{column}]", parameter.name),
+                    value.to_owned(),
+                );
+            }
         }
         return;
     }
-    let starts = if parameter.index.is_some() {
+    if let Some(end) = &parameter.length {
+        substitutions.insert(format!("{}...{end}", parameter.name), value.to_owned());
+    }
+    let starts = if let Some(start) = parameter.explicit_start {
+        vec![start]
+    } else if parameter.index.is_some() {
         vec![parameter.start]
     } else {
         vec![0, 1]
@@ -18125,6 +18239,13 @@ fn add_variadic_element_substitutions(
             format!("{}[{}]", parameter.name, start + offset),
             value.to_owned(),
         );
+        substitutions.insert(format!("{}[{start}...]", parameter.name), value.to_owned());
+        if let Some(index) = &parameter.index {
+            substitutions.insert(
+                format!("{}[{start}...{index}...]", parameter.name),
+                value.to_owned(),
+            );
+        }
     }
     if let Some(index) = &parameter.index {
         substitutions.insert(format!("{}[{index}]", parameter.name), value.to_owned());
@@ -19393,6 +19514,25 @@ fn prove_fact_threaded(
         )
     }) {
         return true;
+    }
+
+    if let Some(base) = indexed_or_variadic_base_name(fact_subject(&required)) {
+        let req_subject = fact_subject(&required);
+        for fact in &context.facts {
+            if variadic_slice_base_name(fact_subject(fact)) == Some(base) {
+                let rebound = rebind_fact_subject_direct(fact, req_subject);
+                if fact_implies_with_options(
+                    &rebound,
+                    &required,
+                    context,
+                    registry,
+                    &mut seen,
+                    allow_viewable,
+                ) {
+                    return true;
+                }
+            }
+        }
     }
 
     if allow_viewable && simple_view_fact_implies_required(&required, context, registry, spec_seen)
@@ -22071,9 +22211,12 @@ fn function_type_input_checks<'a>(
     variadic_input: FunctionVariadicInput,
     arguments: &[String],
 ) -> Option<Vec<(&'a FunctionTypeFactSpec, String)>> {
+    let has_variadic_slice = arguments
+        .iter()
+        .any(|argument| variadic_slice_base_name(argument).is_some());
     match variadic_input {
         FunctionVariadicInput::None => {
-            if inputs.len() == arguments.len() {
+            if !has_variadic_slice && inputs.len() == arguments.len() {
                 Some(inputs.iter().zip(arguments.iter().cloned()).collect())
             } else {
                 None
@@ -22088,8 +22231,21 @@ fn function_type_input_checks<'a>(
         }
         FunctionVariadicInput::Separate => {
             let fixed_count = inputs.len().checked_sub(1)?;
-            let min_arity = if fixed_count == 0 { 1 } else { fixed_count };
+            let min_arity = if has_variadic_slice {
+                fixed_count + 1
+            } else if fixed_count == 0 {
+                1
+            } else {
+                fixed_count
+            };
             if arguments.len() < min_arity {
+                return None;
+            }
+            if has_variadic_slice
+                && arguments[..fixed_count]
+                    .iter()
+                    .any(|argument| variadic_slice_base_name(argument).is_some())
+            {
                 return None;
             }
             let mut pairs = Vec::with_capacity(arguments.len());
@@ -22098,6 +22254,239 @@ fn function_type_input_checks<'a>(
                 pairs.push((&inputs[spec_index], argument.clone()));
             }
             Some(pairs)
+        }
+    }
+}
+
+fn function_type_input_checks_for_expressions<'a>(
+    inputs: &'a [FunctionTypeFactSpec],
+    variadic_input: FunctionVariadicInput,
+    expressions: &[Expression],
+    argument_keys: &[String],
+) -> Option<Vec<(&'a FunctionTypeFactSpec, String)>> {
+    let has_variadic_slice = expressions
+        .iter()
+        .any(|expression| direct_variadic_slice(expression).is_some());
+    if !has_variadic_slice {
+        return function_type_input_checks(inputs, variadic_input, argument_keys);
+    }
+    match variadic_input {
+        FunctionVariadicInput::None => None,
+        FunctionVariadicInput::Tuple => {
+            if inputs.len() == 1 && !argument_keys.is_empty() {
+                Some(vec![(
+                    &inputs[0],
+                    tuple_key_for_function_arguments(argument_keys),
+                )])
+            } else {
+                None
+            }
+        }
+        FunctionVariadicInput::Separate => {
+            let fixed_count = inputs.len().checked_sub(1)?;
+            if expressions.len() < fixed_count + 1 {
+                return None;
+            }
+            if expressions[..fixed_count]
+                .iter()
+                .any(|expression| direct_variadic_slice(expression).is_some())
+            {
+                return None;
+            }
+            let mut pairs = Vec::with_capacity(argument_keys.len());
+            for (index, argument) in argument_keys.iter().enumerate() {
+                let spec_index = index.min(fixed_count);
+                pairs.push((&inputs[spec_index], argument.clone()));
+            }
+            Some(pairs)
+        }
+    }
+}
+
+fn is_simple_variadic_base_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '\'' || ch == '$')
+}
+
+fn variadic_slice_base_name(key: &str) -> Option<&str> {
+    if let Some((base, _)) = key.split_once("...") {
+        let base = base.trim();
+        if is_simple_variadic_base_name(base) {
+            return Some(base);
+        }
+    }
+    if let Some(open) = key.find('[')
+        && key.ends_with(']')
+    {
+        let base = key[..open].trim();
+        let inside = &key[open + 1..key.len() - 1];
+        if is_simple_variadic_base_name(base) && inside.contains("...") {
+            return Some(base);
+        }
+    }
+    None
+}
+
+fn indexed_or_variadic_base_name(key: &str) -> Option<&str> {
+    if let Some(base) = variadic_slice_base_name(key) {
+        return Some(base);
+    }
+    if let Some(open) = key.find('[')
+        && key.ends_with(']')
+    {
+        let base = key[..open].trim();
+        if is_simple_variadic_base_name(base) {
+            return Some(base);
+        }
+    }
+    None
+}
+
+fn rebind_fact_subject_direct(fact: &TypeFact, new_subject: &str) -> TypeFact {
+    let mut rebound = fact.clone();
+    match &mut rebound {
+        TypeFact::Is { subject, .. }
+        | TypeFact::Spec { subject, .. }
+        | TypeFact::InfixSpec { subject, .. }
+        | TypeFact::RefinedIs { subject, .. }
+        | TypeFact::MemberOf { subject, .. }
+        | TypeFact::FunctionType { subject, .. } => {
+            *subject = new_subject.to_owned();
+        }
+    }
+    rebound
+}
+
+fn variadic_element_result_facts(
+    base_name: &str,
+    result_subject: &str,
+    context: &TypeContext,
+) -> Vec<TypeFact> {
+    let mut result = Vec::new();
+    for fact in &context.facts {
+        if variadic_slice_base_name(fact_subject(fact)) == Some(base_name) {
+            let rebound = rebind_fact_subject_direct(fact, result_subject);
+            result.push(context.normalize_fact(&rebound));
+        }
+    }
+    result
+}
+
+fn is_variadic_subject(subject: &IsSubject) -> bool {
+    matches!(
+        &subject.kind,
+        IsSubjectKind::Forms(forms)
+            if forms.len() == 1 && matches!(forms[0], IsSubjectForm::Variadic(_))
+    )
+}
+
+fn collect_preexisting_variadic_lengths(
+    subject: &IsSubject,
+    context: &TypeContext,
+) -> HashSet<String> {
+    let mut existing = HashSet::new();
+    let IsSubjectKind::Forms(forms) = &subject.kind else {
+        return existing;
+    };
+    for form in forms {
+        let IsSubjectForm::Variadic(variadic) = form else {
+            continue;
+        };
+        for name in variadic.length.iter().chain(
+            variadic
+                .dimensions
+                .iter()
+                .flat_map(|dimensions| dimensions.row_length.iter().chain(dimensions.column_length.iter())),
+        ) {
+            if context.has_name(name) {
+                existing.insert(name.clone());
+            }
+        }
+    }
+    existing
+}
+
+fn variadic_parameter_effective_start(variadic: &VariadicParameter) -> usize {
+    variadic
+        .dimensions
+        .as_ref()
+        .map(|dimensions| dimensions.row_start)
+        .unwrap_or_else(|| {
+            variadic.explicit_start.unwrap_or(if variadic.index.is_none() {
+                1
+            } else {
+                variadic.start
+            })
+        })
+}
+
+fn register_variadic_declaration_index_types(
+    subject: &IsSubject,
+    preexisting_lengths: &HashSet<String>,
+    context: &mut TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    let IsSubjectKind::Forms(forms) = &subject.kind else {
+        return;
+    };
+    for form in forms {
+        let IsSubjectForm::Variadic(variadic) = form else {
+            continue;
+        };
+        let start = variadic_parameter_effective_start(variadic);
+        let specification = if start == 0 {
+            registry
+                .numeric_specifications
+                .zero_or_positive_int
+                .as_ref()
+        } else {
+            registry.numeric_specifications.positive_int.as_ref()
+        };
+        let Some(specification) = specification.cloned() else {
+            continue;
+        };
+        context
+            .variadic_index_types
+            .insert(variadic.name.clone(), specification.clone());
+
+        let mut binder_names = variadic.index.iter().cloned().collect::<Vec<_>>();
+        let mut length_names = variadic.length.iter().cloned().collect::<Vec<_>>();
+        if let Some(dimensions) = &variadic.dimensions {
+            binder_names.push(dimensions.row_index.clone());
+            binder_names.push(dimensions.column_index.clone());
+            length_names.extend(dimensions.row_length.iter().cloned());
+            length_names.extend(dimensions.column_length.iter().cloned());
+        }
+        for name in binder_names {
+            context.add_fact(TypeFact::Is {
+                subject: name,
+                ty: specification.ty.clone(),
+                signature: specification.signature.clone(),
+            });
+        }
+        for name in length_names {
+            if preexisting_lengths.contains(&name) {
+                check_variadic_index_name(
+                    &variadic.name,
+                    &name,
+                    context,
+                    path,
+                    locator,
+                    registry,
+                    event_log,
+                );
+            } else {
+                context.add_fact(TypeFact::Is {
+                    subject: name,
+                    ty: specification.ty.clone(),
+                    signature: specification.signature.clone(),
+                });
+            }
         }
     }
 }
@@ -22197,17 +22586,7 @@ fn declare_header_symbols_checked(
         for name in variadic_parameter_auxiliary_names(variadic) {
             context.declare_defined_symbol(&name);
         }
-        let start = variadic
-            .dimensions
-            .as_ref()
-            .map(|dimensions| dimensions.row_start)
-            .unwrap_or_else(|| {
-                if variadic.index.is_none() {
-                    1
-                } else {
-                    variadic.start
-                }
-            });
+        let start = variadic_parameter_effective_start(variadic);
         let specification = if start == 0 {
             registry
                 .numeric_specifications
@@ -22261,17 +22640,7 @@ fn declare_header_symbols(
         for name in variadic_parameter_auxiliary_names(variadic) {
             context.declare_defined_symbol(name);
         }
-        let start = variadic
-            .dimensions
-            .as_ref()
-            .map(|dimensions| dimensions.row_start)
-            .unwrap_or_else(|| {
-                if variadic.index.is_none() {
-                    1
-                } else {
-                    variadic.start
-                }
-            });
+        let start = variadic_parameter_effective_start(variadic);
         let specification = if start == 0 {
             registry
                 .numeric_specifications
@@ -22325,6 +22694,20 @@ fn check_is_subject(
                     }
                     IsSubjectForm::PlaceholderForm(form) => {
                         check_placeholder_form(form, context, path, locator, event_log);
+                    }
+                    IsSubjectForm::Variadic(variadic) => {
+                        check_name(&variadic.name, context, path, locator, event_log);
+                        if let Some(length) = &variadic.length {
+                            check_name(length, context, path, locator, event_log);
+                        }
+                        if let Some(dimensions) = &variadic.dimensions {
+                            if let Some(length) = &dimensions.row_length {
+                                check_name(length, context, path, locator, event_log);
+                            }
+                            if let Some(length) = &dimensions.column_length {
+                                check_name(length, context, path, locator, event_log);
+                            }
+                        }
                     }
                 }
             }
@@ -22561,7 +22944,22 @@ fn assume_fact_expression(
     match &expression.kind {
         ExpressionKind::IsType { subject, ty } => {
             check_type_expression(ty, context, path, locator, registry, event_log);
+            let preexisting_end = direct_variadic_slice(subject)
+                .and_then(|slice| slice.end.as_ref())
+                .filter(|end| context.has_name(end))
+                .cloned();
             declare_names_from_expression(subject, context);
+            if let Some(slice) = direct_variadic_slice(subject) {
+                register_variadic_slice_index_types(
+                    slice,
+                    preexisting_end.as_deref(),
+                    context,
+                    path,
+                    locator,
+                    registry,
+                    event_log,
+                );
+            }
         }
         ExpressionKind::Coercion { value, ty } => {
             check_type_expression(ty, context, path, locator, registry, event_log);
@@ -22616,6 +23014,50 @@ fn assume_fact_expression(
     }
 }
 
+fn register_variadic_slice_index_types(
+    slice: &VariadicSlice,
+    preexisting_end: Option<&str>,
+    context: &mut TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    let start = slice.start.unwrap_or(1);
+    let specification = if start == 0 {
+        registry
+            .numeric_specifications
+            .zero_or_positive_int
+            .as_ref()
+    } else {
+        registry.numeric_specifications.positive_int.as_ref()
+    };
+    let Some(specification) = specification.cloned() else {
+        return;
+    };
+    context
+        .variadic_index_types
+        .insert(slice.name.clone(), specification.clone());
+    if let Some(index) = &slice.index {
+        context.add_fact(TypeFact::Is {
+            subject: index.clone(),
+            ty: specification.ty.clone(),
+            signature: specification.signature.clone(),
+        });
+    }
+    if let Some(end) = &slice.end {
+        if preexisting_end == Some(end.as_str()) {
+            check_variadic_index_name(&slice.name, end, context, path, locator, registry, event_log);
+        } else {
+            context.add_fact(TypeFact::Is {
+                subject: end.clone(),
+                ty: specification.ty.clone(),
+                signature: specification.signature.clone(),
+            });
+        }
+    }
+}
+
 fn declare_is_subject(subject: &IsSubject, context: &mut TypeContext) {
     match &subject.kind {
         IsSubjectKind::Forms(forms) => {
@@ -22623,6 +23065,12 @@ fn declare_is_subject(subject: &IsSubject, context: &mut TypeContext) {
                 match form {
                     IsSubjectForm::Form(form) => declare_form_or_declaration(form, context),
                     IsSubjectForm::PlaceholderForm(form) => declare_placeholder_form(form, context),
+                    IsSubjectForm::Variadic(variadic) => {
+                        context.declare_name(variadic.name.clone());
+                        for name in variadic_parameter_auxiliary_names(variadic) {
+                            context.declare_name(name);
+                        }
+                    }
                 }
             }
         }
@@ -24145,6 +24593,9 @@ fn literal_type_subject(subject: &IsSubject) -> Option<LiteralTypeSubject> {
             IsSubjectForm::PlaceholderForm(form) => {
                 Some(LiteralTypeSubject::Leaf(key_for_placeholder_form(form)))
             }
+            IsSubjectForm::Variadic(variadic) => {
+                Some(LiteralTypeSubject::Leaf(key_for_variadic_parameter(variadic)))
+            }
         },
         IsSubjectKind::Operator(operator) => Some(LiteralTypeSubject::Leaf(operator.text.clone())),
         _ => None,
@@ -24995,6 +25446,7 @@ fn subject_keys_for_is_subject(subject: &IsSubject) -> Vec<String> {
             .map(|form| match form {
                 IsSubjectForm::Form(form) => key_for_form_or_declaration(form),
                 IsSubjectForm::PlaceholderForm(form) => key_for_placeholder_form(form),
+                IsSubjectForm::Variadic(variadic) => key_for_variadic_parameter(variadic),
             })
             .collect(),
         IsSubjectKind::Operator(operator) => vec![operator.text.clone()],
@@ -25010,6 +25462,7 @@ fn declaration_subject_keys(statement: &DeclarationStatement) -> Vec<String> {
                     primary_form_name(form).unwrap_or_else(|| key_for_form_or_declaration(form))
                 }
                 IsSubjectForm::PlaceholderForm(form) => key_for_placeholder_form(form),
+                IsSubjectForm::Variadic(variadic) => key_for_variadic_parameter(variadic),
             })
             .collect(),
         IsSubjectKind::Operator(operator) => vec![operator.text.clone()],
@@ -25025,6 +25478,7 @@ fn primary_subject_key(subject: &IsSubject) -> String {
                     primary_form_name(form).unwrap_or_else(|| key_for_form_or_declaration(form)),
                 ),
                 IsSubjectForm::PlaceholderForm(form) => Some(key_for_placeholder_form(form)),
+                IsSubjectForm::Variadic(variadic) => Some(key_for_variadic_parameter(variadic)),
             })
             .unwrap_or_default(),
         IsSubjectKind::Operator(operator) => operator.text.clone(),
@@ -25351,6 +25805,27 @@ fn key_for_expression(expression: &Expression) -> String {
     }
 }
 
+fn key_for_variadic_parameter(parameter: &VariadicParameter) -> String {
+    if parameter.dimensions.is_some() {
+        return format_two_dimensional_parameter_slice(parameter);
+    }
+    let Some(start) = parameter
+        .explicit_start
+        .or_else(|| parameter.index.as_ref().map(|_| parameter.start))
+    else {
+        return match &parameter.length {
+            Some(length) => format!("{}...{length}", parameter.name),
+            None => format!("{}...", parameter.name),
+        };
+    };
+    match (&parameter.index, &parameter.length) {
+        (Some(index), Some(end)) => format!("{}[{start}...{index}...{end}]", parameter.name),
+        (Some(index), None) => format!("{}[{start}...{index}...]", parameter.name),
+        (None, Some(end)) => format!("{}[{start}...{end}]", parameter.name),
+        (None, None) => format!("{}[{start}...]", parameter.name),
+    }
+}
+
 fn key_for_variadic_slice(slice: &VariadicSlice) -> String {
     if let Some(dimensions) = &slice.dimensions {
         return format!(
@@ -25361,14 +25836,18 @@ fn key_for_variadic_slice(slice: &VariadicSlice) -> String {
         );
     }
     let Some(start) = slice.start else {
-        return format!("{}...", slice.name);
+        return match &slice.end {
+            Some(end) => format!("{}...{end}", slice.name),
+            None => format!("{}...", slice.name),
+        };
     };
     match (&slice.index, &slice.end) {
         (Some(index), Some(end)) => {
             format!("{}[{start}...{index}...{end}]", slice.name)
         }
+        (Some(index), None) => format!("{}[{start}...{index}...]", slice.name),
         (None, Some(end)) => format!("{}[{start}...{end}]", slice.name),
-        _ => format!("{}...", slice.name),
+        (None, None) => format!("{}[{start}...]", slice.name),
     }
 }
 

@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct CommandHeaderSignature {
     pub(super) signature: String,
     pub(super) parameters: Vec<String>,
-    pub(super) variadic_parameters: Vec<(VariadicParameter, usize)>,
+    pub(super) variadic_parameters: Vec<(VariadicParameter, usize, usize)>,
     pub(super) mapping_parameter: Option<MappingParameterRender>,
 }
 
@@ -442,10 +442,10 @@ fn heading_group_parameters(groups: &[CurlyHeadingArgs]) -> Vec<String> {
     groups
         .iter()
         .flat_map(|args| {
-            args.variadic
+            args.forms
                 .iter()
-                .map(|variadic| variadic.name.clone())
-                .chain(args.forms.iter().filter_map(primary_form_name))
+                .filter_map(primary_form_name)
+                .chain(args.variadic.iter().map(|variadic| variadic.name.clone()))
         })
         .collect()
 }
@@ -453,15 +453,15 @@ fn heading_group_parameters(groups: &[CurlyHeadingArgs]) -> Vec<String> {
 fn header_variadic_parameters(
     header: &CommandHeader,
     active_signature: &str,
-) -> Vec<(VariadicParameter, usize)> {
+) -> Vec<(VariadicParameter, usize, usize)> {
     fn collect(
         groups: &[CurlyHeadingArgs],
         group_index: &mut usize,
-        out: &mut Vec<(VariadicParameter, usize)>,
+        out: &mut Vec<(VariadicParameter, usize, usize)>,
     ) {
         for group in groups {
             if let Some(variadic) = &group.variadic {
-                out.push((variadic.clone(), *group_index));
+                out.push((variadic.clone(), *group_index, group.forms.len()));
             }
             *group_index += 1;
         }
@@ -470,7 +470,7 @@ fn header_variadic_parameters(
         parts: &[CommandHeaderTailPart],
         active_signature: &str,
         group_index: &mut usize,
-        out: &mut Vec<(VariadicParameter, usize)>,
+        out: &mut Vec<(VariadicParameter, usize, usize)>,
     ) {
         for part in parts {
             let label = format!(":{}", format_chain(&part.chain));

@@ -1856,3 +1856,51 @@ fn renders_symbol_value_and_fresh_for_in_prose_style_with_valid_katex() {
             .unwrap_or_else(|error| panic!("KaTeX rejected `{rendered}` for `{input}`: {error}"));
     }
 }
+
+#[test]
+fn renders_variadic_curly_headers_subjects_and_call_slices_with_valid_katex() {
+    let registry = registry_for(
+        r#"[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\combine{a, x[i_ := 1...n]}]
+States:
+when:
+. a is \set
+. x[i_ := 1...n] is \set
+that: a = a
+Appendix:
+. written: "a? ; x?{... + ...}"
+"#,
+    );
+
+    assert_eq!(
+        render_formulation_latex(r#"\combine{A, B, C}"#, &registry),
+        Some(r#"A ; B + C"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"\combine{A, x[i_ := 1...n]}"#, &registry),
+        Some(r#"A ; x_{1}, \ldots, x_{i}, \ldots, x_{n}"#.to_string())
+    );
+
+    for input in [
+        r#"x[i_ := 1...n] is \set"#,
+        r#"x[i := 0...n] is \set"#,
+        r#"x... is \set"#,
+        r#"x...n is \set"#,
+        r#"a, x[i_ := 1...n] is \set"#,
+        r#"x[i_ := 1...n] "in" A"#,
+        r#"\combine{A, B, C}"#,
+        r#"\combine{A, x[i_ := 1...n]}"#,
+        r#"\combine{A, x...}"#,
+        r#"f(x[i_ := 1...n])"#,
+        r#"f(a, x...)"#,
+    ] {
+        let rendered = render_formulation_latex(input, &registry)
+            .unwrap_or_else(|| panic!("expected `{input}` to render"));
+        crate::backend::view::latex::validate_latex(&rendered)
+            .unwrap_or_else(|error| panic!("KaTeX rejected `{rendered}` for `{input}`: {error}"));
+    }
+}

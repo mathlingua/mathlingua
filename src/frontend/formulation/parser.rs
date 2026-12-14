@@ -815,14 +815,35 @@ pub(super) fn parse_curly_heading_args(
     while input.trim_start().starts_with('{') {
         input = input.trim_start();
         let (inside, rest) = consume_balanced_prefix(input, '{', '}')?;
-        let variadic = parse_variadic_parameter(inside)?;
+        let raw_items = split_top_level(inside, ',')?;
+        let (forms, variadic) = if let Some((last, leading)) = raw_items.split_last() {
+            for item in leading {
+                if parse_variadic_parameter(item)?.is_some() {
+                    return Err(ParseError::custom(
+                        "variadic parameter must be the last parameter in a curly argument group",
+                    ));
+                }
+            }
+            if let Some(variadic) = parse_variadic_parameter(last)? {
+                if variadic.dimensions.is_some() && !leading.is_empty() {
+                    return Err(ParseError::custom(
+                        "2D variadic parameters must be the only parameter in a curly argument group",
+                    ));
+                }
+                let mut forms = Vec::with_capacity(leading.len());
+                for item in leading {
+                    forms.push(parse_form_or_declaration(item)?);
+                }
+                (forms, Some(variadic))
+            } else {
+                (parse_form_list(inside)?, None)
+            }
+        } else {
+            (parse_form_list(inside)?, None)
+        };
         args.push(CurlyHeadingArgs {
             span: span_all(&input[..input.len() - rest.len()]),
-            forms: if variadic.is_some() {
-                Vec::new()
-            } else {
-                parse_form_list(inside)?
-            },
+            forms,
             variadic,
         });
         input = rest;
@@ -1233,6 +1254,10 @@ pub(super) fn parse_is_subject_form(input: &str) -> Result<IsSubjectForm, ParseE
 
     if let Ok(form) = parse_placeholder_form(input) {
         return Ok(IsSubjectForm::PlaceholderForm(form));
+    }
+
+    if let Some(variadic) = parse_variadic_parameter(input)? {
+        return Ok(IsSubjectForm::Variadic(variadic));
     }
 
     parse_magnetic_placeholder_subject_form(input).map(IsSubjectForm::PlaceholderForm)
@@ -2402,11 +2427,13 @@ fn parse_command_context_argument(input: &str) -> Result<CommandContextArgument,
     Ok(CommandContextArgument::Text(input.to_owned()))
 }
 
-/// Parses the supported variadic header spellings. A variadic parameter must be
-/// the only parameter in its curly argument group.
+/// Parses the supported variadic parameter / declaration subject spellings.
 fn parse_variadic_parameter(input: &str) -> Result<Option<VariadicParameter>, ParseError> {
     let input = input.trim();
     if !input.contains("...") {
+        return Ok(None);
+    }
+    if find_first_top_level_char(input, ',').is_some() {
         return Ok(None);
     }
     // `f(x_[i_:=1...n])` is a variadic mapping form whose range is nested
@@ -2422,9 +2449,6 @@ fn parse_variadic_parameter(input: &str) -> Result<Option<VariadicParameter>, Pa
         && !input[dot..].starts_with("...")
     {
         return Ok(None);
-    }
-    if input.contains(',') {
-        return parse_two_dimensional_variadic_parameter(input).map(Some);
     }
 
     if !input.contains('[') {
@@ -2444,6 +2468,7 @@ fn parse_variadic_parameter(input: &str) -> Result<Option<VariadicParameter>, Pa
             length,
             index: None,
             start: 0,
+            explicit_start: None,
             dimensions: None,
         }));
     }
@@ -2452,39 +2477,95 @@ fn parse_variadic_parameter(input: &str) -> Result<Option<VariadicParameter>, Pa
         .find('[')
         .ok_or_else(|| ParseError::custom("invalid variadic parameter"))?;
     let name = parse_name_token(input[..open].trim())?;
-    let bracketed = input[open..]
-        .strip_prefix('[')
-        .and_then(|value| value.strip_suffix(']'))
-        .ok_or_else(|| {
-            ParseError::custom("variadic parameter index must be enclosed in `[...]`")
-        })?;
-    let assignment = find_top_level_definition(bracketed).ok_or_else(|| {
-        ParseError::custom("variadic parameter indices require `i_ := 0...` or `i_ := 1...`")
-    })?;
-    let index = parse_placeholder(bracketed[..assignment].trim())?.name;
-    let range = bracketed[assignment + 2..].trim();
-    let (start, length) = if let Some(length) = range.strip_prefix("0...") {
-        (0, length)
-    } else if let Some(length) = range.strip_prefix("1...") {
-        (1, length)
-    } else {
+    let (bracketed, rest) = consume_balanced_prefix(&input[open..], '[', ']')?;
+    if !rest.trim().is_empty() {
         return Err(ParseError::custom(
-            "variadic parameter indices must start at 0 or 1",
+            "variadic parameter index must be enclosed in `[...]`",
         ));
-    };
-    let length = if length.trim().is_empty() {
-        None
+    }
+    let bracketed = bracketed.trim();
+    if let Some(assignment) = find_top_level_definition(bracketed) {
+        let lhs = bracketed[..assignment].trim();
+        if lhs.starts_with('(') {
+            return parse_two_dimensional_variadic_parameter(input).map(Some);
+        }
+        let index = parse_variadic_index_binder(lhs)?;
+        let range = bracketed[assignment + 2..].trim();
+        let (start, length) = parse_variadic_start_prefix(range)?;
+        let length = if length.trim().is_empty() {
+            None
+        } else {
+            Some(parse_name_token(length.trim())?)
+        };
+        return Ok(Some(VariadicParameter {
+            span: span_all(input),
+            name,
+            length,
+            index: Some(index),
+            start,
+            explicit_start: Some(start),
+            dimensions: None,
+        }));
+    }
+
+    if find_first_top_level_char(bracketed, ',').is_some() {
+        return Err(ParseError::custom(
+            "2D variadic parameter indices require `(i_, j_) := ...`",
+        ));
+    }
+
+    let (start, range_rest) = parse_variadic_start_prefix(bracketed)?;
+    let (index, length) = if let Some(second_ellipsis) = range_rest.find("...") {
+        let mid = range_rest[..second_ellipsis].trim();
+        let end = range_rest[second_ellipsis + 3..].trim();
+        let index = parse_variadic_index_binder(mid)?;
+        let length = if end.is_empty() {
+            None
+        } else {
+            Some(parse_name_token(end)?)
+        };
+        (Some(index), length)
     } else {
-        Some(parse_name_token(length.trim())?)
+        let end = range_rest.trim();
+        let length = if end.is_empty() {
+            None
+        } else {
+            Some(parse_name_token(end)?)
+        };
+        (None, length)
     };
     Ok(Some(VariadicParameter {
         span: span_all(input),
         name,
         length,
-        index: Some(index),
+        index,
         start,
+        explicit_start: Some(start),
         dimensions: None,
     }))
+}
+
+fn parse_variadic_index_binder(input: &str) -> Result<String, ParseError> {
+    let index = parse_index_name(input.trim())?;
+    if index.chars().all(|ch| ch.is_ascii_digit()) {
+        return Err(ParseError::custom(format!(
+            "invalid variadic index binder `{}`",
+            input.trim()
+        )));
+    }
+    Ok(index)
+}
+
+fn parse_variadic_start_prefix(range: &str) -> Result<(usize, &str), ParseError> {
+    if let Some(rest) = range.strip_prefix("0...") {
+        Ok((0, rest))
+    } else if let Some(rest) = range.strip_prefix("1...") {
+        Ok((1, rest))
+    } else {
+        Err(ParseError::custom(
+            "variadic parameter indices must start at 0 or 1",
+        ))
+    }
 }
 
 fn parse_two_dimensional_variadic_parameter(input: &str) -> Result<VariadicParameter, ParseError> {
@@ -2519,6 +2600,7 @@ fn parse_two_dimensional_variadic_parameter(input: &str) -> Result<VariadicParam
         length: None,
         index: None,
         start: 0,
+        explicit_start: None,
         dimensions: Some(VariadicParameterDimensions {
             row_index,
             column_index,
@@ -2548,8 +2630,8 @@ fn parse_pair_text(input: &str) -> Result<(&str, &str), ParseError> {
 fn parse_placeholder_pair(input: &str) -> Result<(String, String), ParseError> {
     let (first, second) = parse_pair_text(input)?;
     Ok((
-        parse_placeholder(first)?.name,
-        parse_placeholder(second)?.name,
+        parse_variadic_index_binder(first)?,
+        parse_variadic_index_binder(second)?,
     ))
 }
 
@@ -7688,5 +7770,99 @@ mod tests {
         assert!(parse_expression(r#"\\symbol:for{x} freshFor (:a, b:)"#).is_err());
         assert!(parse_expression(r#"\\symbol:for{x} freshFor"#).is_err());
         assert!(parse_expression(r#"freshFor f"#).is_err());
+    }
+
+    #[test]
+    fn parses_mixed_curly_variadic_headers_subjects_and_call_slices() {
+        use super::parse_refined_declaration_statement;
+
+        // Mixed fixed + variadic curly command headers and plain index names
+        let mixed_headers = [
+            (r#"\f{a, x...}"#, 1usize, "x", None, None, None),
+            (r#"\f{a, b, x...n}"#, 2, "x", Some("n"), None, None),
+            (r#"\f{a, x[i_ := 1...n]}"#, 1, "x", Some("n"), Some("i"), Some(1)),
+            (r#"\f{a, x[i := 1...n]}"#, 1, "x", Some("n"), Some("i"), Some(1)),
+            (r#"\f{x[i := 0...n]}"#, 0, "x", Some("n"), Some("i"), Some(0)),
+            (r#"\f{x[1...n]}"#, 0, "x", Some("n"), None, Some(1)),
+        ];
+        for (source, fixed_len, name, length, index, explicit_start) in mixed_headers {
+            let CommandHeader::Command(header) =
+                parse_command_header(source).unwrap_or_else(|e| panic!("failed `{source}`: {e}"))
+            else {
+                panic!("expected command header for `{source}`");
+            };
+            assert_eq!(header.head_args[0].forms.len(), fixed_len, "{source}");
+            let variadic = header.head_args[0]
+                .variadic
+                .as_ref()
+                .unwrap_or_else(|| panic!("expected variadic for `{source}`"));
+            assert_eq!(variadic.name, name, "{source}");
+            assert_eq!(variadic.length.as_deref(), length, "{source}");
+            assert_eq!(variadic.index.as_deref(), index, "{source}");
+            assert_eq!(variadic.explicit_start, explicit_start, "{source}");
+        }
+
+        // Plain 2D index names
+        let CommandHeader::Command(header_2d) =
+            parse_command_header(r#"\m{x[(i, j) := (1, 1)...(m, n)]}"#).unwrap()
+        else {
+            panic!("expected 2D command header");
+        };
+        assert!(header_2d.head_args[0].variadic.as_ref().unwrap().dimensions.is_some());
+
+        // Invalid curly header placements
+        assert!(parse_command_header(r#"\f{x..., a}"#).is_err());
+        assert!(parse_command_header(r#"\f{x[i_ := 1...n], a}"#).is_err());
+        assert!(parse_command_header(r#"\f{a, x[(i_, j_) := (1, 1)...(m, n)]}"#).is_err());
+        assert!(parse_command_header(r#"\f{a, x[i_ := 2...n]}"#).is_err());
+
+        // Variadic declaration subjects (LHS of `is` and quoted spec)
+        for decl_src in [
+            r#"x[i_ := 1...n] is \set"#,
+            r#"x[i := 1...n] is \set"#,
+            r#"x[i_ := 0...n] is \set"#,
+            r#"x[i_ := 1...] is \set"#,
+            r#"x... is \set"#,
+            r#"x...n is \set"#,
+            r#"x[1...n] is \set"#,
+            r#"x[1...i_...n] is \set"#,
+            r#"a, x[i_ := 1...n] is \set"#,
+            r#"x..., y... is \set"#,
+            r#"x[i_ := 1...n] "in" A"#,
+            r#"x... "in" A"#,
+        ] {
+            let decl = parse_refined_declaration_statement(decl_src)
+                .unwrap_or_else(|e| panic!("expected `{decl_src}` to parse: {e}"));
+            let IsSubjectKind::Forms(forms) = decl.subject.kind else {
+                panic!("expected Forms subject for `{decl_src}`");
+            };
+            assert!(
+                forms.iter().any(|f| matches!(f, IsSubjectForm::Variadic(_))),
+                "expected variadic subject for `{decl_src}`, got {forms:?}"
+            );
+        }
+        assert!(parse_refined_declaration_statement(r#"x[i_ := 2...n] is \set"#).is_err());
+        assert!(parse_refined_declaration_statement(r#"x[1 := 1...n] is \set"#).is_err());
+
+        // Variadic slice expressions in curly command calls and function calls
+        for expr_src in [
+            r#"x...n"#,
+            r#"x[1...]"#,
+            r#"x[i_ := 1...n]"#,
+            r#"x[i := 1...n]"#,
+            r#"x[i_ := 0...]"#,
+            r#"\cmd{x...}"#,
+            r#"\cmd{x[1...n]}"#,
+            r#"\cmd{x[i_ := 1...n]}"#,
+            r#"\cmd{a, x...}"#,
+            r#"\cmd{a, x[i_ := 1...n]}"#,
+            r#"f(x...)"#,
+            r#"f(x[1...n])"#,
+            r#"f(x[i_ := 1...n])"#,
+            r#"f(a, x...)"#,
+        ] {
+            parse_expression(expr_src)
+                .unwrap_or_else(|e| panic!("expected `{expr_src}` to parse: {e}"));
+        }
     }
 }

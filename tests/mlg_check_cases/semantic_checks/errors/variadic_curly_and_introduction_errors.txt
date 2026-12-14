@@ -1,0 +1,134 @@
+== begin:description ==
+Rejects arity, type, shared-length, index-type, and duplicate-introduction errors for mixed curly variadic headers, variadic call arguments, and variadic variable introductions.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\real]
+Declares: r
+Appendix:
+. called: "real"
+
+[\natural]
+Declares: n
+Appendix:
+. called: "natural"
+
+Specify:
+. positiveInt:
+  is: \natural
+
+[\needs.set{S}]
+States:
+when: S is \set
+that: S = S
+Appendix:
+. called: "needs set $S?$"
+
+[\needs.statement{P}]
+States:
+when: P is \\statement
+that: P
+Appendix:
+. called: "needs statement $P?$"
+
+[\only.variadic{x...}]
+States:
+when: x... is \set
+that: x... = x...
+Appendix:
+. called: "only variadic"
+
+[\combine{a, x...}]
+States:
+when:
+. a is \set
+. x... is \set
+that: a = a
+Appendix:
+. called: "combine"
+
+[\same.mixed{a, x...n}:and{b, y...n}]
+States:
+when:
+. a, b is \set
+. x[1...n] is \set
+. y[1...n] is \set
+that: x[1...n] = y[1...n]
+Appendix:
+. called: "same mixed"
+
+[\unary.op]
+Declares: h(u_) is \\statement
+specifies: u_ is \set
+Appendix:
+. called: "unary op"
+
+[\set.formula]
+Declares: varphi(x_[i := 1...n]) is \\statement
+specifies: x_[i := 1...n] is \set
+Appendix:
+. called: "set formula"
+
+[\at.least.binary.op]
+Declares: g(u_, v_, w_[i := 1...n]) ::= r_
+specifies:
+. u is \set
+. v is \set
+. w is \set
+. r is \set
+Appendix:
+. called: "at-least-binary op"
+
+Theorem:
+given:
+. A, B, k is \set
+. r1 is \real
+. p is (_ is \set) -> (_ is \set)
+. h is \unary.op
+. varphi is \set.formula
+. g is \at.least.binary.op
+then:
+. \combine{A}
+. \combine{A, B, r1}
+. forAll:
+  . x[i_ := 1...n] is \set
+  . y[i_ := 1...m] is \set
+  . r[j_ := 1...n] is \real
+  then:
+  . \combine{x...}
+  . \needs.set{x...}
+  . p(x...)
+  . \needs.statement{h(x...)}
+  . \only.variadic{r...}
+  . \needs.statement{varphi(r...)}
+  . \needs.set{g(A, x...)}
+  . \needs.set{r[j]}
+  . \same.mixed{A, x[1...n]}:and{B, y[1...m]}
+. forAll: z[i_ := 1...k] is \set
+  then:
+  . z[1] = z[1]
+. forAll:
+  . w[i_ := 1...n] is \set
+  . w... is \set
+  then:
+  . w[1] = w[1]
+== end:input ==
+== begin:output ==
+error: Command signature `\combine` expects argument shape `{2+}` but found `{1}`
+error: Command signature `\combine` expects argument shape `{2+}` but found `{1+}`
+error: Command signature `\needs.set` expects argument shape `{1}` but found `{1+}`
+error: Command signature `\same.mixed:and` expects argument shape `{2+:n}{2+:n}` but found `{2+:n}{2+:m}`
+error: Could not establish requirement `r1 is \set` for command `\combine`
+error: Could not match function `p` with 1 argument(s)
+error: Could not establish requirement `h(x...) is \\statement` for command `\needs.statement`
+error: Could not establish requirement `r... is \set` for command `\only.variadic`
+error: Could not establish requirement `varphi(r...) is \\statement` for command `\needs.statement`
+error: Could not establish requirement `g(A,x...) is \set` for command `\needs.set`
+error: Could not establish requirement `r[j] is \set` for command `\needs.set`
+error: Could not establish index requirement `k is \natural` for variadic parameter `z`
+error: Symbol `w` has already been defined
+== end:output ==

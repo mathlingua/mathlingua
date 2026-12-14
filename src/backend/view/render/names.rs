@@ -11,6 +11,7 @@ pub(super) fn primary_is_subject_name(subject: &IsSubject) -> Option<String> {
         IsSubjectKind::Forms(forms) => forms.iter().find_map(|form| match form {
             IsSubjectForm::Form(form) => primary_form_name(form),
             IsSubjectForm::PlaceholderForm(form) => primary_placeholder_form_name(form),
+            IsSubjectForm::Variadic(parameter) => Some(parameter.name.clone()),
         }),
         IsSubjectKind::Operator(_) => None,
     }

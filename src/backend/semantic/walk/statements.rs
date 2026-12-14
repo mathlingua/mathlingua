@@ -57,6 +57,7 @@ pub(in crate::backend::semantic) fn walk_is_subject(
                 match form {
                     IsSubjectForm::Form(form) => walk_form_or_declaration(form, visit),
                     IsSubjectForm::PlaceholderForm(form) => walk_placeholder_form(form, visit),
+                    IsSubjectForm::Variadic(_) => {}
                 }
             }
         }

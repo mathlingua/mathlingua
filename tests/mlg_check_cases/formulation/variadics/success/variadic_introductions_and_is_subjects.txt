@@ -1,0 +1,170 @@
+== begin:description ==
+Accepts variadic variable introductions (`x[i_ := 1...n]`, `x[i := 1...n]`, `x[i_ := 0...n]`, `x[i_ := 1...]`, `x...`, `x...n`) on the left side of `is` and quoted specs across `forAll:`, `exists:`, `existsUnique:`, `given:`, `let:`, and inline builtin quantifiers, propagating element and `Specify:` index types.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Requires:
+. capability: x_ "in" X :-> \\abstract
+Appendix:
+. called: "set"
+
+[\whole]
+Declares: w
+Appendix:
+. called: "whole"
+
+[\natural]
+Declares: n
+Appendix:
+. called: "natural"
+
+Specify:
+. zeroOrPositiveInt:
+  is: \whole
+. positiveInt:
+  is: \natural
+
+[\mul{x, y}]
+Defines: z is \natural
+when: x, y is \natural
+Appendix:
+. called: "multiply"
+
+[\needs.set{S}]
+States:
+when: S is \set
+that: S = S
+Appendix:
+. called: "needs set $S?$"
+
+[\needs.natural{n}]
+States:
+when: n is \natural
+that: n = n
+Appendix:
+. called: "needs natural $n?$"
+
+[\needs.whole{w}]
+States:
+when: w is \whole
+that: w = w
+Appendix:
+. called: "needs whole $w?$"
+
+[P \.and./ Q]
+States:
+when: P, Q is \\statement
+that:
+. allOf:
+  . P
+  . Q
+Appendix:
+. written: "P? \land Q?"
+
+Theorem:
+given:
+. A is \set
+. k is \natural
+. g[i_ := 1...k] is \set
+. u... is \set
+then:
+. \needs.set{g[i]}
+. \needs.set{g[1]}
+. \needs.set{g[k]}
+. \needs.set{u[1]}
+. forAll: x[i_ := 1...n] is \set
+  then:
+  . \needs.set{x[i]}
+  . \needs.set{x[1]}
+  . \needs.set{x[n]}
+  . \needs.set{x[\mul{i, i}]}
+  . \needs.natural{i}
+  . \needs.natural{n}
+  . x[1...n] = x[1...n]
+  . x... = x...
+  . x... is? \set
+  . x[1...n] is? \set
+  . x[i_ := 1...n] is? \set
+. forAll: y[i_ := 1...n] is \\abstract
+  where: y... is? \set
+  then:
+  . \needs.set{y[i]}
+  . \needs.set{y[1]}
+  . \needs.set{y[n]}
+. forAll: x... is \set
+  then:
+  . \needs.set{x[1]}
+  . x... = x...
+. forAll: x[i := 1...n] is \set
+  then:
+  . \needs.set{x[i]}
+  . \needs.natural{i}
+  . \needs.natural{n}
+. forAll: x[i_ := 0...n] is \set
+  then:
+  . \needs.set{x[0]}
+  . \needs.set{x[i]}
+  . \needs.whole{i}
+  . \needs.whole{n}
+. forAll: x[i_ := 1...] is \set
+  then:
+  . \needs.set{x[i]}
+  . \needs.natural{i}
+. forAll: x...n is \set
+  then:
+  . \needs.set{x[1]}
+  . \needs.set{x[n]}
+  . \needs.natural{n}
+. forAll: x[i_ := 1...k] is \set
+  then:
+  . \needs.set{x[i]}
+  . \needs.set{x[k]}
+. forAll:
+  . x[i_ := 1...n] is \set
+  . y[i_ := 1...n] is \set
+  then:
+  . x[1...n] = y[1...n]
+  . \needs.set{x[i]}
+  . \needs.set{y[i]}
+. forAll: a, x[i_ := 1...n] is \set
+  then:
+  . \needs.set{a}
+  . \needs.set{x[i]}
+. forAll: x..., y... is \set
+  then:
+  . \needs.set{x[1]}
+  . \needs.set{y[1]}
+. forAll: x[i_ := 1...n] "in" A
+  then:
+  . x[i] "in"? A
+  . x[1...n] "in"? A
+. forAll: x... "in" A
+  then:
+  . x[1] "in"? A
+  . x... "in"? A
+. exists: x[i_ := 1...n] is \set
+  suchThat:
+  . \needs.set{x[i]}
+  . x[1] = x[n]
+. exists: x... is \set
+  suchThat:
+  . \needs.set{x[1]}
+. existsUnique: x[i_ := 1...n] is \set
+  suchThat:
+  . \needs.set{x[i]}
+. let:
+  . x[i_ := 1...n] is \set
+  then:
+  . \needs.set{x[i]}
+. forAll: s[i_ := 1...n] is \\symbol
+  then:
+  . s[i] freshFor \\symbolicForm:of{A}
+  . s[1...n] is? \\symbol
+. \\forAll{x[i_ := 1...n] is \set}:then{\needs.set{x[i]}}
+. \\forAll{x... is \set}:then{\needs.set{x[1]}}
+. (. \\forAll{x[i_ := 1...n] is \set}:then{\needs.set{x[i]}} .) \.and./ (. \\forAll{y... is \set}:then{\needs.set{y[1]}} .)
+. \\exists{x[i_ := 1...n] is \set}:suchThat{\needs.set{x[i]}}
+== end:input ==
+== begin:output ==
+== end:output ==

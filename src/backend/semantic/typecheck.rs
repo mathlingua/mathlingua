@@ -286,6 +286,9 @@ struct TypeContext {
     /// Maps a destructured value (`M` from `M ::= (X, *)`) to its component names
     /// in tuple order, so member access `M.*` can resolve to the `*` component.
     destructured_components: HashMap<String, Vec<String>>,
+    /// Maps a symbol variable name (e.g. `xs` from `xs := \\symbol:for{x}`) to
+    /// the underlying variable name (`x`) so `\\value:for{xs}` resolves to `x`.
+    symbol_targets: HashMap<String, String>,
     /// Maps a `Justification:` entry label (its `[label]` heading, dot-joined) to
     /// its `have:`/`asserting:` group. A labeled specification `(.x.)[:label:]`
     /// whose label is present here is established via the referenced group.
@@ -336,6 +339,62 @@ impl TypeContext {
 
     fn add_destructured_components(&mut self, subject: String, components: Vec<String>) {
         self.destructured_components.insert(subject, components);
+    }
+
+    fn add_symbol_target(&mut self, symbol: String, target: String) {
+        let unstropped = unstropped_name(&symbol);
+        self.symbol_targets.insert(symbol, target.clone());
+        self.symbol_targets.insert(unstropped, target);
+    }
+
+    fn resolve_symbol_target(&self, symbol: &str) -> Option<String> {
+        self.symbol_targets
+            .get(symbol)
+            .or_else(|| self.symbol_targets.get(&unstropped_name(symbol)))
+            .cloned()
+    }
+
+    fn reduce_value_for_in_key(&self, key: &str) -> String {
+        const PREFIX: &str = "\\\\value:for{";
+        if !key.contains(PREFIX) {
+            return key.to_owned();
+        }
+        let mut result = String::with_capacity(key.len());
+        let mut index = 0;
+        while index < key.len() {
+            let rest = &key[index..];
+            if let Some(after_prefix) = rest.strip_prefix(PREFIX)
+                && let Some(close_rel) = find_matching_closing_brace(after_prefix)
+            {
+                let inner = after_prefix[..close_rel].trim();
+                let total_len = PREFIX.len() + close_rel + 1;
+                if let Some(target_name) = unwrap_symbol_for_key(inner) {
+                    result.push_str(target_name);
+                    index += total_len;
+                    continue;
+                }
+                if let Some(target_name) = self.resolve_symbol_target(inner) {
+                    result.push_str(&target_name);
+                    index += total_len;
+                    continue;
+                }
+                let reduced_inner = self.reduce_value_for_in_key(inner);
+                if reduced_inner != inner {
+                    result.push_str(PREFIX);
+                    result.push_str(&reduced_inner);
+                    result.push('}');
+                    index += total_len;
+                    continue;
+                }
+                result.push_str(&rest[..total_len]);
+                index += total_len;
+                continue;
+            }
+            let ch = rest.chars().next().expect("non-empty rest");
+            result.push(ch);
+            index += ch.len_utf8();
+        }
+        result
     }
 
     fn destructured_components_of(&self, subject: &str) -> Option<&Vec<String>> {
@@ -502,9 +561,15 @@ impl TypeContext {
     }
 
     fn normalize_key(&self, key: &str) -> String {
-        let mut result = key.to_owned();
-        for _ in 0..self.substitutions.len().saturating_add(1) {
-            let next = substitute_key(&result, &self.substitution_map);
+        let mut result = self.reduce_value_for_in_key(key);
+        let max_steps = self
+            .substitutions
+            .len()
+            .saturating_add(self.symbol_targets.len())
+            .saturating_add(2);
+        for _ in 0..max_steps {
+            let substituted = substitute_key(&result, &self.substitution_map);
+            let next = self.reduce_value_for_in_key(&substituted);
             if next == result {
                 break;
             }
@@ -1150,6 +1215,10 @@ fn sub_expressions(expression: &Expression) -> Vec<&Expression> {
             subject,
             collection,
         } => vec![subject.as_ref(), collection.as_ref()],
+        ExpressionKind::FreshFor { symbol, target } => match target {
+            FreshForTarget::Expression(target) => vec![symbol.as_ref(), target.as_ref()],
+            FreshForTarget::Label(_) => vec![symbol.as_ref()],
+        },
     }
 }
 
@@ -1213,7 +1282,8 @@ fn is_statement_shaped(expression: &Expression) -> bool {
         | ExpressionKind::SpecStatementExpr { .. }
         | ExpressionKind::InfixSpecStatement { .. }
         | ExpressionKind::MemberOf { .. }
-        | ExpressionKind::Satisfies { .. } => true,
+        | ExpressionKind::Satisfies { .. }
+        | ExpressionKind::FreshFor { .. } => true,
         ExpressionKind::Binary { operator, .. } => {
             matches!(operator, BinaryOperator::Equality(_))
         }
@@ -1663,6 +1733,12 @@ fn collect_inferred_names_in_expression(expression: &Expression, names: &mut Vec
         } => {
             collect_inferred_names_in_expression(subject, names);
             collect_inferred_names_in_expression(collection, names);
+        }
+        ExpressionKind::FreshFor { symbol, target } => {
+            collect_inferred_names_in_expression(symbol, names);
+            if let FreshForTarget::Expression(target) = target {
+                collect_inferred_names_in_expression(target, names);
+            }
         }
         _ => {}
     }
@@ -6495,6 +6571,12 @@ fn collect_expression_referenced_labels(expression: &Expression, labels: &mut BT
             collect_expression_referenced_labels(left, labels);
             collect_expression_referenced_labels(right, labels);
         }
+        ExpressionKind::FreshFor { symbol, target } => {
+            collect_expression_referenced_labels(symbol, labels);
+            if let FreshForTarget::Expression(target) = target {
+                collect_expression_referenced_labels(target, labels);
+            }
+        }
         ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
             collect_expression_referenced_labels(&statement.subject, labels)
         }
@@ -8467,13 +8549,10 @@ fn collect_declaration_statement_covered_symbols(
 /// relation, or a top-level `\ty@value` coercion.
 fn declaration_states_type(statement: &DeclarationStatement) -> bool {
     statement.relation.is_some()
-        || matches!(
-            statement
-                .definition
-                .as_ref()
-                .map(|definition| &definition.kind),
-            Some(ExpressionKind::Coercion { .. })
-        )
+        || statement.definition.as_ref().is_some_and(|definition| {
+            matches!(definition.kind, ExpressionKind::Coercion { .. })
+                || expression_symbol_for_name(definition).is_some()
+        })
 }
 
 /// Whether a declaration determines the type of its subject, either directly
@@ -8810,6 +8889,7 @@ fn introduce_declaration_statement_symbols(
     locator: &mut SourceLocator<'_>,
     event_log: &mut EventLog,
 ) {
+    check_declaration_symbol_self_reference(statement, context, path, locator, event_log);
     for symbol in declaration_target_symbols_list(statement) {
         context.introduce_symbol(&symbol, path, locator, event_log);
     }
@@ -9251,7 +9331,17 @@ fn collect_expression_names(expression: &Expression, names: &mut BTreeSet<String
             }
         }
         ExpressionKind::Command(command) => collect_command_expression_names(command, names),
-        ExpressionKind::BuiltinCommand(_) => {}
+        ExpressionKind::BuiltinCommand(command) => {
+            if let Some(name) = extract_symbol_for_name(command) {
+                names.insert(name);
+            } else if let Some(arg) = extract_value_for_arg(command) {
+                match arg {
+                    ValueForArg::Name(name) | ValueForArg::SymbolFor(name) => {
+                        names.insert(name);
+                    }
+                }
+            }
+        }
         ExpressionKind::InfixCommand {
             left,
             command,
@@ -9303,6 +9393,12 @@ fn collect_expression_names(expression: &Expression, names: &mut BTreeSet<String
         } => {
             collect_expression_names(subject, names);
             collect_expression_names(collection, names);
+        }
+        ExpressionKind::FreshFor { symbol, target } => {
+            collect_expression_names(symbol, names);
+            if let FreshForTarget::Expression(target) = target {
+                collect_expression_names(target, names);
+            }
         }
         ExpressionKind::SpecStatementExpr {
             subject, target, ..
@@ -9585,6 +9681,7 @@ fn validate_when_expression(
                 event_log,
             );
         }
+        ExpressionKind::FreshFor { .. } => {}
         _ => emit_invalid_when_clause_error(path, locator, event_log),
     }
 }
@@ -9773,6 +9870,7 @@ fn assume_clause(
     match clause {
         Clause::Declaration(statement) => {
             if statement.definition.is_some() {
+                check_declaration_symbol_self_reference(statement, context, path, locator, event_log);
                 let binding_symbols = if let Some(expansion) = &statement.expansion {
                     collect_is_subject_target_symbols_list_only(expansion)
                 } else {
@@ -9985,6 +10083,8 @@ fn check_builtin_command_expression(
         "leftReduce" | "rightReduce" => {
             check_variadic_reduce_builtin(command, context, path, locator, registry, event_log)
         }
+        "symbol" => check_symbol_for_builtin(command, context, path, locator, event_log),
+        "value" => check_value_for_builtin(command, context, path, locator, registry, event_log),
         "not" => {
             let clauses = parse_builtin_clause_arguments(
                 command,
@@ -10392,6 +10492,410 @@ fn check_variadic_reduce_builtin(
     check_builtin_tail_names(command, &["on"], path, locator, event_log);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ValueForArg {
+    Name(String),
+    SymbolFor(String),
+}
+
+fn find_matching_closing_brace(after_open: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    for (index, ch) in after_open.char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn unwrap_symbol_for_key(key: &str) -> Option<&str> {
+    let after_prefix = key.strip_prefix("\\\\symbol:for{")?;
+    let close = find_matching_closing_brace(after_prefix)?;
+    if close + 1 != after_prefix.len() {
+        return None;
+    }
+    let name = after_prefix[..close].trim();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+fn parse_single_name_from_builtin_arg(argument: &BuiltinCommandArgument) -> Option<String> {
+    match argument {
+        BuiltinCommandArgument::Expression(expression) => match &expression.kind {
+            ExpressionKind::Name(name)
+                if !is_decimal_literal(name) && !is_negative_integer_literal(name) =>
+            {
+                Some(unstropped_name(name))
+            }
+            _ => None,
+        },
+        BuiltinCommandArgument::Text(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let expression = crate::frontend::formulation::parse_expression(trimmed).ok()?;
+            match expression.kind {
+                ExpressionKind::Name(name)
+                    if !is_decimal_literal(&name) && !is_negative_integer_literal(&name) =>
+                {
+                    Some(unstropped_name(&name))
+                }
+                _ => None,
+            }
+        }
+        BuiltinCommandArgument::Declaration(_) => None,
+    }
+}
+
+fn extract_symbol_for_name(command: &BuiltinCommandExpression) -> Option<String> {
+    if format_chain(&command.chain) != "symbol"
+        || !command.head_args.is_empty()
+        || command.tail.len() != 1
+    {
+        return None;
+    }
+    let tail = &command.tail[0];
+    if format_chain(&tail.chain) != "for"
+        || tail.args.len() != 1
+        || tail.args[0].arguments.len() != 1
+    {
+        return None;
+    }
+    parse_single_name_from_builtin_arg(&tail.args[0].arguments[0])
+}
+
+fn extract_value_for_arg(command: &BuiltinCommandExpression) -> Option<ValueForArg> {
+    if format_chain(&command.chain) != "value"
+        || !command.head_args.is_empty()
+        || command.tail.len() != 1
+    {
+        return None;
+    }
+    let tail = &command.tail[0];
+    if format_chain(&tail.chain) != "for"
+        || tail.args.len() != 1
+        || tail.args[0].arguments.len() != 1
+    {
+        return None;
+    }
+    match &tail.args[0].arguments[0] {
+        BuiltinCommandArgument::Expression(expression) => match &expression.kind {
+            ExpressionKind::Name(name)
+                if !is_decimal_literal(name) && !is_negative_integer_literal(name) =>
+            {
+                Some(ValueForArg::Name(unstropped_name(name)))
+            }
+            ExpressionKind::BuiltinCommand(inner) => {
+                extract_symbol_for_name(inner).map(ValueForArg::SymbolFor)
+            }
+            _ => None,
+        },
+        BuiltinCommandArgument::Text(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let expression = crate::frontend::formulation::parse_expression(trimmed).ok()?;
+            match expression.kind {
+                ExpressionKind::Name(name)
+                    if !is_decimal_literal(&name) && !is_negative_integer_literal(&name) =>
+                {
+                    Some(ValueForArg::Name(unstropped_name(&name)))
+                }
+                ExpressionKind::BuiltinCommand(inner) => {
+                    extract_symbol_for_name(&inner).map(ValueForArg::SymbolFor)
+                }
+                _ => None,
+            }
+        }
+        BuiltinCommandArgument::Declaration(_) => None,
+    }
+}
+
+fn expression_symbol_for_name(expression: &Expression) -> Option<String> {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            expression_symbol_for_name(expression)
+        }
+        ExpressionKind::BuiltinCommand(command) => extract_symbol_for_name(command),
+        _ => None,
+    }
+}
+
+fn expression_value_for_arg(expression: &Expression) -> Option<ValueForArg> {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            expression_value_for_arg(expression)
+        }
+        ExpressionKind::BuiltinCommand(command) => extract_value_for_arg(command),
+        _ => None,
+    }
+}
+
+fn register_declaration_symbol_binding(
+    statement: &DeclarationStatement,
+    context: &mut TypeContext,
+) {
+    let Some(definition) = &statement.definition else {
+        return;
+    };
+    let subject = primary_subject_key(&statement.subject);
+    register_symbol_binding_from_expression(&subject, definition, context);
+}
+
+fn register_symbol_binding_from_expression(
+    subject: &str,
+    expression: &Expression,
+    context: &mut TypeContext,
+) {
+    if let Some(target_name) = expression_symbol_for_name(expression) {
+        context.add_symbol_target(subject.to_owned(), target_name);
+        return;
+    }
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            register_symbol_binding_from_expression(subject, expression, context);
+        }
+        ExpressionKind::Name(name) => {
+            if let Some(target) = context.resolve_symbol_target(name) {
+                context.add_symbol_target(subject.to_owned(), target);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_declaration_symbol_self_reference(
+    statement: &DeclarationStatement,
+    context: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    event_log: &mut EventLog,
+) {
+    let Some(definition) = &statement.definition else {
+        return;
+    };
+    if is_single_function_declaration(&statement.subject) {
+        return;
+    }
+    let newly_introduced: HashSet<String> = declaration_target_symbols_list(statement)
+        .into_iter()
+        .filter(|symbol| !context.has_name(symbol))
+        .map(|symbol| unstropped_name(&symbol))
+        .collect();
+    if newly_introduced.is_empty() {
+        return;
+    }
+    let referenced = expression_symbol_for_name(definition).or_else(|| {
+        expression_value_for_arg(definition).map(|arg| match arg {
+            ValueForArg::Name(name) | ValueForArg::SymbolFor(name) => name,
+        })
+    });
+    if let Some(name) = referenced
+        && newly_introduced.contains(&name)
+    {
+        emit_error(
+            event_log,
+            path,
+            locator.locate_symbol(&name),
+            format!("Unrecognized symbol `{name}`"),
+        );
+    }
+}
+
+fn check_symbol_for_builtin(
+    command: &BuiltinCommandExpression,
+    context: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    event_log: &mut EventLog,
+) {
+    if !command.head_args.is_empty() {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\symbol` does not take direct arguments; use `\\\\symbol:for{name}`",
+        );
+    }
+    check_builtin_tail_names(command, &["for"], path, locator, event_log);
+    let for_tails: Vec<&BuiltinCommandTailPart> = command
+        .tail
+        .iter()
+        .filter(|tail| format_chain(&tail.chain) == "for")
+        .collect();
+    if for_tails.is_empty() {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\symbol:for{...}` requires a `:for{name}` argument",
+        );
+        return;
+    }
+    let for_args = builtin_tail_arguments(command, "for");
+    if for_tails.len() != 1 || for_tails[0].args.len() != 1 || for_args.len() != 1 {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\symbol:for{...}` accepts only a single name",
+        );
+        return;
+    }
+    let Some(name) = parse_single_name_from_builtin_arg(for_args[0]) else {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\symbol:for{...}` accepts only a single name",
+        );
+        return;
+    };
+    if !context.has_name(&name) {
+        emit_error(
+            event_log,
+            path,
+            locator.locate_symbol(&name),
+            format!("Unrecognized symbol `{name}`"),
+        );
+    }
+}
+
+fn check_value_for_builtin(
+    command: &BuiltinCommandExpression,
+    context: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    if !command.head_args.is_empty() {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\value` does not take direct arguments; use `\\\\value:for{name}`",
+        );
+    }
+    check_builtin_tail_names(command, &["for"], path, locator, event_log);
+    let for_tails: Vec<&BuiltinCommandTailPart> = command
+        .tail
+        .iter()
+        .filter(|tail| format_chain(&tail.chain) == "for")
+        .collect();
+    if for_tails.is_empty() {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\value:for{...}` requires a `:for{name}` argument",
+        );
+        return;
+    }
+    let for_args = builtin_tail_arguments(command, "for");
+    if for_tails.len() != 1 || for_tails[0].args.len() != 1 || for_args.len() != 1 {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\value:for{...}` accepts only a single name",
+        );
+        return;
+    }
+    let Some(arg) = extract_value_for_arg(command) else {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\value:for{...}` accepts only a single symbol name or `\\\\symbol:for{name}`",
+        );
+        return;
+    };
+    match arg {
+        ValueForArg::Name(name) => {
+            if !context.has_name(&name) {
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(&name),
+                    format!("Unrecognized symbol `{name}`"),
+                );
+                return;
+            }
+            let required = TypeFact::Is {
+                subject: name.clone(),
+                ty: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+                signature: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+            };
+            if !prove_fact(&required, context, registry) {
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(&name),
+                    format!(
+                        "`\\\\value:for{{...}}` expects a `\\\\symbol`, but `{name}` does not have type `\\\\symbol`"
+                    ),
+                );
+            }
+        }
+        ValueForArg::SymbolFor(inner_name) => {
+            if !context.has_name(&inner_name) {
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(&inner_name),
+                    format!("Unrecognized symbol `{inner_name}`"),
+                );
+            }
+        }
+    }
+}
+
+fn expression_is_symbol_typed(
+    expression: &Expression,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> bool {
+    if expression_symbol_for_name(expression).is_some() {
+        return true;
+    }
+    let key = effective_key_for_expression(expression, context, registry);
+    let required = TypeFact::Is {
+        subject: key.clone(),
+        ty: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+        signature: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+    };
+    if prove_fact(&required, context, registry) {
+        return true;
+    }
+    let mut resolving = HashSet::new();
+    let result_facts = expression_result_facts(expression, &key, context, registry, &mut resolving);
+    if result_facts.is_empty() {
+        return false;
+    }
+    let mut extended = context.clone();
+    for fact in result_facts {
+        extended.add_fact(fact);
+    }
+    prove_fact(&required, &extended, registry)
+}
+
 fn assume_builtin_command_expression(
     command: &BuiltinCommandExpression,
     context: &mut TypeContext,
@@ -10648,10 +11152,12 @@ fn collect_clause_assumptions(clause: &Clause, context: &mut TypeContext) {
             if let Some(expansion) = &statement.expansion {
                 declare_is_subject(expansion, context);
             }
+            register_declaration_symbol_binding(statement, context);
             for fact in facts_from_declaration_statement_in_context(statement, context) {
                 context.add_fact(fact);
             }
             if let Some((left, right)) = declaration_substitution(statement) {
+                let right = context.reduce_value_for_in_key(&right);
                 context.add_substitution(left, right);
             }
         }
@@ -10981,6 +11487,16 @@ fn declare_inferred_parameters_in_expression(
                 collection, context, path, locator, registry, event_log,
             );
         }
+        ExpressionKind::FreshFor { symbol, target } => {
+            declare_inferred_parameters_in_expression(
+                symbol, context, path, locator, registry, event_log,
+            );
+            if let FreshForTarget::Expression(target) = target {
+                declare_inferred_parameters_in_expression(
+                    target, context, path, locator, registry, event_log,
+                );
+            }
+        }
         _ => {}
     }
 }
@@ -11200,7 +11716,9 @@ fn assume_declaration_statement(
         check_declaration_definition(statement, context, path, locator, registry, event_log);
     }
     register_declaration_collection_literal(statement, context);
+    register_declaration_symbol_binding(statement, context);
     if let Some((left, right)) = declaration_substitution(statement) {
+        let right = context.reduce_value_for_in_key(&right);
         context.add_substitution(left, right);
     }
     for fact in facts_from_declaration_statement_in_context(statement, context) {
@@ -11336,7 +11854,9 @@ fn complete_introduced_declaration_statement(
     assume_function_declaration_parameter_specs(statement, context, registry);
     check_declaration_definition(statement, context, path, locator, registry, event_log);
     register_declaration_collection_literal(statement, context);
+    register_declaration_symbol_binding(statement, context);
     if let Some((left, right)) = declaration_substitution(statement) {
+        let right = context.reduce_value_for_in_key(&right);
         context.add_substitution(left, right);
     }
     for fact in facts_from_declaration_statement_in_context(statement, context) {
@@ -12362,6 +12882,43 @@ fn check_expression(
             check_expression(subject, context, path, locator, registry, event_log);
             check_expression(collection, context, path, locator, registry, event_log);
         }
+        ExpressionKind::FreshFor { symbol, target } => {
+            check_expression(symbol, context, path, locator, registry, event_log);
+            let already_failed_symbol = match &symbol.kind {
+                ExpressionKind::Name(name) => !is_literal_name(name) && !context.has_name(name),
+                ExpressionKind::BuiltinCommand(command) => {
+                    format_chain(&command.chain) == "symbol"
+                }
+                _ => false,
+            };
+            if !already_failed_symbol && !expression_is_symbol_typed(symbol, context, registry) {
+                let symbol_key = key_for_expression(symbol);
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(&symbol_key),
+                    format!(
+                        "Left-hand side of `freshFor` must have type `\\\\symbol`, found `{symbol_key}`"
+                    ),
+                );
+            }
+            match target {
+                FreshForTarget::Expression(target) => {
+                    check_expression(target, context, path, locator, registry, event_log);
+                }
+                FreshForTarget::Label(label) => {
+                    let key = label.to_string();
+                    if !context.has_reference_label(&key) {
+                        emit_error(
+                            event_log,
+                            path,
+                            locator.locate_symbol(&key),
+                            format!("Unknown reference label `{key}`"),
+                        );
+                    }
+                }
+            }
+        }
         ExpressionKind::IsPredicate { subject, command }
         | ExpressionKind::IsNotPredicate { subject, command } => {
             check_variadic_operand(subject, context, path, locator, registry, event_log);
@@ -12766,6 +13323,12 @@ fn add_cast_expression_facts(expression: &Expression, context: &mut TypeContext)
             add_cast_expression_facts(subject, context);
             add_cast_expression_facts(collection, context);
         }
+        ExpressionKind::FreshFor { symbol, target } => {
+            add_cast_expression_facts(symbol, context);
+            if let FreshForTarget::Expression(target) = target {
+                add_cast_expression_facts(target, context);
+            }
+        }
     }
 }
 
@@ -12998,7 +13561,17 @@ fn check_set_predicate(
         SetPredicate::Definition { target, value, .. } => {
             declare_set_target(target, context);
             check_expression(value, context, path, locator, registry, event_log);
-            context.add_substitution(key_for_set_target(target), key_for_expression(value));
+            let target_key = key_for_set_target(target);
+            register_symbol_binding_from_expression(&target_key, value, context);
+            if expression_symbol_for_name(value).is_some() {
+                context.add_fact(TypeFact::Is {
+                    subject: target_key.clone(),
+                    ty: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+                    signature: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+                });
+            }
+            let value_key = context.reduce_value_for_in_key(&key_for_expression(value));
+            context.add_substitution(target_key, value_key);
         }
     }
 }
@@ -13941,6 +14514,39 @@ fn expression_result_facts(
                 registry,
             )
         }
+        ExpressionKind::BuiltinCommand(command) => {
+            if extract_symbol_for_name(command).is_some() {
+                vec![TypeFact::Is {
+                    subject: result_subject.to_owned(),
+                    ty: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+                    signature: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+                }]
+            } else if let Some(arg) = extract_value_for_arg(command) {
+                let target_name = match arg {
+                    ValueForArg::SymbolFor(name) => Some(name),
+                    ValueForArg::Name(sym) => context.resolve_symbol_target(&sym),
+                };
+                if let Some(target_name) = target_name {
+                    let target_norm = context.normalize_key(&target_name);
+                    let target_facts: Vec<TypeFact> = context
+                        .facts
+                        .iter()
+                        .filter(|fact| {
+                            let subj = fact_subject(fact);
+                            subj == target_name
+                                || subj == target_norm
+                                || context.normalize_key(subj) == target_norm
+                        })
+                        .cloned()
+                        .collect();
+                    rebind_result_fact_subjects(target_facts, result_subject, context)
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            }
+        }
         _ => Vec::new(),
     };
 
@@ -14532,6 +15138,18 @@ fn effective_key_for_expression_inner(
         } => Some(effective_key_for_expression_inner(
             expression, context, registry, resolving,
         )),
+        ExpressionKind::BuiltinCommand(command) => {
+            if let Some(arg) = extract_value_for_arg(command) {
+                match arg {
+                    ValueForArg::SymbolFor(name) => Some(context.normalize_key(&name)),
+                    ValueForArg::Name(sym) => context
+                        .resolve_symbol_target(&sym)
+                        .map(|target| context.normalize_key(&target)),
+                }
+            } else {
+                None
+            }
+        }
         _ => None,
     }
     .unwrap_or_else(|| raw_key.clone());
@@ -15751,7 +16369,17 @@ fn collect_defined_expression_names(expression: &Expression, names: &mut Vec<Str
                 collect_defined_expression_names(expression, names);
             }
         }
-        ExpressionKind::BuiltinCommand(_) => {}
+        ExpressionKind::BuiltinCommand(command) => {
+            if let Some(name) = extract_symbol_for_name(command) {
+                names.push(name);
+            } else if let Some(arg) = extract_value_for_arg(command) {
+                match arg {
+                    ValueForArg::Name(name) | ValueForArg::SymbolFor(name) => {
+                        names.push(name);
+                    }
+                }
+            }
+        }
         ExpressionKind::InfixCommand {
             left,
             command,
@@ -15802,6 +16430,12 @@ fn collect_defined_expression_names(expression: &Expression, names: &mut Vec<Str
         } => {
             collect_defined_expression_names(subject, names);
             collect_defined_expression_names(collection, names);
+        }
+        ExpressionKind::FreshFor { symbol, target } => {
+            collect_defined_expression_names(symbol, names);
+            if let FreshForTarget::Expression(target) = target {
+                collect_defined_expression_names(target, names);
+            }
         }
         ExpressionKind::IsPredicate { subject, command }
         | ExpressionKind::IsNotPredicate { subject, command } => {
@@ -18846,8 +19480,13 @@ fn builtin_fact_holds(required: &TypeFact, registry: &SignatureRegistry) -> bool
         BUILTIN_STATEMENT_SIGNATURE => key_is_statement(subject, registry),
         BUILTIN_SPECIFICATION_SIGNATURE => key_is_specification(subject),
         BUILTIN_TYPE_SIGNATURE => key_is_type(subject, registry),
+        BUILTIN_SYMBOL_SIGNATURE => key_is_symbol(subject),
         _ => false,
     }
+}
+
+fn key_is_symbol(key: &str) -> bool {
+    unwrap_symbol_for_key(key).is_some()
 }
 
 fn key_is_type(key: &str, registry: &SignatureRegistry) -> bool {
@@ -18865,6 +19504,7 @@ fn key_is_statement(key: &str, registry: &SignatureRegistry) -> bool {
         || key_contains_top_level(key, " is_not? ")
         || key_contains_top_level(key, " = ")
         || key_contains_top_level(key, " != ")
+        || key_contains_top_level(key, " freshFor ")
         || key_contains_top_level_quoted_spec(key, true)
         || key_contains_top_level_infix_spec(key, true)
         || key_is_states_command_reference(key, registry)
@@ -22030,6 +22670,12 @@ fn declare_names_from_expression(expression: &Expression, context: &mut TypeCont
             declare_names_from_expression(subject, context);
             declare_names_from_expression(collection, context);
         }
+        ExpressionKind::FreshFor { symbol, target } => {
+            declare_names_from_expression(symbol, context);
+            if let FreshForTarget::Expression(target) = target {
+                declare_names_from_expression(target, context);
+            }
+        }
         ExpressionKind::IsPredicate { subject, command }
         | ExpressionKind::IsNotPredicate { subject, command } => {
             declare_names_from_expression(subject, context);
@@ -22323,6 +22969,13 @@ fn substitute_expression(
         } => ExpressionKind::MemberOf {
             subject: boxed(subject),
             collection: boxed(collection),
+        },
+        ExpressionKind::FreshFor { symbol, target } => ExpressionKind::FreshFor {
+            symbol: boxed(symbol),
+            target: match target {
+                FreshForTarget::Expression(target) => FreshForTarget::Expression(boxed(target)),
+                FreshForTarget::Label(label) => FreshForTarget::Label(label.clone()),
+            },
         },
         // Predicate/command-heavy and leaf nodes not expected to carry substitutable
         // parameters inside a set-definition body are left unchanged.
@@ -22960,11 +23613,20 @@ fn facts_from_declaration_statement_in_context(
 }
 
 fn facts_from_declaration_cast_definition(statement: &DeclarationStatement) -> Vec<TypeFact> {
-    let Some(Expression {
-        kind: ExpressionKind::Coercion { ty, .. },
-        ..
-    }) = &statement.definition
-    else {
+    let Some(definition) = &statement.definition else {
+        return Vec::new();
+    };
+    if expression_symbol_for_name(definition).is_some() {
+        return declaration_subject_keys(statement)
+            .into_iter()
+            .map(|subject| TypeFact::Is {
+                subject,
+                ty: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+                signature: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+            })
+            .collect();
+    }
+    let ExpressionKind::Coercion { ty, .. } = &definition.kind else {
         return Vec::new();
     };
     declaration_subject_keys(statement)
@@ -22977,11 +23639,51 @@ fn facts_from_declaration_cast_definition_in_context(
     statement: &DeclarationStatement,
     context: &TypeContext,
 ) -> Vec<TypeFact> {
-    let Some(Expression {
-        kind: ExpressionKind::Coercion { ty, .. },
-        ..
-    }) = &statement.definition
-    else {
+    let Some(definition) = &statement.definition else {
+        return Vec::new();
+    };
+    if expression_symbol_for_name(definition).is_some()
+        || matches!(&definition.kind, ExpressionKind::Name(name) if context.resolve_symbol_target(name).is_some())
+    {
+        return declaration_subject_keys(statement)
+            .into_iter()
+            .map(|subject| TypeFact::Is {
+                subject,
+                ty: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+                signature: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+            })
+            .collect();
+    }
+    if let Some(arg) = expression_value_for_arg(definition) {
+        let target_name = match arg {
+            ValueForArg::SymbolFor(name) => Some(name),
+            ValueForArg::Name(sym) => context.resolve_symbol_target(&sym),
+        };
+        if let Some(target_name) = target_name {
+            let target_norm = context.normalize_key(&target_name);
+            let target_facts: Vec<TypeFact> = context
+                .facts
+                .iter()
+                .filter(|fact| {
+                    let subj = fact_subject(fact);
+                    subj == target_name
+                        || subj == target_norm
+                        || context.normalize_key(subj) == target_norm
+                })
+                .cloned()
+                .collect();
+            let mut result = Vec::new();
+            for subject in declaration_subject_keys(statement) {
+                result.extend(rebind_result_fact_subjects(
+                    target_facts.clone(),
+                    &subject,
+                    context,
+                ));
+            }
+            return result;
+        }
+    }
+    let ExpressionKind::Coercion { ty, .. } = &definition.kind else {
         return Vec::new();
     };
     declaration_subject_keys(statement)
@@ -24310,6 +25012,16 @@ fn key_for_expression(expression: &Expression) -> String {
             key_for_expression(subject),
             key_for_expression(collection)
         ),
+        ExpressionKind::FreshFor { symbol, target } => match target {
+            FreshForTarget::Expression(target) => format!(
+                "{} freshFor {}",
+                key_for_expression(symbol),
+                key_for_expression(target)
+            ),
+            FreshForTarget::Label(label) => {
+                format!("{} freshFor (:{label}:)", key_for_expression(symbol))
+            }
+        },
         ExpressionKind::SpecPredicate(statement) => format!(
             "{}\"{}\"?{}",
             key_for_expression(&statement.subject),
@@ -24855,6 +25567,15 @@ fn key_for_command_context_argument(argument: &CommandContextArgument) -> String
 }
 
 fn key_for_builtin_command_expression(command: &BuiltinCommandExpression) -> String {
+    if let Some(name) = extract_symbol_for_name(command) {
+        return format!("\\\\symbol:for{{{name}}}");
+    }
+    if let Some(arg) = extract_value_for_arg(command) {
+        return match arg {
+            ValueForArg::Name(name) => format!("\\\\value:for{{{name}}}"),
+            ValueForArg::SymbolFor(name) => format!("\\\\value:for{{\\\\symbol:for{{{name}}}}}"),
+        };
+    }
     let mut key = format!("\\\\{}", format_chain(&command.chain));
     append_builtin_args(&mut key, &command.head_args);
     for tail in &command.tail {

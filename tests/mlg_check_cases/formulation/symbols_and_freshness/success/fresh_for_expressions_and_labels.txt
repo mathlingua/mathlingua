@@ -1,0 +1,111 @@
+== begin:description ==
+Accepts `freshFor` with symbol expressions on the left and expressions or `(:label:)` references on the right across statement, quantifier, definition, and prose contexts.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Requires:
+. capability: x_ "in" X :-> \\abstract
+Appendix:
+. called: "set"
+
+[P \.and./ Q]
+States:
+when: P, Q is \\statement
+that:
+. allOf:
+  . P
+  . Q
+Appendix:
+. written: "P? \land Q?"
+
+[P \.iff./ Q]
+States:
+when: P, Q is \\statement
+that:
+. have: P
+  iff: Q
+Appendix:
+. written: "P? \iff Q?"
+
+[\needs.statement{P}]
+States:
+when: P is \\statement
+that: P = P
+Appendix:
+. called: "needs statement $P?$"
+
+[\set.theory.formula]
+Declares: varphi(x_[i := 1...n]) ::= y_
+specifies:
+. x_[i := 1...n] is \set
+. y_ is \\statement
+Appendix:
+. called: "formula"
+
+[\fresh.when.def{x, f}]
+Defines: y is \set
+when:
+. x is \set
+. f is \set.theory.formula
+. \\symbol:for{x} freshFor f
+assuming:
+. \\symbol:for{x} freshFor f
+expresses:
+. y = x
+Appendix:
+. called: "fresh when def"
+
+[\axiom.of.separation]
+Axiom:
+given:
+. varphi(x_, p_[i := 1...n]) is \set.theory.formula
+. A is \set
+. p_[i := 1...n] is \set
+then:
+. exists:
+  . B is \set
+  . Bs := \\symbol:for{B}
+  suchThat:
+  . Bs freshFor varphi
+  . \\symbol:for{B} freshFor varphi
+  . [sep.body]
+    forAll: x is \set
+    then:
+    . (. x "in"? B .) \.iff./ (. (x "in"? A) \.and./ varphi(x, p) .)
+  . \\symbol:for{B} freshFor (:sep.body:)
+Appendix:
+. called: "Axiom of Separation"
+
+Theorem:
+given:
+. A, z is \set
+. zs := \\symbol:for{z}
+. varphi(x_) is \set.theory.formula
+. s is \\symbol
+where:
+. \\symbol:for{z} freshFor varphi
+. s freshFor A
+then:
+. [line.eq]: A = A
+. (A = A)[:expr.eq:]
+. [quant.blk]
+  forAll: x is \set
+  where: \\symbol:for{x} freshFor varphi
+  then: x = x
+. \\symbol:for{z} freshFor (:line.eq:)
+. zs freshFor (:expr.eq:)
+. s freshFor (:quant.blk:)
+. \\symbol:for{z} freshFor varphi(A)
+. \\symbol:for{z} freshFor (A = A)
+. \\symbol:for{z} freshFor \\forAll{w is \set}:then{w = w}
+. (\\symbol:for{z} freshFor varphi) is? \\statement
+. \needs.statement{\\symbol:for{z} freshFor varphi}
+. \needs.statement{zs freshFor (:quant.blk:)}
+. (. \\symbol:for{z} freshFor varphi .) \.and./ (. s freshFor A .)
+. \\not{\\symbol:for{z} freshFor z}
+. \\forAll{w is \set}:where{\\symbol:for{w} freshFor varphi}:then{w = w}
+Proof: "We use ''this block''[:prose.note:] and note {. zs freshFor (:prose.note:) .} and {. \\symbol:for{z} freshFor (:quant.blk:) .}."
+== end:input ==
+== begin:output ==
+== end:output ==

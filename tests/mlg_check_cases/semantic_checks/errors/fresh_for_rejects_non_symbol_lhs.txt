@@ -1,0 +1,21 @@
+== begin:description ==
+Rejects `freshFor` when its left-hand side does not have type `\\symbol`.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+Theorem:
+given:
+. x, f is \set
+. xs := \\symbol:for{x}
+then:
+. x freshFor f
+. \\value:for{xs} freshFor f
+== end:input ==
+== begin:output ==
+error: Left-hand side of `freshFor` must have type `\\symbol`, found `x`
+error: Left-hand side of `freshFor` must have type `\\symbol`, found `\\value:for{xs}`
+== end:output ==

@@ -1,0 +1,19 @@
+== begin:description ==
+Rejects `freshFor` when its right-hand side references an unknown label or unrecognized expression symbol.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+Theorem:
+given: x is \set
+then:
+. \\symbol:for{x} freshFor (:missing:)
+. \\symbol:for{x} freshFor unknown
+== end:input ==
+== begin:output ==
+error: Unknown reference label `missing`
+error: Unrecognized symbol `unknown`
+== end:output ==

@@ -239,4 +239,32 @@ mod tests {
         assert_eq!(token, Err(LexicalError::InvalidToken));
         assert!(lexer.next().is_none());
     }
+
+    #[test]
+    fn lexes_fresh_for_and_label_references() {
+        let tokens: Vec<_> = Lexer::new(r#"\\symbol:for{x} freshFor (:my.block:)"#)
+            .map(|item| item.expect("expected valid token").1)
+            .collect();
+
+        assert_eq!(
+            tokens,
+            vec![
+                Token::CommandStart,
+                Token::CommandStart,
+                Token::Name("symbol".to_string()),
+                Token::Colon,
+                Token::Name("for".to_string()),
+                Token::LBrace,
+                Token::Name("x".to_string()),
+                Token::RBrace,
+                Token::FreshFor,
+                Token::LabelRef(vec!["my".to_string(), "block".to_string()]),
+            ]
+        );
+
+        // Multi-labels with commas are not valid label references
+        let has_label_ref = Lexer::new(r#"(:l1, l2:)"#)
+            .any(|item| matches!(item, Ok((_, Token::LabelRef(_), _))));
+        assert!(!has_label_ref);
+    }
 }

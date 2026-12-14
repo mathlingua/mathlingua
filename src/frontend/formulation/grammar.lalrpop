@@ -26,6 +26,7 @@ extern {
         "prefix_named_operator" => Token::PrefixNamedOperator(<String>),
         "postfix_named_operator" => Token::PostfixNamedOperator(<String>),
         "label" => Token::Label(<Vec<String>>),
+        "label_ref" => Token::LabelRef(<Vec<String>>),
         "::=" => Token::Introduce,
         ":=" => Token::Declare,
         ":+:" => Token::BothPlus,
@@ -47,6 +48,7 @@ extern {
         "is" => Token::Is,
         "memberOf" => Token::MemberOf,
         "satisfies" => Token::Satisfies,
+        "freshFor" => Token::FreshFor,
         "=>" => Token::FunctionArrow,
         "->" => Token::TypeArrow,
         "quoted_name" => Token::QuotedName(<String>),
@@ -125,6 +127,13 @@ MagneticPlaceholderName: String = {
 
 LabelToken: ast::Label = {
     <l:@L> <parts:"label"> <r:@R> => ast::Label {
+        span: Span::new(l, r),
+        parts,
+    },
+};
+
+LabelRefToken: ast::Label = {
+    <l:@L> <parts:"label_ref"> <r:@R> => ast::Label {
         span: Span::new(l, r),
         parts,
     },
@@ -1106,6 +1115,20 @@ SpecOrPredicateExpression: ast::Expression = {
         ExpressionKind::Satisfies {
             subject: Box::new(subject),
             spec: Box::new(spec),
+        },
+    ),
+    <l:@L> <symbol:InfixCommandExpression> "freshFor" <label:LabelRefToken> <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::FreshFor {
+            symbol: Box::new(symbol),
+            target: ast::FreshForTarget::Label(label),
+        },
+    ),
+    <l:@L> <symbol:InfixCommandExpression> "freshFor" <target:InfixCommandExpression> <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::FreshFor {
+            symbol: Box::new(symbol),
+            target: ast::FreshForTarget::Expression(Box::new(target)),
         },
     ),
     <l:@L> "_" "is" <ty:PredicateTypeExpression> <r:@R> => ast::Expression::new(

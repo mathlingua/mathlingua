@@ -1,0 +1,14 @@
+== begin:description ==
+Rejects self-referential `x := \\symbol:for{x}` when `x` was not already in scope.
+== end:description ==
+== begin:input ==
+Theorem:
+given: a is \\anything
+then:
+. let:
+  . x := \\symbol:for{x}
+  then: x = x
+== end:input ==
+== begin:output ==
+error: Unrecognized symbol `x`
+== end:output ==

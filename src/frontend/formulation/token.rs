@@ -79,6 +79,11 @@ pub enum Token {
         parse_label
     )]
     Label(Vec<String>),
+    #[regex(
+        r"\(:[ \t]*[A-Za-z0-9]+(?:[A-Za-z0-9_]*[A-Za-z0-9]+)?(?:\.[A-Za-z0-9]+(?:[A-Za-z0-9_]*[A-Za-z0-9]+)?)*[ \t]*:\)",
+        parse_label
+    )]
+    LabelRef(Vec<String>),
     #[token(":=>")]
     ExpressionAlias,
     #[token(":->")]
@@ -143,6 +148,8 @@ pub enum Token {
     MemberOf,
     #[token("satisfies")]
     Satisfies,
+    #[token("freshFor")]
+    FreshFor,
     #[token("=>", priority = 10)]
     FunctionArrow,
     #[token("->", priority = 10)]

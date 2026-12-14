@@ -1,0 +1,37 @@
+== begin:description ==
+Rejects `\\symbol{x}` shorthand, bare `\\symbol` in expression position, multiple arguments, compound expressions, and undeclared numeric literals inside `\\symbol:for{...}`.
+== end:description ==
+== begin:input ==
+[\real]
+Declares: x
+Appendix:
+. called: "real"
+
+[\add{a, b}]
+Defines: c is \real
+when: a, b is \real
+Appendix:
+. written: "a? + b?"
+
+[a_ + b_]
+Disambiguates:
+when: a_, b_ is \real
+to: \add{a_, b_}
+
+Theorem:
+given: x, y is \real
+then:
+. \\symbol{x} = \\symbol:for{x}
+. \\symbol:for{x + y} = \\symbol:for{x}
+. \\symbol:for{x; y} = \\symbol:for{x}
+. \\symbol:for{1} = \\symbol:for{x}
+. \\symbol:for{\\symbol:for{x}} = \\symbol:for{x}
+== end:input ==
+== begin:output ==
+error: `\\symbol` does not take direct arguments; use `\\symbol:for{name}`
+error: `\\symbol:for{...}` requires a `:for{name}` argument
+error: `\\symbol:for{...}` accepts only a single name
+error: `\\symbol:for{...}` accepts only a single name
+error: Unrecognized symbol `1`
+error: `\\symbol:for{...}` accepts only a single name
+== end:output ==

@@ -1,0 +1,114 @@
+== begin:description ==
+Accepts the `\\symbol` builtin type and the `\\symbol:for{}` and `\\value:for{}` builtins across binding positions, type checking, value identity, and prose fragments.
+== end:description ==
+== begin:input ==
+[\real]
+Declares: x
+Appendix:
+. called: "real number"
+
+[\add{a, b}]
+Defines: c is \real
+when: a, b is \real
+Appendix:
+. written: "a? + b?"
+
+[x_ + y_]
+Disambiguates:
+when: x_, y_ is \real
+to: \add{x_, y_}
+
+[\needs.real{x}]
+States:
+when: x is \real
+that: x = x
+Appendix:
+. called: "needs real $x?$"
+
+[\needs.symbol{s}]
+States:
+when: s is \\symbol
+that: s = s
+Appendix:
+. called: "needs symbol $s?$"
+
+[\sym:of{x}]
+Defines: xs := \\symbol:for{x}
+when: x is \\anything
+Appendix:
+. called: "symbol of $x?$"
+
+[\uses.symbol.using{x}]
+Defines: y is \real
+using: xs := \\symbol:for{x}
+when: x is \real
+expresses:
+. y = \\value:for{xs}
+Appendix:
+. called: "uses symbol in using"
+
+Theorem:
+given:
+. x is \real
+. xs := \\symbol:for{x}
+. A := \\symbol:for{x}
+. ys := xs
+. xss := \\symbol:for{xs}
+. s is \\symbol
+where:
+. \\value:for{s} is? \real
+then:
+. xs is? \\symbol
+. A is? \\symbol
+. ys is? \\symbol
+. xss is? \\symbol
+. \\symbol:for{x} is? \\symbol
+. \\value:for{xss} is? \\symbol
+. \needs.symbol{xs}
+. \needs.symbol{A}
+. \needs.symbol{ys}
+. \needs.symbol{\\symbol:for{x}}
+. \needs.symbol{\sym:of{x}}
+. \needs.symbol{\\value:for{xss}}
+. \\value:for{xs} = x
+. \\value:for{A} = x
+. \\value:for{ys} = x
+. \\value:for{\\symbol:for{x}} = x
+. \needs.real{\\value:for{xs}}
+. \needs.real{\\value:for{A}}
+. \needs.real{\\value:for{ys}}
+. \needs.real{\\value:for{\\symbol:for{x}}}
+. \needs.real{\\value:for{s}}
+. \\value:for{xs} + \\value:for{\\symbol:for{x}} = x + x
+. let:
+  . a := \\value:for{xs}
+  . b := \\value:for{\\symbol:for{x}}
+  . sym := \sym:of{a}
+  then:
+  . \needs.real{a}
+  . \needs.real{b}
+  . a + b = x + x
+  . \needs.symbol{sym}
+  . \\value:for{sym} = \\value:for{sym}
+. forAll:
+  . u is \real
+  . us := \\symbol:for{u}
+  then:
+  . \needs.symbol{us}
+  . \needs.real{\\value:for{us}}
+. exists:
+  . v is \real
+  . vs := \\symbol:for{v}
+  suchThat:
+  . \\value:for{vs} = x
+. existsUnique:
+  . w is \real
+  . ws := \\symbol:for{w}
+  suchThat:
+  . \\value:for{ws} = x
+. \\let{z := \\value:for{xs}; zs := \\symbol:for{z}}:then{\\value:for{zs} = x}
+. \\forAll{t is \real; ts := \\symbol:for{t}}:then{\\value:for{ts} = t}
+Proof: "Take {. p := \\symbol:for{x} .}, then {. \\value:for{p} = x .} and {. p is? \\symbol .}."
+== end:input ==
+== begin:output ==
+== end:output ==

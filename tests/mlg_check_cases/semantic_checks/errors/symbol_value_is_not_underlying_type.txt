@@ -1,0 +1,26 @@
+== begin:description ==
+Rejects passing a `\\symbol` binding `xs := \\symbol:for{x}` where the underlying value type of `x` is required.
+== end:description ==
+== begin:input ==
+[\real]
+Declares: x
+Appendix:
+. called: "real"
+
+[\needs.real{r}]
+States:
+when: r is \real
+that: r = r
+Appendix:
+. called: "needs real $r?$"
+
+Theorem:
+given:
+. x is \real
+. xs := \\symbol:for{x}
+then:
+. \needs.real{xs}
+== end:input ==
+== begin:output ==
+error: Could not establish requirement `\\symbol:for{x} is \real` for command `\needs.real`
+== end:output ==

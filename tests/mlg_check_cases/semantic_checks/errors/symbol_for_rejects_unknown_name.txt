@@ -1,0 +1,12 @@
+== begin:description ==
+Rejects `\\symbol:for{name}` when the named variable is not in scope.
+== end:description ==
+== begin:input ==
+Theorem:
+given: x is \\anything
+then:
+. \\symbol:for{missing} = \\symbol:for{x}
+== end:input ==
+== begin:output ==
+error: Unrecognized symbol `missing`
+== end:output ==

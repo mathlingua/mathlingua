@@ -197,6 +197,16 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
             render_expression(subject, registry),
             render_expression(collection, registry)
         ),
+        ExpressionKind::FreshFor { symbol, target } => format!(
+            "{} \\textrm{{ fresh for }} {}",
+            render_expression(symbol, registry),
+            match target {
+                FreshForTarget::Expression(target) => render_expression(target, registry),
+                FreshForTarget::Label(label) => {
+                    format!("\\textrm{{[{}]}}", escape_latex_text(&label.to_string()))
+                }
+            }
+        ),
         ExpressionKind::IsPredicate { subject, command } => render_subject_relation(
             subject,
             "\\textrm{ is }",
@@ -529,6 +539,22 @@ pub(crate) fn render_builtin_command_expression(
                 rendered.push_str(&else_.join(" \\textrm{ and } "));
             }
             rendered
+        }
+        "symbol" => {
+            let for_args = tail("for");
+            if let Some(arg) = for_args.first() {
+                format!("\\textrm{{symbol for }} {arg}")
+            } else {
+                "\\textrm{symbol}".to_owned()
+            }
+        }
+        "value" => {
+            let for_args = tail("for");
+            if let Some(arg) = for_args.first() {
+                format!("\\textrm{{value for }} {arg}")
+            } else {
+                "\\textrm{value}".to_owned()
+            }
         }
         other => format!(
             "\\operatorname{{{}}}\\left({}\\right)",

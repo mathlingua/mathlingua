@@ -11,6 +11,8 @@ pub(super) const BUILTIN_TYPE_SIGNATURE: &str = "\\\\type";
 
 pub(super) const BUILTIN_ANYTHING_SIGNATURE: &str = "\\\\anything";
 
+pub(super) const BUILTIN_SYMBOL_SIGNATURE: &str = "\\\\symbol";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SignatureShape {
     pub(super) signature: String,

@@ -1,0 +1,40 @@
+== begin:description ==
+Rejects `\\value:for{...}` when given a non-`\\symbol` variable, direct arguments without `:for`, multiple arguments, or compound expressions.
+== end:description ==
+== begin:input ==
+[\real]
+Declares: x
+Appendix:
+. called: "real"
+
+[\add{a, b}]
+Defines: c is \real
+when: a, b is \real
+Appendix:
+. written: "a? + b?"
+
+[a_ + b_]
+Disambiguates:
+when: a_, b_ is \real
+to: \add{a_, b_}
+
+Theorem:
+given:
+. x, y is \real
+. xs := \\symbol:for{x}
+. ys := \\symbol:for{y}
+then:
+. \\value:for{x} = x
+. \\value{xs} = x
+. \\value:for{xs; ys} = x
+. \\value:for{x + y} = x
+. \\value:for{missing} = x
+== end:input ==
+== begin:output ==
+error: `\\value:for{...}` expects a `\\symbol`, but `x` does not have type `\\symbol`
+error: `\\value` does not take direct arguments; use `\\value:for{name}`
+error: `\\value:for{...}` requires a `:for{name}` argument
+error: `\\value:for{...}` accepts only a single name
+error: `\\value:for{...}` accepts only a single symbol name or `\\symbol:for{name}`
+error: Unrecognized symbol `missing`
+== end:output ==

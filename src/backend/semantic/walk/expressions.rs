@@ -90,6 +90,12 @@ pub(in crate::backend::semantic) fn walk_expression(
             walk_expression(subject, visit);
             walk_expression(collection, visit);
         }
+        ExpressionKind::FreshFor { symbol, target } => {
+            walk_expression(symbol, visit);
+            if let FreshForTarget::Expression(target) = target {
+                walk_expression(target, visit);
+            }
+        }
         ExpressionKind::SpecStatement(statement) => walk_expression(&statement.subject, visit),
         ExpressionKind::SpecPredicate(statement) => walk_expression(&statement.subject, visit),
         ExpressionKind::SpecStatementExpr {

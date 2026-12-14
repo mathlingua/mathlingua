@@ -7,7 +7,8 @@ use super::ast::{
     CommandContextArgument, CommandContextKind, CommandExpression, CommandExpressionTailPart,
     CommandHeader, CommandHeaderNode, CommandHeaderTailPart, CurlyExpressionArgs, CurlyHeadingArgs,
     DeclarationRelation, DeclarationStatement, Expression, ExpressionAlias, ExpressionAliasLhs,
-    ExpressionBinding, ExpressionKind, FormOrDeclaration, FormOrDeclarationKind, FunctionForm,
+    ExpressionBinding, ExpressionKind, FormOrDeclaration, FormOrDeclarationKind, FreshForTarget,
+    FunctionForm,
     FunctionNamedExpressionElement, FunctionNamedExpressionElementLhs, FunctionType,
     FunctionTypeSpec, FunctionTypeSpecKind, FunctionVariadicParameter, FunctionVariadicRange,
     IndexedCall,
@@ -1471,6 +1472,9 @@ pub fn parse_expression(input: &str) -> Result<Expression, ParseError> {
             ));
         }
     }
+    if let Some(expression) = parse_fresh_for_expression(input) {
+        return expression;
+    }
     if let Some(index) = find_top_level_substring(input, " is ") {
         let type_text = input[index + 4..].trim();
         if contains_top_level(type_text, "->")
@@ -2135,6 +2139,7 @@ fn token_literal(token: &Token) -> &'static str {
         Token::Via => "via",
         Token::MemberOf => "memberOf",
         Token::Satisfies => "satisfies",
+        Token::FreshFor => "freshFor",
         Token::FunctionArrow => "=>",
         Token::TypeArrow => "->",
         Token::CommandStart => "\\",
@@ -2175,7 +2180,8 @@ fn token_literal(token: &Token) -> &'static str {
         | Token::BothSpecialOperator(_)
         | Token::LeftSpecialOperator(_)
         | Token::RightSpecialOperator(_)
-        | Token::Label(_) => "token",
+        | Token::Label(_)
+        | Token::LabelRef(_) => "token",
     }
 }
 
@@ -2675,6 +2681,13 @@ fn parse_builtin_command_tail(
         }
 
         let tail_body = &input[1..];
+        if !tail_body
+            .chars()
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '$')
+        {
+            break;
+        }
         let (chain_text, rest) = split_prefix_by_delimiters(tail_body, &['{']);
         let chain = parse_chain(chain_text)?;
         let (args, remaining) = parse_builtin_command_args(rest)?;
@@ -2699,26 +2712,96 @@ fn parse_builtin_command_expression(input: &str) -> Option<Result<Expression, Pa
     let input = input.trim();
     let body = input.strip_prefix("\\\\")?;
 
-    Some((|| {
-        let (chain_text, rest) = split_prefix_by_delimiters(body, &['{', ':']);
-        let chain = parse_chain(chain_text)?;
-        let (head_args, rest) = parse_builtin_command_args(rest)?;
-        let (tail, rest) = parse_builtin_command_tail(rest)?;
-        if !rest.trim().is_empty() {
-            return Err(ParseError::custom(format!(
-                "unexpected trailing text `{}` in builtin command",
-                rest.trim()
-            )));
-        }
+    let (chain_text, rest) = split_prefix_by_delimiters(body, &['{', ':']);
+    let Ok(chain) = parse_chain(chain_text) else {
+        return None;
+    };
+    let (head_args, rest) = match parse_builtin_command_args(rest) {
+        Ok(parsed) => parsed,
+        Err(error) => return Some(Err(error)),
+    };
+    let (tail, rest) = match parse_builtin_command_tail(rest) {
+        Ok(parsed) => parsed,
+        Err(error) => return Some(Err(error)),
+    };
+    if !rest.trim().is_empty() {
+        return None;
+    }
 
+    Some(Ok(Expression::new(
+        span_all(input),
+        ExpressionKind::BuiltinCommand(BuiltinCommandExpression {
+            span: span_all(input),
+            chain,
+            head_args,
+            tail,
+        }),
+    )))
+}
+
+fn find_top_level_keyword(input: &str, keyword: &str) -> Option<usize> {
+    let is_word_char = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '\'';
+    let mut state = ScanState::default();
+    for (index, ch) in input.char_indices() {
+        if state.is_top_level() && input[index..].starts_with(keyword) {
+            let before_ok = input[..index]
+                .chars()
+                .next_back()
+                .is_none_or(|prev| !is_word_char(prev));
+            let after_index = index + keyword.len();
+            let after_ok = input[after_index..]
+                .chars()
+                .next()
+                .is_none_or(|next| !is_word_char(next));
+            if before_ok && after_ok {
+                return Some(index);
+            }
+        }
+        state.advance(ch);
+    }
+    None
+}
+
+fn parse_single_label_reference(input: &str) -> Result<Label, ParseError> {
+    let labels = parse_label_references(input)?;
+    if labels.len() != 1 {
+        return Err(ParseError::custom(
+            "`freshFor` accepts a single label reference of the form `(:label:)`",
+        ));
+    }
+    Ok(labels.into_iter().next().expect("checked len == 1"))
+}
+
+fn parse_fresh_for_expression(input: &str) -> Option<Result<Expression, ParseError>> {
+    let input = input.trim();
+    let index = find_top_level_keyword(input, "freshFor")?;
+    let lhs = input[..index].trim();
+    let rhs = input[index + "freshFor".len()..].trim();
+    if contains_top_level(lhs, "=>") {
+        return None;
+    }
+
+    Some((|| {
+        if lhs.is_empty() || rhs.is_empty() {
+            return Err(ParseError::custom(
+                "`freshFor` requires both a symbol expression on the left and a target on the right",
+            ));
+        }
+        if find_top_level_keyword(rhs, "freshFor").is_some() {
+            return Err(ParseError::custom("`freshFor` cannot be chained"));
+        }
+        let symbol = parse_expression(lhs)?;
+        let target = if rhs.starts_with("(:") && rhs.ends_with(":)") {
+            FreshForTarget::Label(parse_single_label_reference(rhs)?)
+        } else {
+            FreshForTarget::Expression(Box::new(parse_expression(rhs)?))
+        };
         Ok(Expression::new(
             span_all(input),
-            ExpressionKind::BuiltinCommand(BuiltinCommandExpression {
-                span: span_all(input),
-                chain,
-                head_args,
-                tail,
-            }),
+            ExpressionKind::FreshFor {
+                symbol: Box::new(symbol),
+                target,
+            },
         ))
     })())
 }
@@ -7487,5 +7570,88 @@ mod tests {
 
         assert_eq!(context.kind, CommandContextKind::Given);
         assert_eq!(context.arguments.len(), 2);
+    }
+
+    #[test]
+    fn parses_symbol_value_builtins_and_fresh_for() {
+        use super::{FreshForTarget, parse_refined_declaration_statement};
+        let sym = parse_expression(r#"\\symbol:for{x}"#).unwrap();
+        assert!(matches!(sym.kind, ExpressionKind::BuiltinCommand(_)));
+
+        let val = parse_expression(r#"\\value:for{xs}"#).unwrap();
+        assert!(matches!(val.kind, ExpressionKind::BuiltinCommand(_)));
+
+        let nested = parse_expression(r#"\\value:for{\\symbol:for{x}}"#).unwrap();
+        assert!(matches!(nested.kind, ExpressionKind::BuiltinCommand(_)));
+
+        let arith = parse_expression(r#"\\value:for{xs} + 1"#).unwrap();
+        assert!(matches!(arith.kind, ExpressionKind::Binary { .. }));
+
+        let colon_arith = parse_expression(r#"\\value:for{xs} :+ 1"#).unwrap();
+        assert!(matches!(colon_arith.kind, ExpressionKind::Binary { .. }));
+
+        let fresh_expr = parse_expression(r#"\\symbol:for{x} freshFor f"#).unwrap();
+        match fresh_expr.kind {
+            ExpressionKind::FreshFor { symbol, target } => {
+                assert!(matches!(symbol.kind, ExpressionKind::BuiltinCommand(_)));
+                assert!(matches!(
+                    target,
+                    FreshForTarget::Expression(expr) if matches!(expr.kind, ExpressionKind::Name(ref n) if n == "f")
+                ));
+            }
+            other => panic!("expected FreshFor, got {other:?}"),
+        }
+
+        let fresh_label = parse_expression(r#"\\symbol:for{x} freshFor (:my.block:)"#).unwrap();
+        match fresh_label.kind {
+            ExpressionKind::FreshFor { target, .. } => match target {
+                FreshForTarget::Label(label) => {
+                    assert_eq!(label.parts, vec!["my".to_owned(), "block".to_owned()]);
+                }
+                other => panic!("expected Label target, got {other:?}"),
+            },
+            other => panic!("expected FreshFor, got {other:?}"),
+        }
+
+        let fresh_grouped =
+            parse_expression(r#"(. \\symbol:for{x} freshFor (:blk:) .) \.and./ P"#).unwrap();
+        assert!(matches!(
+            fresh_grouped.kind,
+            ExpressionKind::InfixCommand { .. }
+        ));
+
+        let fresh_in_mapping =
+            parse_expression(r#"(x_ is \set) => \\symbol:for{x_} freshFor f"#).unwrap();
+        match fresh_in_mapping.kind {
+            ExpressionKind::Mapping { rhs, .. } => {
+                assert!(matches!(rhs.kind, ExpressionKind::FreshFor { .. }));
+            }
+            other => panic!("expected Mapping with FreshFor rhs, got {other:?}"),
+        }
+
+        let fresh_builtin_rhs =
+            parse_expression(r#"\\symbol:for{x} freshFor \\forAll{y, z is \set}:then{y = z}"#)
+                .unwrap();
+        assert!(matches!(
+            fresh_builtin_rhs.kind,
+            ExpressionKind::FreshFor {
+                target: FreshForTarget::Expression(_),
+                ..
+            }
+        ));
+
+        let decl = parse_refined_declaration_statement(r#"xs := \\symbol:for{x}"#).unwrap();
+        assert!(decl.definition.is_some());
+
+        let typed_decl = parse_refined_declaration_statement(r#"s is \\symbol"#).unwrap();
+        assert!(matches!(
+            typed_decl.relation,
+            Some(DeclarationRelation::Is(TypeExpression::Builtin { .. }))
+        ));
+
+        assert!(parse_expression(r#"\\symbol:for{x} freshFor f freshFor g"#).is_err());
+        assert!(parse_expression(r#"\\symbol:for{x} freshFor (:a, b:)"#).is_err());
+        assert!(parse_expression(r#"\\symbol:for{x} freshFor"#).is_err());
+        assert!(parse_expression(r#"freshFor f"#).is_err());
     }
 }

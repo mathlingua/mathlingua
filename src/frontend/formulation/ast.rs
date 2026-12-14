@@ -577,6 +577,19 @@ pub enum ExpressionKind {
         subject: Box<Expression>,
         collection: Box<Expression>,
     },
+    /// Freshness assertion: `<symbol> freshFor <target>`, where `<symbol>` is a
+    /// `\\symbol` expression and `<target>` is either any expression or a
+    /// `(:label:)` reference to a labeled block/item in the enclosing construct.
+    FreshFor {
+        symbol: Box<Expression>,
+        target: FreshForTarget,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FreshForTarget {
+    Expression(Box<Expression>),
+    Label(Label),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

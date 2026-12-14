@@ -560,6 +560,7 @@ const BUILTIN_COMMANDS: &[(&str, &str, bool, &str)] = &[
     ),
     ("\\\\type", "\\\\type", false, "builtin type"),
     ("\\\\anything", "\\\\anything", false, "builtin type"),
+    ("\\\\symbol", "\\\\symbol", false, "builtin type"),
     ("\\\\abstract", "\\\\abstract", false, "builtin specifier"),
     ("\\\\encoding", "\\\\encoding", false, "builtin specifier"),
     ("\\\\dynamic", "\\\\dynamic", false, "builtin specifier"),
@@ -643,6 +644,18 @@ const BUILTIN_COMMANDS: &[(&str, &str, bool, &str)] = &[
         "builtin expression",
     ),
     (
+        "\\\\symbol:for{x}",
+        "\\\\\\\\symbol:for{${1:x}}",
+        true,
+        "builtin expression",
+    ),
+    (
+        "\\\\value:for{xs}",
+        "\\\\\\\\value:for{${1:xs}}",
+        true,
+        "builtin expression",
+    ),
+    (
         "\\\\map{f}{xs}",
         "\\\\\\\\map{${1:f}}{${2:xs}}",
         true,
@@ -676,6 +689,7 @@ const FORMULATION_KEYWORDS: &[&str] = &[
     "then",
     "else",
     "iff",
+    "freshFor",
 ];
 
 fn group_spec(head: &str) -> Option<&'static GroupSpec> {
@@ -1914,5 +1928,17 @@ Resource:
         assert!(!labels(&remaining).contains(&":part{1}".to_string()));
         assert!(labels(&remaining).contains(&":chapter{1}".to_string()));
         assert!(labels(&remaining).contains(&":section{1}".to_string()));
+    }
+
+    #[test]
+    fn completions_include_symbol_value_builtins_and_fresh_for_keyword() {
+        let builtins = complete("Declares: X\n. \\\\", 1, 4);
+        let builtin_labels = labels(&builtins);
+        assert!(builtin_labels.contains(&"\\\\symbol".to_string()));
+        assert!(builtin_labels.contains(&"\\\\symbol:for{x}".to_string()));
+        assert!(builtin_labels.contains(&"\\\\value:for{xs}".to_string()));
+
+        let kw = complete("Theorem:\nthen: xs fresh", 1, 14);
+        assert!(labels(&kw).contains(&"freshFor".to_string()));
     }
 }

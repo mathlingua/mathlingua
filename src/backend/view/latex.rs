@@ -7,8 +7,8 @@ use super::render::{
 use crate::backend::collection::{SourceCollection, SourceFileFilter};
 use crate::events::{Event, EventLocation, EventLog, Level};
 use crate::frontend::formulation::ast::{
-    Chain, ChainPart, CurlyExpressionArgs, Expression, ExpressionKind, ParenExpressionArgs, Span,
-    TupleExpressionElement, TypeExpression,
+    Chain, ChainPart, CurlyExpressionArgs, Expression, ExpressionKind, FreshForTarget,
+    ParenExpressionArgs, Span, TupleExpressionElement, TypeExpression,
 };
 use crate::frontend::formulation::{parse_expression, parse_type_expression};
 use crate::frontend::proto::ast::{Argument, Group, Section};
@@ -857,6 +857,12 @@ fn collect_from_expression(
         ExpressionKind::Satisfies { subject, spec } => {
             collect_from_expression(subject, registry, out);
             collect_from_expression(spec, registry, out);
+        }
+        ExpressionKind::FreshFor { symbol, target } => {
+            collect_from_expression(symbol, registry, out);
+            if let FreshForTarget::Expression(target) = target {
+                collect_from_expression(target, registry, out);
+            }
         }
         _ => {}
     }

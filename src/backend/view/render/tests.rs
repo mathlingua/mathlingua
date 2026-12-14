@@ -1799,3 +1799,43 @@ fn renders_variadic_mapping_declarations_as_separate_arguments() {
         Some(r#"x_{1}, \ldots \in A"#.to_string())
     );
 }
+
+#[test]
+fn renders_symbol_value_and_fresh_for_in_prose_style_with_valid_katex() {
+    let registry = registry_for(
+        r#"Writing:
+. "varphi :~> \varphi"
+"#,
+    );
+
+    let cases = [
+        (r#"s is \\symbol"#, r#"s \textrm{ is } \textrm{symbol}"#),
+        (r#"\\symbol:for{x}"#, r#"\textrm{symbol for } x"#),
+        (r#"xs := \\symbol:for{x}"#, r#"xs := \textrm{symbol for } x"#),
+        (r#"\\value:for{xs}"#, r#"\textrm{value for } xs"#),
+        (
+            r#"\\value:for{\\symbol:for{x}}"#,
+            r#"\textrm{value for } \textrm{symbol for } x"#,
+        ),
+        (
+            r#"\\symbol:for{B} freshFor varphi"#,
+            r#"\textrm{symbol for } B \textrm{ fresh for } \varphi"#,
+        ),
+        (
+            r#"xs freshFor f"#,
+            r#"xs \textrm{ fresh for } f"#,
+        ),
+        (
+            r#"\\symbol:for{x} freshFor (:my.block:)"#,
+            r#"\textrm{symbol for } x \textrm{ fresh for } \textrm{[my.block]}"#,
+        ),
+    ];
+
+    for (input, expected) in cases {
+        let rendered = render_formulation_latex(input, &registry)
+            .unwrap_or_else(|| panic!("expected `{input}` to render"));
+        assert_eq!(rendered, expected, "unexpected LaTeX for `{input}`");
+        crate::backend::view::latex::validate_latex(&rendered)
+            .unwrap_or_else(|error| panic!("KaTeX rejected `{rendered}` for `{input}`: {error}"));
+    }
+}

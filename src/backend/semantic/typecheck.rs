@@ -1215,10 +1215,7 @@ fn sub_expressions(expression: &Expression) -> Vec<&Expression> {
             subject,
             collection,
         } => vec![subject.as_ref(), collection.as_ref()],
-        ExpressionKind::FreshFor { symbol, target } => match target {
-            FreshForTarget::Expression(target) => vec![symbol.as_ref(), target.as_ref()],
-            FreshForTarget::Label(_) => vec![symbol.as_ref()],
-        },
+        ExpressionKind::FreshFor { symbol, target } => vec![symbol.as_ref(), target.as_ref()],
     }
 }
 
@@ -1736,9 +1733,7 @@ fn collect_inferred_names_in_expression(expression: &Expression, names: &mut Vec
         }
         ExpressionKind::FreshFor { symbol, target } => {
             collect_inferred_names_in_expression(symbol, names);
-            if let FreshForTarget::Expression(target) = target {
-                collect_inferred_names_in_expression(target, names);
-            }
+            collect_inferred_names_in_expression(target, names);
         }
         _ => {}
     }
@@ -6519,20 +6514,26 @@ fn collect_expression_referenced_labels(expression: &Expression, labels: &mut BT
             collect_command_referenced_labels(command, labels);
         }
         ExpressionKind::BuiltinCommand(command) => {
-            for args in command
-                .head_args
-                .iter()
-                .chain(command.tail.iter().flat_map(|tail| tail.args.iter()))
+            if let Some(SymbolicFormArg::Expression(expression)) = extract_symbolic_form_arg(command)
             {
-                for argument in &args.arguments {
-                    match argument {
-                        BuiltinCommandArgument::Expression(expression) => {
-                            collect_expression_referenced_labels(expression, labels)
+                collect_expression_referenced_labels(&expression, labels);
+            } else {
+                for args in command
+                    .head_args
+                    .iter()
+                    .chain(command.tail.iter().flat_map(|tail| tail.args.iter()))
+                {
+                    for argument in &args.arguments {
+                        match argument {
+                            BuiltinCommandArgument::Expression(expression) => {
+                                collect_expression_referenced_labels(expression, labels)
+                            }
+                            BuiltinCommandArgument::Declaration(statement) => {
+                                collect_declaration_referenced_labels(statement, labels)
+                            }
+                            BuiltinCommandArgument::Text(_)
+                            | BuiltinCommandArgument::LabelRef(_) => {}
                         }
-                        BuiltinCommandArgument::Declaration(statement) => {
-                            collect_declaration_referenced_labels(statement, labels)
-                        }
-                        BuiltinCommandArgument::Text(_) => {}
                     }
                 }
             }
@@ -6573,9 +6574,7 @@ fn collect_expression_referenced_labels(expression: &Expression, labels: &mut BT
         }
         ExpressionKind::FreshFor { symbol, target } => {
             collect_expression_referenced_labels(symbol, labels);
-            if let FreshForTarget::Expression(target) = target {
-                collect_expression_referenced_labels(target, labels);
-            }
+            collect_expression_referenced_labels(target, labels);
         }
         ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
             collect_expression_referenced_labels(&statement.subject, labels)
@@ -8552,6 +8551,7 @@ fn declaration_states_type(statement: &DeclarationStatement) -> bool {
         || statement.definition.as_ref().is_some_and(|definition| {
             matches!(definition.kind, ExpressionKind::Coercion { .. })
                 || expression_symbol_for_name(definition).is_some()
+                || expression_is_symbolic_form_of(definition)
         })
 }
 
@@ -9340,6 +9340,10 @@ fn collect_expression_names(expression: &Expression, names: &mut BTreeSet<String
                         names.insert(name);
                     }
                 }
+            } else if let Some(SymbolicFormArg::Expression(expression)) =
+                extract_symbolic_form_arg(command)
+            {
+                collect_expression_names(&expression, names);
             }
         }
         ExpressionKind::InfixCommand {
@@ -9396,9 +9400,7 @@ fn collect_expression_names(expression: &Expression, names: &mut BTreeSet<String
         }
         ExpressionKind::FreshFor { symbol, target } => {
             collect_expression_names(symbol, names);
-            if let FreshForTarget::Expression(target) = target {
-                collect_expression_names(target, names);
-            }
+            collect_expression_names(target, names);
         }
         ExpressionKind::SpecStatementExpr {
             subject, target, ..
@@ -10085,6 +10087,9 @@ fn check_builtin_command_expression(
         }
         "symbol" => check_symbol_for_builtin(command, context, path, locator, event_log),
         "value" => check_value_for_builtin(command, context, path, locator, registry, event_log),
+        "symbolicForm" => {
+            check_symbolic_form_builtin(command, context, path, locator, registry, event_log)
+        }
         "not" => {
             let clauses = parse_builtin_clause_arguments(
                 command,
@@ -10550,7 +10555,7 @@ fn parse_single_name_from_builtin_arg(argument: &BuiltinCommandArgument) -> Opti
                 _ => None,
             }
         }
-        BuiltinCommandArgument::Declaration(_) => None,
+        BuiltinCommandArgument::Declaration(_) | BuiltinCommandArgument::LabelRef(_) => None,
     }
 }
 
@@ -10615,8 +10620,77 @@ fn extract_value_for_arg(command: &BuiltinCommandExpression) -> Option<ValueForA
                 _ => None,
             }
         }
+        BuiltinCommandArgument::Declaration(_) | BuiltinCommandArgument::LabelRef(_) => None,
+    }
+}
+
+#[derive(Clone, Debug)]
+enum SymbolicFormArg {
+    Expression(Expression),
+    Label(Label),
+}
+
+fn unwrap_symbolic_form_of_key(key: &str) -> Option<&str> {
+    let after_prefix = key.strip_prefix("\\\\symbolicForm:of{")?;
+    let close = find_matching_closing_brace(after_prefix)?;
+    if close + 1 != after_prefix.len() {
+        return None;
+    }
+    let inner = after_prefix[..close].trim();
+    if inner.is_empty() { None } else { Some(inner) }
+}
+
+fn extract_symbolic_form_arg(command: &BuiltinCommandExpression) -> Option<SymbolicFormArg> {
+    if format_chain(&command.chain) != "symbolicForm"
+        || !command.head_args.is_empty()
+        || command.tail.len() != 1
+    {
+        return None;
+    }
+    let tail = &command.tail[0];
+    if format_chain(&tail.chain) != "of"
+        || tail.args.len() != 1
+        || tail.args[0].arguments.len() != 1
+    {
+        return None;
+    }
+    match &tail.args[0].arguments[0] {
+        BuiltinCommandArgument::LabelRef(label) => Some(SymbolicFormArg::Label(label.clone())),
+        BuiltinCommandArgument::Expression(expression) => {
+            Some(SymbolicFormArg::Expression(expression.clone()))
+        }
+        BuiltinCommandArgument::Text(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            if trimmed.starts_with("(:") {
+                let mut labels = crate::frontend::formulation::parse_label_references(trimmed).ok()?;
+                if labels.len() == 1 {
+                    return Some(SymbolicFormArg::Label(labels.remove(0)));
+                }
+                return None;
+            }
+            crate::frontend::formulation::parse_expression(trimmed)
+                .ok()
+                .map(SymbolicFormArg::Expression)
+        }
         BuiltinCommandArgument::Declaration(_) => None,
     }
+}
+
+fn expression_symbolic_form_arg(expression: &Expression) -> Option<SymbolicFormArg> {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            expression_symbolic_form_arg(expression)
+        }
+        ExpressionKind::BuiltinCommand(command) => extract_symbolic_form_arg(command),
+        _ => None,
+    }
+}
+
+fn expression_is_symbolic_form_of(expression: &Expression) -> bool {
+    expression_symbolic_form_arg(expression).is_some()
 }
 
 fn expression_symbol_for_name(expression: &Expression) -> Option<String> {
@@ -10707,6 +10781,21 @@ fn check_declaration_symbol_self_reference(
             locator.locate_symbol(&name),
             format!("Unrecognized symbol `{name}`"),
         );
+    }
+    if let Some(SymbolicFormArg::Expression(inner)) = expression_symbolic_form_arg(definition) {
+        let mut names = BTreeSet::new();
+        collect_expression_names(&inner, &mut names);
+        for name in names {
+            let unstropped = unstropped_name(&name);
+            if newly_introduced.contains(&unstropped) {
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(&unstropped),
+                    format!("Unrecognized symbol `{unstropped}`"),
+                );
+            }
+        }
     }
 }
 
@@ -10896,6 +10985,110 @@ fn expression_is_symbol_typed(
     prove_fact(&required, &extended, registry)
 }
 
+fn check_symbolic_form_builtin(
+    command: &BuiltinCommandExpression,
+    context: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    if !command.head_args.is_empty() {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\symbolicForm` does not take direct arguments; use `\\\\symbolicForm:of{...}`",
+        );
+        if command.tail.is_empty() {
+            return;
+        }
+    }
+    check_builtin_tail_names(command, &["of"], path, locator, event_log);
+    let of_tails: Vec<&BuiltinCommandTailPart> = command
+        .tail
+        .iter()
+        .filter(|tail| format_chain(&tail.chain) == "of")
+        .collect();
+    if of_tails.is_empty() {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\symbolicForm:of{...}` requires an `:of{...}` argument",
+        );
+        return;
+    }
+    let of_args = builtin_tail_arguments(command, "of");
+    if of_tails.len() != 1 || of_tails[0].args.len() != 1 || of_args.len() != 1 {
+        emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            "`\\\\symbolicForm:of{...}` accepts only a single expression or `(:label:)` reference",
+        );
+        return;
+    }
+    let Some(arg) = extract_symbolic_form_arg(command) else {
+        let message = match of_args[0] {
+            BuiltinCommandArgument::Text(text) if text.trim().starts_with("(:") => {
+                "`\\\\symbolicForm:of{...}` accepts a single label reference of the form `(:label:)`"
+            }
+            _ => "`\\\\symbolicForm:of{...}` expects a valid expression or `(:label:)` reference",
+        };
+        emit_builtin_command_error(command, path, locator, event_log, message);
+        return;
+    };
+    match arg {
+        SymbolicFormArg::Expression(expression) => {
+            check_expression(&expression, context, path, locator, registry, event_log);
+        }
+        SymbolicFormArg::Label(label) => {
+            let key = label.to_string();
+            if !context.has_reference_label(&key) {
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(&key),
+                    format!("Unknown reference label `{key}`"),
+                );
+            }
+        }
+    }
+}
+
+fn expression_is_symbolic_form_typed(
+    expression: &Expression,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> bool {
+    if expression_is_symbolic_form_of(expression) {
+        return true;
+    }
+    let key = effective_key_for_expression(expression, context, registry);
+    let required = TypeFact::Is {
+        subject: key.clone(),
+        ty: BUILTIN_SYMBOLIC_FORM_SIGNATURE.to_owned(),
+        signature: BUILTIN_SYMBOLIC_FORM_SIGNATURE.to_owned(),
+    };
+    if prove_fact(&required, context, registry) {
+        return true;
+    }
+    let mut resolving = HashSet::new();
+    let result_facts = expression_result_facts(expression, &key, context, registry, &mut resolving);
+    if result_facts.is_empty() {
+        return false;
+    }
+    let mut extended = context.clone();
+    for fact in result_facts {
+        extended.add_fact(fact);
+    }
+    prove_fact(&required, &extended, registry)
+}
+
 fn assume_builtin_command_expression(
     command: &BuiltinCommandExpression,
     context: &mut TypeContext,
@@ -11026,6 +11219,13 @@ fn assume_builtin_binding_argument(
         BuiltinCommandArgument::Expression(expression) => {
             assume_fact_expression(expression, context, path, locator, registry, event_log);
         }
+        BuiltinCommandArgument::LabelRef(label) => emit_builtin_command_error(
+            command,
+            path,
+            locator,
+            event_log,
+            format!("Invalid builtin binding `(:{label}:)`"),
+        ),
     }
 }
 
@@ -11065,6 +11265,16 @@ fn parse_builtin_clause_arguments(
             }
             BuiltinCommandArgument::Expression(expression) => {
                 Some(Clause::Expression(expression.clone()))
+            }
+            BuiltinCommandArgument::LabelRef(label) => {
+                emit_builtin_command_error(
+                    command,
+                    path,
+                    locator,
+                    event_log,
+                    format!("Invalid builtin clause argument `(:{label}:)`"),
+                );
+                None
             }
         })
         .collect()
@@ -11491,11 +11701,9 @@ fn declare_inferred_parameters_in_expression(
             declare_inferred_parameters_in_expression(
                 symbol, context, path, locator, registry, event_log,
             );
-            if let FreshForTarget::Expression(target) = target {
-                declare_inferred_parameters_in_expression(
-                    target, context, path, locator, registry, event_log,
-                );
-            }
+            declare_inferred_parameters_in_expression(
+                target, context, path, locator, registry, event_log,
+            );
         }
         _ => {}
     }
@@ -12902,21 +13110,26 @@ fn check_expression(
                     ),
                 );
             }
-            match target {
-                FreshForTarget::Expression(target) => {
-                    check_expression(target, context, path, locator, registry, event_log);
+            check_expression(target, context, path, locator, registry, event_log);
+            let already_failed_target = match &target.kind {
+                ExpressionKind::Name(name) => !is_literal_name(name) && !context.has_name(name),
+                ExpressionKind::BuiltinCommand(command) => {
+                    format_chain(&command.chain) == "symbolicForm"
                 }
-                FreshForTarget::Label(label) => {
-                    let key = label.to_string();
-                    if !context.has_reference_label(&key) {
-                        emit_error(
-                            event_log,
-                            path,
-                            locator.locate_symbol(&key),
-                            format!("Unknown reference label `{key}`"),
-                        );
-                    }
-                }
+                _ => false,
+            };
+            if !already_failed_target
+                && !expression_is_symbolic_form_typed(target, context, registry)
+            {
+                let target_key = key_for_expression(target);
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(&target_key),
+                    format!(
+                        "Right-hand side of `freshFor` must have type `\\\\symbolicForm`, found `{target_key}` (wrap expressions or labels in `\\\\symbolicForm:of{{...}}`)"
+                    ),
+                );
             }
         }
         ExpressionKind::IsPredicate { subject, command }
@@ -13325,9 +13538,7 @@ fn add_cast_expression_facts(expression: &Expression, context: &mut TypeContext)
         }
         ExpressionKind::FreshFor { symbol, target } => {
             add_cast_expression_facts(symbol, context);
-            if let FreshForTarget::Expression(target) = target {
-                add_cast_expression_facts(target, context);
-            }
+            add_cast_expression_facts(target, context);
         }
     }
 }
@@ -13401,7 +13612,7 @@ fn add_builtin_command_argument_cast_facts(
     context: &mut TypeContext,
 ) {
     match argument {
-        BuiltinCommandArgument::Text(_) => {}
+        BuiltinCommandArgument::Text(_) | BuiltinCommandArgument::LabelRef(_) => {}
         BuiltinCommandArgument::Declaration(statement) => {
             add_declaration_statement_cast_facts(statement, context);
         }
@@ -13568,6 +13779,13 @@ fn check_set_predicate(
                     subject: target_key.clone(),
                     ty: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
                     signature: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+                });
+            }
+            if expression_is_symbolic_form_of(value) {
+                context.add_fact(TypeFact::Is {
+                    subject: target_key.clone(),
+                    ty: BUILTIN_SYMBOLIC_FORM_SIGNATURE.to_owned(),
+                    signature: BUILTIN_SYMBOLIC_FORM_SIGNATURE.to_owned(),
                 });
             }
             let value_key = context.reduce_value_for_in_key(&key_for_expression(value));
@@ -14520,6 +14738,12 @@ fn expression_result_facts(
                     subject: result_subject.to_owned(),
                     ty: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
                     signature: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+                }]
+            } else if extract_symbolic_form_arg(command).is_some() {
+                vec![TypeFact::Is {
+                    subject: result_subject.to_owned(),
+                    ty: BUILTIN_SYMBOLIC_FORM_SIGNATURE.to_owned(),
+                    signature: BUILTIN_SYMBOLIC_FORM_SIGNATURE.to_owned(),
                 }]
             } else if let Some(arg) = extract_value_for_arg(command) {
                 let target_name = match arg {
@@ -16378,6 +16602,10 @@ fn collect_defined_expression_names(expression: &Expression, names: &mut Vec<Str
                         names.push(name);
                     }
                 }
+            } else if let Some(SymbolicFormArg::Expression(expression)) =
+                extract_symbolic_form_arg(command)
+            {
+                collect_defined_expression_names(&expression, names);
             }
         }
         ExpressionKind::InfixCommand {
@@ -16433,9 +16661,7 @@ fn collect_defined_expression_names(expression: &Expression, names: &mut Vec<Str
         }
         ExpressionKind::FreshFor { symbol, target } => {
             collect_defined_expression_names(symbol, names);
-            if let FreshForTarget::Expression(target) = target {
-                collect_defined_expression_names(target, names);
-            }
+            collect_defined_expression_names(target, names);
         }
         ExpressionKind::IsPredicate { subject, command }
         | ExpressionKind::IsNotPredicate { subject, command } => {
@@ -19481,12 +19707,17 @@ fn builtin_fact_holds(required: &TypeFact, registry: &SignatureRegistry) -> bool
         BUILTIN_SPECIFICATION_SIGNATURE => key_is_specification(subject),
         BUILTIN_TYPE_SIGNATURE => key_is_type(subject, registry),
         BUILTIN_SYMBOL_SIGNATURE => key_is_symbol(subject),
+        BUILTIN_SYMBOLIC_FORM_SIGNATURE => key_is_symbolic_form(subject),
         _ => false,
     }
 }
 
 fn key_is_symbol(key: &str) -> bool {
     unwrap_symbol_for_key(key).is_some()
+}
+
+fn key_is_symbolic_form(key: &str) -> bool {
+    unwrap_symbolic_form_of_key(key).is_some()
 }
 
 fn key_is_type(key: &str, registry: &SignatureRegistry) -> bool {
@@ -22672,9 +22903,7 @@ fn declare_names_from_expression(expression: &Expression, context: &mut TypeCont
         }
         ExpressionKind::FreshFor { symbol, target } => {
             declare_names_from_expression(symbol, context);
-            if let FreshForTarget::Expression(target) = target {
-                declare_names_from_expression(target, context);
-            }
+            declare_names_from_expression(target, context);
         }
         ExpressionKind::IsPredicate { subject, command }
         | ExpressionKind::IsNotPredicate { subject, command } => {
@@ -22972,10 +23201,7 @@ fn substitute_expression(
         },
         ExpressionKind::FreshFor { symbol, target } => ExpressionKind::FreshFor {
             symbol: boxed(symbol),
-            target: match target {
-                FreshForTarget::Expression(target) => FreshForTarget::Expression(boxed(target)),
-                FreshForTarget::Label(label) => FreshForTarget::Label(label.clone()),
-            },
+            target: boxed(target),
         },
         // Predicate/command-heavy and leaf nodes not expected to carry substitutable
         // parameters inside a set-definition body are left unchanged.
@@ -23626,6 +23852,16 @@ fn facts_from_declaration_cast_definition(statement: &DeclarationStatement) -> V
             })
             .collect();
     }
+    if expression_is_symbolic_form_of(definition) {
+        return declaration_subject_keys(statement)
+            .into_iter()
+            .map(|subject| TypeFact::Is {
+                subject,
+                ty: BUILTIN_SYMBOLIC_FORM_SIGNATURE.to_owned(),
+                signature: BUILTIN_SYMBOLIC_FORM_SIGNATURE.to_owned(),
+            })
+            .collect();
+    }
     let ExpressionKind::Coercion { ty, .. } = &definition.kind else {
         return Vec::new();
     };
@@ -23633,6 +23869,35 @@ fn facts_from_declaration_cast_definition(statement: &DeclarationStatement) -> V
         .into_iter()
         .filter_map(|subject| fact_from_type_key_assertion_without_context(subject, ty))
         .collect()
+}
+
+fn expression_unwrapped_name(expression: &Expression) -> Option<&str> {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            expression_unwrapped_name(expression)
+        }
+        ExpressionKind::Name(name) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+fn name_has_builtin_type_fact(name: &str, signature: &str, context: &TypeContext) -> bool {
+    let norm = context.normalize_key(name);
+    context.facts.iter().any(|fact| {
+        if let TypeFact::Is {
+            subject,
+            signature: fact_sig,
+            ..
+        } = fact
+        {
+            fact_sig == signature
+                && (subject == name
+                    || *subject == norm
+                    || context.normalize_key(subject) == norm)
+        } else {
+            false
+        }
+    })
 }
 
 fn facts_from_declaration_cast_definition_in_context(
@@ -23643,7 +23908,10 @@ fn facts_from_declaration_cast_definition_in_context(
         return Vec::new();
     };
     if expression_symbol_for_name(definition).is_some()
-        || matches!(&definition.kind, ExpressionKind::Name(name) if context.resolve_symbol_target(name).is_some())
+        || expression_unwrapped_name(definition).is_some_and(|name| {
+            context.resolve_symbol_target(name).is_some()
+                || name_has_builtin_type_fact(name, BUILTIN_SYMBOL_SIGNATURE, context)
+        })
     {
         return declaration_subject_keys(statement)
             .into_iter()
@@ -23651,6 +23919,19 @@ fn facts_from_declaration_cast_definition_in_context(
                 subject,
                 ty: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
                 signature: BUILTIN_SYMBOL_SIGNATURE.to_owned(),
+            })
+            .collect();
+    }
+    if expression_is_symbolic_form_of(definition)
+        || expression_unwrapped_name(definition)
+            .is_some_and(|name| name_has_builtin_type_fact(name, BUILTIN_SYMBOLIC_FORM_SIGNATURE, context))
+    {
+        return declaration_subject_keys(statement)
+            .into_iter()
+            .map(|subject| TypeFact::Is {
+                subject,
+                ty: BUILTIN_SYMBOLIC_FORM_SIGNATURE.to_owned(),
+                signature: BUILTIN_SYMBOLIC_FORM_SIGNATURE.to_owned(),
             })
             .collect();
     }
@@ -25012,16 +25293,11 @@ fn key_for_expression(expression: &Expression) -> String {
             key_for_expression(subject),
             key_for_expression(collection)
         ),
-        ExpressionKind::FreshFor { symbol, target } => match target {
-            FreshForTarget::Expression(target) => format!(
-                "{} freshFor {}",
-                key_for_expression(symbol),
-                key_for_expression(target)
-            ),
-            FreshForTarget::Label(label) => {
-                format!("{} freshFor (:{label}:)", key_for_expression(symbol))
-            }
-        },
+        ExpressionKind::FreshFor { symbol, target } => format!(
+            "{} freshFor {}",
+            key_for_expression(symbol),
+            key_for_expression(target)
+        ),
         ExpressionKind::SpecPredicate(statement) => format!(
             "{}\"{}\"?{}",
             key_for_expression(&statement.subject),
@@ -25576,6 +25852,16 @@ fn key_for_builtin_command_expression(command: &BuiltinCommandExpression) -> Str
             ValueForArg::SymbolFor(name) => format!("\\\\value:for{{\\\\symbol:for{{{name}}}}}"),
         };
     }
+    if let Some(arg) = extract_symbolic_form_arg(command) {
+        return match arg {
+            SymbolicFormArg::Expression(expression) => {
+                format!("\\\\symbolicForm:of{{{}}}", key_for_expression(&expression))
+            }
+            SymbolicFormArg::Label(label) => {
+                format!("\\\\symbolicForm:of{{(:{label}:)}}")
+            }
+        };
+    }
     let mut key = format!("\\\\{}", format_chain(&command.chain));
     append_builtin_args(&mut key, &command.head_args);
     for tail in &command.tail {
@@ -25786,6 +26072,7 @@ fn key_for_builtin_command_argument(argument: &BuiltinCommandArgument) -> String
         BuiltinCommandArgument::Text(text) => text.clone(),
         BuiltinCommandArgument::Expression(expression) => key_for_expression(expression),
         BuiltinCommandArgument::Declaration(statement) => key_for_declaration_statement(statement),
+        BuiltinCommandArgument::LabelRef(label) => format!("(:{label}:)"),
     }
 }
 

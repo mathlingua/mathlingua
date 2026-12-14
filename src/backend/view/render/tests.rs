@@ -1810,6 +1810,10 @@ fn renders_symbol_value_and_fresh_for_in_prose_style_with_valid_katex() {
 
     let cases = [
         (r#"s is \\symbol"#, r#"s \textrm{ is } \textrm{symbol}"#),
+        (
+            r#"P is \\symbolicForm"#,
+            r#"P \textrm{ is } \textrm{symbolic form}"#,
+        ),
         (r#"\\symbol:for{x}"#, r#"\textrm{symbol for } x"#),
         (r#"xs := \\symbol:for{x}"#, r#"xs := \textrm{symbol for } x"#),
         (r#"\\value:for{xs}"#, r#"\textrm{value for } xs"#),
@@ -1818,16 +1822,29 @@ fn renders_symbol_value_and_fresh_for_in_prose_style_with_valid_katex() {
             r#"\textrm{value for } \textrm{symbol for } x"#,
         ),
         (
-            r#"\\symbol:for{B} freshFor varphi"#,
-            r#"\textrm{symbol for } B \textrm{ fresh for } \varphi"#,
+            r#"\\symbolicForm:of{varphi}"#,
+            r#"\textrm{symbolic form of } \varphi"#,
         ),
         (
-            r#"xs freshFor f"#,
-            r#"xs \textrm{ fresh for } f"#,
+            r#"\\symbolicForm:of{(:my.block:)}"#,
+            r#"\textrm{symbolic form of } \textrm{[my.block]}"#,
         ),
         (
-            r#"\\symbol:for{x} freshFor (:my.block:)"#,
-            r#"\textrm{symbol for } x \textrm{ fresh for } \textrm{[my.block]}"#,
+            r#"F := \\symbolicForm:of{varphi}"#,
+            r#"F := \textrm{symbolic form of } \varphi"#,
+        ),
+        (
+            r#"\\symbol:for{B} freshFor \\symbolicForm:of{varphi}"#,
+            r#"\textrm{symbol for } B \textrm{ fresh for } \textrm{symbolic form of } \varphi"#,
+        ),
+        (r#"x freshFor P"#, r#"x \textrm{ fresh for } P"#),
+        (
+            r#"\\symbol:for{x} freshFor \\symbolicForm:of{(:my.block:)}"#,
+            r#"\textrm{symbol for } x \textrm{ fresh for } \textrm{symbolic form of } \textrm{[my.block]}"#,
+        ),
+        (
+            r#"(. \\symbol:for{x} freshFor \\symbolicForm:of{(:my.block:)} .)"#,
+            r#"\textrm{symbol for } x \textrm{ fresh for } \textrm{symbolic form of } \textrm{[my.block]}"#,
         ),
     ];
 

@@ -191,6 +191,7 @@ pub enum BuiltinCommandArgument {
     Text(String),
     Declaration(DeclarationStatement),
     Expression(Expression),
+    LabelRef(Label),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -578,18 +579,11 @@ pub enum ExpressionKind {
         collection: Box<Expression>,
     },
     /// Freshness assertion: `<symbol> freshFor <target>`, where `<symbol>` is a
-    /// `\\symbol` expression and `<target>` is either any expression or a
-    /// `(:label:)` reference to a labeled block/item in the enclosing construct.
+    /// `\\symbol` expression and `<target>` is a `\\symbolicForm` expression.
     FreshFor {
         symbol: Box<Expression>,
-        target: FreshForTarget,
+        target: Box<Expression>,
     },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FreshForTarget {
-    Expression(Box<Expression>),
-    Label(Label),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

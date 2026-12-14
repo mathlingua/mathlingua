@@ -1,0 +1,44 @@
+== begin:description ==
+Rejects malformed `\\symbolicForm` / `\\symbolicForm:of{...}` invocations, self-referential definitions, and using a `\\symbolicForm` where the wrapped value's type is required.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\needs.set{A}]
+States:
+when: A is \set
+that: A = A
+Appendix:
+. called: "needs set $A?$"
+
+Theorem:
+given:
+. x, y is \set
+. F := \\symbolicForm:of{x}
+then:
+. [blk]: x = x
+. let:
+  . a := \\symbolicForm{x}
+  . b := \\symbolicForm
+  . c := \\symbolicForm:of{x; y}
+  . d := \\symbolicForm:of{(:blk, blk:)}
+  . e := \\symbolicForm:of{[:blk:]}
+  . selfForm := \\symbolicForm:of{selfForm}
+  then:
+  . x = x
+. \needs.set{F}
+. \needs.set{\\symbolicForm:of{y}}
+== end:input ==
+== begin:output ==
+error: `\\symbolicForm` does not take direct arguments; use `\\symbolicForm:of{...}`
+error: `\\symbolicForm:of{...}` requires an `:of{...}` argument
+error: `\\symbolicForm:of{...}` accepts only a single expression or `(:label:)` reference
+error: `\\symbolicForm:of{...}` accepts a single label reference of the form `(:label:)`
+error: `\\symbolicForm:of{...}` expects a valid expression or `(:label:)` reference
+error: Unrecognized symbol `selfForm`
+error: Could not establish requirement `F is \set` for command `\needs.set`
+error: Could not establish requirement `\\symbolicForm:of{y} is \set` for command `\needs.set`
+== end:output ==

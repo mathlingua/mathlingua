@@ -561,6 +561,7 @@ const BUILTIN_COMMANDS: &[(&str, &str, bool, &str)] = &[
     ("\\\\type", "\\\\type", false, "builtin type"),
     ("\\\\anything", "\\\\anything", false, "builtin type"),
     ("\\\\symbol", "\\\\symbol", false, "builtin type"),
+    ("\\\\symbolicForm", "\\\\symbolicForm", false, "builtin type"),
     ("\\\\abstract", "\\\\abstract", false, "builtin specifier"),
     ("\\\\encoding", "\\\\encoding", false, "builtin specifier"),
     ("\\\\dynamic", "\\\\dynamic", false, "builtin specifier"),
@@ -652,6 +653,12 @@ const BUILTIN_COMMANDS: &[(&str, &str, bool, &str)] = &[
     (
         "\\\\value:for{xs}",
         "\\\\\\\\value:for{${1:xs}}",
+        true,
+        "builtin expression",
+    ),
+    (
+        "\\\\symbolicForm:of{e}",
+        "\\\\\\\\symbolicForm:of{${1:e}}",
         true,
         "builtin expression",
     ),
@@ -1937,6 +1944,8 @@ Resource:
         assert!(builtin_labels.contains(&"\\\\symbol".to_string()));
         assert!(builtin_labels.contains(&"\\\\symbol:for{x}".to_string()));
         assert!(builtin_labels.contains(&"\\\\value:for{xs}".to_string()));
+        assert!(builtin_labels.contains(&"\\\\symbolicForm".to_string()));
+        assert!(builtin_labels.contains(&"\\\\symbolicForm:of{e}".to_string()));
 
         let kw = complete("Theorem:\nthen: xs fresh", 1, 14);
         assert!(labels(&kw).contains(&"freshFor".to_string()));

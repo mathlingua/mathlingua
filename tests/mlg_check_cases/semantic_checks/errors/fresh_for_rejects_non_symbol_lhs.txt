@@ -12,8 +12,8 @@ given:
 . x, f is \set
 . xs := \\symbol:for{x}
 then:
-. x freshFor f
-. \\value:for{xs} freshFor f
+. x freshFor \\symbolicForm:of{f}
+. \\value:for{xs} freshFor \\symbolicForm:of{f}
 == end:input ==
 == begin:output ==
 error: Left-hand side of `freshFor` must have type `\\symbol`, found `x`

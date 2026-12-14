@@ -1,0 +1,40 @@
+== begin:description ==
+Rejects `freshFor` and `\\symbolicForm`-typed parameters when given values that do not have type `\\symbolicForm`, as well as raw `(:label:)` references not wrapped in `\\symbolicForm:of{...}`.
+== end:description ==
+== begin:input ==
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[x \.free.in./ P]
+States:
+when:
+. x is \\symbol
+. P is \\symbolicForm
+that:
+. not:
+  . x freshFor P
+Appendix:
+. written: "x? \textrm{ free in } P?"
+
+Theorem:
+given:
+. x, f is \set
+then:
+. [blk]: x = x
+. \\symbol:for{x} freshFor f
+. \\symbol:for{x} freshFor (x = x)
+. \\symbol:for{x} freshFor \\symbol:for{x}
+. \\symbol:for{x} freshFor (:blk:)
+. \\symbol:for{x} \.free.in./ f
+. f is? \\symbolicForm
+== end:input ==
+== begin:output ==
+error: Invalid clause expression in `then`: `freshFor` requires a `\\symbolicForm` on the right-hand side; wrap label references in `\\symbolicForm:of{(:label:)}`
+error: Right-hand side of `freshFor` must have type `\\symbolicForm`, found `f` (wrap expressions or labels in `\\symbolicForm:of{...}`)
+error: Right-hand side of `freshFor` must have type `\\symbolicForm`, found `x = x` (wrap expressions or labels in `\\symbolicForm:of{...}`)
+error: Right-hand side of `freshFor` must have type `\\symbolicForm`, found `\\symbol:for{x}` (wrap expressions or labels in `\\symbolicForm:of{...}`)
+error: Could not establish requirement `f is \\symbolicForm` for command `\.free.in./`
+error: Could not establish predicate `f is? \\symbolicForm`
+== end:output ==

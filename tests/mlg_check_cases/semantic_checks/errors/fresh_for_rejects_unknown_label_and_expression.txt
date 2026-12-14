@@ -1,5 +1,5 @@
 == begin:description ==
-Rejects `freshFor` when its right-hand side references an unknown label or unrecognized expression symbol.
+Rejects `\\symbolicForm:of{...}` when its argument references an unknown label, unrecognized symbol, or unknown command.
 == end:description ==
 == begin:input ==
 [\set]
@@ -10,10 +10,19 @@ Appendix:
 Theorem:
 given: x is \set
 then:
-. \\symbol:for{x} freshFor (:missing:)
-. \\symbol:for{x} freshFor unknown
+. \\symbol:for{x} freshFor \\symbolicForm:of{(:missing:)}
+. \\symbol:for{x} freshFor \\symbolicForm:of{unknown}
+. \\symbol:for{x} freshFor \\symbolicForm:of{\no.such.cmd{x}}
+. \\symbol:for{x} freshFor unknown_form
+. let:
+  . F := \\symbolicForm:of{(:missing.let:)}
+  then:
+  . \\symbol:for{x} freshFor F
 == end:input ==
 == begin:output ==
+error: Undefined command signature `\no.such.cmd`
 error: Unknown reference label `missing`
 error: Unrecognized symbol `unknown`
+error: Unrecognized symbol `unknown_form`
+error: Unknown reference label `missing.let`
 == end:output ==

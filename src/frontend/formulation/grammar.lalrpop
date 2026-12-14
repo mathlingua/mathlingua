@@ -719,7 +719,8 @@ CommandExpression: ast::CommandExpression = {
 };
 
 BuiltinCommandArgument: ast::BuiltinCommandArgument = {
-    <expression:SpecOrPredicateExpression> => ast::BuiltinCommandArgument::Expression(expression),
+    <label:LabelRefToken> => ast::BuiltinCommandArgument::LabelRef(label),
+    <expression:MappingExpression> => ast::BuiltinCommandArgument::Expression(expression),
 };
 
 BuiltinCommandArgumentList: Vec<ast::BuiltinCommandArgument> = {
@@ -1117,18 +1118,11 @@ SpecOrPredicateExpression: ast::Expression = {
             spec: Box::new(spec),
         },
     ),
-    <l:@L> <symbol:InfixCommandExpression> "freshFor" <label:LabelRefToken> <r:@R> => ast::Expression::new(
-        Span::new(l, r),
-        ExpressionKind::FreshFor {
-            symbol: Box::new(symbol),
-            target: ast::FreshForTarget::Label(label),
-        },
-    ),
     <l:@L> <symbol:InfixCommandExpression> "freshFor" <target:InfixCommandExpression> <r:@R> => ast::Expression::new(
         Span::new(l, r),
         ExpressionKind::FreshFor {
             symbol: Box::new(symbol),
-            target: ast::FreshForTarget::Expression(Box::new(target)),
+            target: Box::new(target),
         },
     ),
     <l:@L> "_" "is" <ty:PredicateTypeExpression> <r:@R> => ast::Expression::new(

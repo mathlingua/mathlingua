@@ -13,6 +13,8 @@ pub(super) const BUILTIN_ANYTHING_SIGNATURE: &str = "\\\\anything";
 
 pub(super) const BUILTIN_SYMBOL_SIGNATURE: &str = "\\\\symbol";
 
+pub(super) const BUILTIN_SYMBOLIC_FORM_SIGNATURE: &str = "\\\\symbolicForm";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SignatureShape {
     pub(super) signature: String,

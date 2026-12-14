@@ -1,5 +1,5 @@
 == begin:description ==
-Accepts `freshFor` with symbol expressions on the left and expressions or `(:label:)` references on the right across statement, quantifier, definition, and prose contexts.
+Accepts `\\symbolicForm`, `\\symbolicForm:of{...}`, and `freshFor` across statements, `States:` definitions parameterized by `\\symbol` and `\\symbolicForm`, `Defines:`, quantifiers, aliases, set comprehensions, and prose.
 == end:description ==
 == begin:input ==
 [\set]
@@ -35,6 +35,24 @@ that: P = P
 Appendix:
 . called: "needs statement $P?$"
 
+[x \.free.in./ P]
+States:
+when:
+. x is \\symbol
+. P is \\symbolicForm
+that:
+. not:
+  . x freshFor P
+Appendix:
+. written: "x? \textrm{ free in } P?"
+
+[\form.of{a}]
+Defines: F := \\symbolicForm:of{a}
+when:
+. a is \set
+Appendix:
+. called: "symbolic form of $a?$"
+
 [\set.theory.formula]
 Declares: varphi(x_[i := 1...n]) ::= y_
 specifies:
@@ -48,9 +66,9 @@ Defines: y is \set
 when:
 . x is \set
 . f is \set.theory.formula
-. \\symbol:for{x} freshFor f
+. \\symbol:for{x} freshFor \\symbolicForm:of{f}
 assuming:
-. \\symbol:for{x} freshFor f
+. \\symbol:for{x} freshFor \\symbolicForm:of{f}
 expresses:
 . y = x
 Appendix:
@@ -67,13 +85,13 @@ then:
   . B is \set
   . Bs := \\symbol:for{B}
   suchThat:
-  . Bs freshFor varphi
-  . \\symbol:for{B} freshFor varphi
+  . Bs freshFor \\symbolicForm:of{varphi}
+  . \\symbol:for{B} freshFor \\symbolicForm:of{varphi}
   . [sep.body]
     forAll: x is \set
     then:
     . (. x "in"? B .) \.iff./ (. (x "in"? A) \.and./ varphi(x, p) .)
-  . \\symbol:for{B} freshFor (:sep.body:)
+  . \\symbol:for{B} freshFor \\symbolicForm:of{(:sep.body:)}
 Appendix:
 . called: "Axiom of Separation"
 
@@ -83,29 +101,62 @@ given:
 . zs := \\symbol:for{z}
 . varphi(x_) is \set.theory.formula
 . s is \\symbol
+. P is \\symbolicForm
+. Ps := \\symbol:for{P}
+. F := \\symbolicForm:of{varphi}
+. G := F
+. E := F
 where:
-. \\symbol:for{z} freshFor varphi
-. s freshFor A
+. \\symbol:for{z} freshFor \\symbolicForm:of{varphi}
+. s freshFor P
+. s freshFor \\symbolicForm:of{A}
 then:
 . [line.eq]: A = A
 . (A = A)[:expr.eq:]
 . [quant.blk]
   forAll: x is \set
-  where: \\symbol:for{x} freshFor varphi
+  where: \\symbol:for{x} freshFor \\symbolicForm:of{varphi}
   then: x = x
-. \\symbol:for{z} freshFor (:line.eq:)
-. zs freshFor (:expr.eq:)
-. s freshFor (:quant.blk:)
-. \\symbol:for{z} freshFor varphi(A)
-. \\symbol:for{z} freshFor (A = A)
-. \\symbol:for{z} freshFor \\forAll{w is \set}:then{w = w}
-. (\\symbol:for{z} freshFor varphi) is? \\statement
-. \needs.statement{\\symbol:for{z} freshFor varphi}
-. \needs.statement{zs freshFor (:quant.blk:)}
-. (. \\symbol:for{z} freshFor varphi .) \.and./ (. s freshFor A .)
-. \\not{\\symbol:for{z} freshFor z}
-. \\forAll{w is \set}:where{\\symbol:for{w} freshFor varphi}:then{w = w}
-Proof: "We use ''this block''[:prose.note:] and note {. zs freshFor (:prose.note:) .} and {. \\symbol:for{z} freshFor (:quant.blk:) .}."
+. \\symbol:for{z} freshFor \\symbolicForm:of{(:line.eq:)}
+. zs freshFor \\symbolicForm:of{(:expr.eq:)}
+. s freshFor \\symbolicForm:of{(:quant.blk:)}
+. zs freshFor P
+. zs freshFor F
+. zs freshFor G
+. zs freshFor E
+. zs freshFor \form.of{A}
+. zs freshFor \\value:for{Ps}
+. \\symbol:for{z} freshFor \\symbolicForm:of{varphi(A)}
+. \\symbol:for{z} freshFor \\symbolicForm:of{A = A}
+. \\symbol:for{z} freshFor \\symbolicForm:of{\\forAll{w is \set}:then{w = w}}
+. \\symbolicForm:of{varphi} is? \\symbolicForm
+. \\symbolicForm:of{(:quant.blk:)} is? \\symbolicForm
+. F is? \\symbolicForm
+. G is? \\symbolicForm
+. E is? \\symbolicForm
+. P is? \\symbolicForm
+. \\symbol:for{z} \.free.in./ \\symbolicForm:of{varphi}
+. \\symbol:for{z} \.free.in./ \\symbolicForm:of{(:quant.blk:)}
+. s \.free.in./ P
+. zs \.free.in./ F
+. zs \.free.in./ G
+. zs \.free.in./ E
+. (\\symbol:for{z} freshFor \\symbolicForm:of{varphi}) is? \\statement
+. \needs.statement{\\symbol:for{z} freshFor \\symbolicForm:of{varphi}}
+. \needs.statement{zs freshFor \\symbolicForm:of{(:quant.blk:)}}
+. (. \\symbol:for{z} freshFor \\symbolicForm:of{varphi} .) \.and./ (. s freshFor P .)
+. \\not{\\symbol:for{z} freshFor \\symbolicForm:of{z}}
+. \\forAll{w is \set}:where{\\symbol:for{w} freshFor \\symbolicForm:of{varphi}}:then{w = w}
+. let:
+  . H := \\symbolicForm:of{(:line.eq:)}
+  then:
+  . s freshFor H
+  . s \.free.in./ H
+. let:
+  . S := {x : x is \set | K := \\symbolicForm:of{x}}
+  then:
+  . S = S
+Proof: "We use ''this block''[:prose.note:] and note {. zs freshFor \\symbolicForm:of{(:prose.note:)} .} and {. \\symbol:for{z} \.free.in./ \\symbolicForm:of{(:quant.blk:)} .}."
 == end:input ==
 == begin:output ==
 == end:output ==

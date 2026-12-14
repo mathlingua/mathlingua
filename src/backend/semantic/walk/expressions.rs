@@ -57,7 +57,35 @@ pub(in crate::backend::semantic) fn walk_expression(
             visit(&shape);
             walk_command_expression_arguments(command, visit);
         }
-        ExpressionKind::BuiltinCommand(_) => {}
+        ExpressionKind::BuiltinCommand(command) => {
+            if format_chain(&command.chain) == "symbolicForm" {
+                for tail in &command.tail {
+                    if format_chain(&tail.chain) != "of" {
+                        continue;
+                    }
+                    for args in &tail.args {
+                        for argument in &args.arguments {
+                            match argument {
+                                BuiltinCommandArgument::Expression(expression) => {
+                                    walk_expression(expression, visit);
+                                }
+                                BuiltinCommandArgument::Text(text) => {
+                                    let trimmed = text.trim();
+                                    if !(trimmed.starts_with("(:") && trimmed.ends_with(":)"))
+                                        && let Ok(expression) =
+                                            crate::frontend::formulation::parse_expression(trimmed)
+                                    {
+                                        walk_expression(&expression, visit);
+                                    }
+                                }
+                                BuiltinCommandArgument::Declaration(_)
+                                | BuiltinCommandArgument::LabelRef(_) => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
         ExpressionKind::InfixCommand {
             left,
             command,
@@ -92,9 +120,7 @@ pub(in crate::backend::semantic) fn walk_expression(
         }
         ExpressionKind::FreshFor { symbol, target } => {
             walk_expression(symbol, visit);
-            if let FreshForTarget::Expression(target) = target {
-                walk_expression(target, visit);
-            }
+            walk_expression(target, visit);
         }
         ExpressionKind::SpecStatement(statement) => walk_expression(&statement.subject, visit),
         ExpressionKind::SpecPredicate(statement) => walk_expression(&statement.subject, visit),

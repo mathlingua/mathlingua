@@ -7,8 +7,7 @@ use super::ast::{
     CommandContextArgument, CommandContextKind, CommandExpression, CommandExpressionTailPart,
     CommandHeader, CommandHeaderNode, CommandHeaderTailPart, CurlyExpressionArgs, CurlyHeadingArgs,
     DeclarationRelation, DeclarationStatement, Expression, ExpressionAlias, ExpressionAliasLhs,
-    ExpressionBinding, ExpressionKind, FormOrDeclaration, FormOrDeclarationKind, FreshForTarget,
-    FunctionForm,
+    ExpressionBinding, ExpressionKind, FormOrDeclaration, FormOrDeclarationKind, FunctionForm,
     FunctionNamedExpressionElement, FunctionNamedExpressionElementLhs, FunctionType,
     FunctionTypeSpec, FunctionTypeSpecKind, FunctionVariadicParameter, FunctionVariadicRange,
     IndexedCall,
@@ -2762,16 +2761,6 @@ fn find_top_level_keyword(input: &str, keyword: &str) -> Option<usize> {
     None
 }
 
-fn parse_single_label_reference(input: &str) -> Result<Label, ParseError> {
-    let labels = parse_label_references(input)?;
-    if labels.len() != 1 {
-        return Err(ParseError::custom(
-            "`freshFor` accepts a single label reference of the form `(:label:)`",
-        ));
-    }
-    Ok(labels.into_iter().next().expect("checked len == 1"))
-}
-
 fn parse_fresh_for_expression(input: &str) -> Option<Result<Expression, ParseError>> {
     let input = input.trim();
     let index = find_top_level_keyword(input, "freshFor")?;
@@ -2784,23 +2773,24 @@ fn parse_fresh_for_expression(input: &str) -> Option<Result<Expression, ParseErr
     Some((|| {
         if lhs.is_empty() || rhs.is_empty() {
             return Err(ParseError::custom(
-                "`freshFor` requires both a symbol expression on the left and a target on the right",
+                "`freshFor` requires both a symbol expression on the left and a `\\\\symbolicForm` expression on the right",
             ));
         }
         if find_top_level_keyword(rhs, "freshFor").is_some() {
             return Err(ParseError::custom("`freshFor` cannot be chained"));
         }
+        if rhs.starts_with("(:") && rhs.ends_with(":)") {
+            return Err(ParseError::custom(
+                "`freshFor` requires a `\\\\symbolicForm` on the right-hand side; wrap label references in `\\\\symbolicForm:of{(:label:)}`",
+            ));
+        }
         let symbol = parse_expression(lhs)?;
-        let target = if rhs.starts_with("(:") && rhs.ends_with(":)") {
-            FreshForTarget::Label(parse_single_label_reference(rhs)?)
-        } else {
-            FreshForTarget::Expression(Box::new(parse_expression(rhs)?))
-        };
+        let target = parse_expression(rhs)?;
         Ok(Expression::new(
             span_all(input),
             ExpressionKind::FreshFor {
                 symbol: Box::new(symbol),
-                target,
+                target: Box::new(target),
             },
         ))
     })())
@@ -7574,7 +7564,7 @@ mod tests {
 
     #[test]
     fn parses_symbol_value_builtins_and_fresh_for() {
-        use super::{FreshForTarget, parse_refined_declaration_statement};
+        use super::parse_refined_declaration_statement;
         let sym = parse_expression(r#"\\symbol:for{x}"#).unwrap();
         assert!(matches!(sym.kind, ExpressionKind::BuiltinCommand(_)));
 
@@ -7584,44 +7574,78 @@ mod tests {
         let nested = parse_expression(r#"\\value:for{\\symbol:for{x}}"#).unwrap();
         assert!(matches!(nested.kind, ExpressionKind::BuiltinCommand(_)));
 
+        let form_expr = parse_expression(r#"\\symbolicForm:of{f}"#).unwrap();
+        assert!(matches!(form_expr.kind, ExpressionKind::BuiltinCommand(_)));
+
+        let form_label = parse_expression(r#"\\symbolicForm:of{(:my.block:)}"#).unwrap();
+        assert!(matches!(form_label.kind, ExpressionKind::BuiltinCommand(_)));
+
         let arith = parse_expression(r#"\\value:for{xs} + 1"#).unwrap();
         assert!(matches!(arith.kind, ExpressionKind::Binary { .. }));
 
         let colon_arith = parse_expression(r#"\\value:for{xs} :+ 1"#).unwrap();
         assert!(matches!(colon_arith.kind, ExpressionKind::Binary { .. }));
 
-        let fresh_expr = parse_expression(r#"\\symbol:for{x} freshFor f"#).unwrap();
-        match fresh_expr.kind {
+        let fresh_var = parse_expression(r#"\\symbol:for{x} freshFor P"#).unwrap();
+        match fresh_var.kind {
             ExpressionKind::FreshFor { symbol, target } => {
                 assert!(matches!(symbol.kind, ExpressionKind::BuiltinCommand(_)));
-                assert!(matches!(
-                    target,
-                    FreshForTarget::Expression(expr) if matches!(expr.kind, ExpressionKind::Name(ref n) if n == "f")
-                ));
+                assert!(matches!(target.kind, ExpressionKind::Name(ref n) if n == "P"));
             }
             other => panic!("expected FreshFor, got {other:?}"),
         }
 
-        let fresh_label = parse_expression(r#"\\symbol:for{x} freshFor (:my.block:)"#).unwrap();
-        match fresh_label.kind {
-            ExpressionKind::FreshFor { target, .. } => match target {
-                FreshForTarget::Label(label) => {
-                    assert_eq!(label.parts, vec!["my".to_owned(), "block".to_owned()]);
-                }
-                other => panic!("expected Label target, got {other:?}"),
-            },
+        let fresh_form_expr =
+            parse_expression(r#"\\symbol:for{x} freshFor \\symbolicForm:of{f}"#).unwrap();
+        match fresh_form_expr.kind {
+            ExpressionKind::FreshFor { symbol, target } => {
+                assert!(matches!(symbol.kind, ExpressionKind::BuiltinCommand(_)));
+                assert!(matches!(target.kind, ExpressionKind::BuiltinCommand(_)));
+            }
             other => panic!("expected FreshFor, got {other:?}"),
         }
 
-        let fresh_grouped =
-            parse_expression(r#"(. \\symbol:for{x} freshFor (:blk:) .) \.and./ P"#).unwrap();
+        let fresh_form_label =
+            parse_expression(r#"\\symbol:for{x} freshFor \\symbolicForm:of{(:my.block:)}"#)
+                .unwrap();
+        match fresh_form_label.kind {
+            ExpressionKind::FreshFor { symbol, target } => {
+                assert!(matches!(symbol.kind, ExpressionKind::BuiltinCommand(_)));
+                assert!(matches!(target.kind, ExpressionKind::BuiltinCommand(_)));
+            }
+            other => panic!("expected FreshFor, got {other:?}"),
+        }
+
+        let fresh_grouped = parse_expression(
+            r#"(. \\symbol:for{x} freshFor \\symbolicForm:of{(:blk:)} .) \.and./ P"#,
+        )
+        .unwrap();
         assert!(matches!(
             fresh_grouped.kind,
             ExpressionKind::InfixCommand { .. }
         ));
 
+        let infix_form_label =
+            parse_expression(r#"\\symbol:for{x} \.free.in./ \\symbolicForm:of{(:my.block:)}"#)
+                .unwrap();
+        match infix_form_label.kind {
+            ExpressionKind::InfixCommand { right, .. } => match right.kind {
+                ExpressionKind::BuiltinCommand(cmd) => {
+                    assert_eq!(cmd.tail.len(), 1);
+                    assert!(matches!(
+                        &cmd.tail[0].args[0].arguments[0],
+                        BuiltinCommandArgument::LabelRef(label)
+                            if label.parts == vec!["my".to_owned(), "block".to_owned()]
+                    ));
+                }
+                other => panic!("expected BuiltinCommand rhs, got {other:?}"),
+            },
+            other => panic!("expected InfixCommand, got {other:?}"),
+        }
+
         let fresh_in_mapping =
-            parse_expression(r#"(x_ is \set) => \\symbol:for{x_} freshFor f"#).unwrap();
+            parse_expression(r#"(x_ is \set) => \\symbol:for{x_} freshFor \\symbolicForm:of{f}"#)
+                .unwrap();
         match fresh_in_mapping.kind {
             ExpressionKind::Mapping { rhs, .. } => {
                 assert!(matches!(rhs.kind, ExpressionKind::FreshFor { .. }));
@@ -7629,19 +7653,21 @@ mod tests {
             other => panic!("expected Mapping with FreshFor rhs, got {other:?}"),
         }
 
-        let fresh_builtin_rhs =
-            parse_expression(r#"\\symbol:for{x} freshFor \\forAll{y, z is \set}:then{y = z}"#)
-                .unwrap();
+        let fresh_builtin_rhs = parse_expression(
+            r#"\\symbol:for{x} freshFor \\symbolicForm:of{\\forAll{y, z is \set}:then{y = z}}"#,
+        )
+        .unwrap();
         assert!(matches!(
             fresh_builtin_rhs.kind,
-            ExpressionKind::FreshFor {
-                target: FreshForTarget::Expression(_),
-                ..
-            }
+            ExpressionKind::FreshFor { .. }
         ));
 
         let decl = parse_refined_declaration_statement(r#"xs := \\symbol:for{x}"#).unwrap();
         assert!(decl.definition.is_some());
+
+        let form_decl =
+            parse_refined_declaration_statement(r#"F := \\symbolicForm:of{f}"#).unwrap();
+        assert!(form_decl.definition.is_some());
 
         let typed_decl = parse_refined_declaration_statement(r#"s is \\symbol"#).unwrap();
         assert!(matches!(
@@ -7649,6 +7675,15 @@ mod tests {
             Some(DeclarationRelation::Is(TypeExpression::Builtin { .. }))
         ));
 
+        let typed_form_decl =
+            parse_refined_declaration_statement(r#"P is \\symbolicForm"#).unwrap();
+        assert!(matches!(
+            typed_form_decl.relation,
+            Some(DeclarationRelation::Is(TypeExpression::Builtin { .. }))
+        ));
+
+        assert!(parse_expression(r#"\\symbol:for{x} freshFor (:my.block:)"#).is_err());
+        assert!(parse_expression(r#"(. \\symbol:for{x} freshFor (:blk:) .) \.and./ P"#).is_err());
         assert!(parse_expression(r#"\\symbol:for{x} freshFor f freshFor g"#).is_err());
         assert!(parse_expression(r#"\\symbol:for{x} freshFor (:a, b:)"#).is_err());
         assert!(parse_expression(r#"\\symbol:for{x} freshFor"#).is_err());

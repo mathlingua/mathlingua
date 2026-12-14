@@ -200,12 +200,7 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
         ExpressionKind::FreshFor { symbol, target } => format!(
             "{} \\textrm{{ fresh for }} {}",
             render_expression(symbol, registry),
-            match target {
-                FreshForTarget::Expression(target) => render_expression(target, registry),
-                FreshForTarget::Label(label) => {
-                    format!("\\textrm{{[{}]}}", escape_latex_text(&label.to_string()))
-                }
-            }
+            render_expression(target, registry)
         ),
         ExpressionKind::IsPredicate { subject, command } => render_subject_relation(
             subject,
@@ -554,6 +549,14 @@ pub(crate) fn render_builtin_command_expression(
                 format!("\\textrm{{value for }} {arg}")
             } else {
                 "\\textrm{value}".to_owned()
+            }
+        }
+        "symbolicForm" => {
+            let of_args = tail("of");
+            if let Some(arg) = of_args.first() {
+                format!("\\textrm{{symbolic form of }} {arg}")
+            } else {
+                "\\textrm{symbolic form}".to_owned()
             }
         }
         other => format!(
@@ -1115,7 +1118,9 @@ fn builtin_argument_texts(groups: &[BuiltinCommandArgs]) -> impl Iterator<Item =
         .flat_map(|group| group.arguments.iter())
         .filter_map(|argument| match argument {
             BuiltinCommandArgument::Text(text) => Some(text.as_str()),
-            BuiltinCommandArgument::Declaration(_) | BuiltinCommandArgument::Expression(_) => None,
+            BuiltinCommandArgument::Declaration(_)
+            | BuiltinCommandArgument::Expression(_)
+            | BuiltinCommandArgument::LabelRef(_) => None,
         })
 }
 
@@ -1142,6 +1147,13 @@ fn render_builtin_arguments(
 fn render_builtin_argument(argument: &BuiltinCommandArgument, registry: &RenderRegistry) -> String {
     match argument {
         BuiltinCommandArgument::Text(argument) => {
+            let trimmed = argument.trim();
+            if trimmed.starts_with("(:")
+                && let Ok(labels) = crate::frontend::formulation::parse_label_references(trimmed)
+                && labels.len() == 1
+            {
+                return format!("\\textrm{{[{}]}}", escape_latex_text(&labels[0].to_string()));
+            }
             if let Ok(statement) =
                 crate::frontend::formulation::parse_refined_declaration_statement(argument)
             {
@@ -1150,12 +1162,15 @@ fn render_builtin_argument(argument: &BuiltinCommandArgument, registry: &RenderR
             if let Ok(expression) = crate::frontend::formulation::parse_expression(argument) {
                 return render_expression(&expression, registry);
             }
-            format!("\\textrm{{{}}}", escape_latex_text(argument.trim()))
+            format!("\\textrm{{{}}}", escape_latex_text(trimmed))
         }
         BuiltinCommandArgument::Declaration(statement) => {
             render_declaration_statement(statement, registry)
         }
         BuiltinCommandArgument::Expression(expression) => render_expression(expression, registry),
+        BuiltinCommandArgument::LabelRef(label) => {
+            format!("\\textrm{{[{}]}}", escape_latex_text(&label.to_string()))
+        }
     }
 }
 

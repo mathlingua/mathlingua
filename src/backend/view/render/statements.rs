@@ -314,7 +314,12 @@ pub(super) fn render_type_expression(ty: &TypeExpression, registry: &RenderRegis
 }
 
 pub(super) fn render_builtin_type_chain(chain: &Chain) -> String {
-    format!("\\textrm{{{}}}", escape_latex_text(&format_chain(chain)))
+    let text = format_chain(chain);
+    if text == "symbolicForm" {
+        "\\textrm{symbolic form}".to_owned()
+    } else {
+        format!("\\textrm{{{}}}", escape_latex_text(&text))
+    }
 }
 
 // =============================================================================

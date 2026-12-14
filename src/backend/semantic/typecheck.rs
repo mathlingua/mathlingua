@@ -10520,10 +10520,7 @@ fn check_variadic_reduce_builtin(
                 kind: ExpressionKind::VariadicSlice(slice),
                 ..
             }) => {
-                check_name(&slice.name, context, path, locator, event_log);
-                if let Some(end) = &slice.end {
-                    check_name(end, context, path, locator, event_log);
-                }
+                check_variadic_slice_names(&slice, context, path, locator, event_log);
             }
             _ => emit_builtin_command_error(
                 command,
@@ -13286,8 +13283,10 @@ fn direct_variadic_slice(expression: &Expression) -> Option<&VariadicSlice> {
 
 fn variadic_slice_referenced_names(slice: &VariadicSlice) -> Vec<String> {
     let mut names = slice
-        .index
+        .start
         .iter()
+        .filter(|start| !is_literal_name(start))
+        .chain(slice.index.iter())
         .chain(slice.end.iter())
         .cloned()
         .collect::<Vec<_>>();
@@ -13329,6 +13328,9 @@ fn check_variadic_slice_names(
             }
         }
         return;
+    }
+    if let Some(start) = &slice.start {
+        check_name(start, context, path, locator, event_log);
     }
     if let Some(end) = &slice.end {
         check_name(end, context, path, locator, event_log);
@@ -23023,8 +23025,8 @@ fn register_variadic_slice_index_types(
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
-    let start = slice.start.unwrap_or(1);
-    let specification = if start == 0 {
+    let start = slice.start.as_deref().unwrap_or("1");
+    let specification = if start == "0" {
         registry
             .numeric_specifications
             .zero_or_positive_int
@@ -25835,7 +25837,7 @@ fn key_for_variadic_slice(slice: &VariadicSlice) -> String {
             key_for_variadic_slice_axis(&dimensions.columns)
         );
     }
-    let Some(start) = slice.start else {
+    let Some(start) = slice.start.as_deref() else {
         return match &slice.end {
             Some(end) => format!("{}...{end}", slice.name),
             None => format!("{}...", slice.name),

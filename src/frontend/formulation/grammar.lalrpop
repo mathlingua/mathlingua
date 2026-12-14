@@ -609,12 +609,8 @@ IndexName: String = {
     <placeholder:Placeholder> => placeholder.name,
 };
 
-VariadicStart: usize = {
-    <name:Name> =>? match name.as_str() {
-        "0" => Ok(0),
-        "1" => Ok(1),
-        _ => Err(lalrpop_util::ParseError::User { error: LexicalError::InvalidToken }),
-    },
+VariadicStart: String = {
+    <name:Name> => name,
 };
 
 ChainPart: ast::ChainPart = {

@@ -108,6 +108,8 @@ then:
   . \needs.set{g(A, x...)}
   . \needs.set{r[j]}
   . \same.mixed{A, x[1...n]}:and{B, y[1...m]}
+  . \same.mixed{A, x[1...n]}:and{B, y[2...n]}
+  . \only.variadic{x[u...n]}
 . forAll: z[i_ := 1...k] is \set
   then:
   . z[1] = z[1]
@@ -122,6 +124,7 @@ error: Command signature `\combine` expects argument shape `{2+}` but found `{1}
 error: Command signature `\combine` expects argument shape `{2+}` but found `{1+}`
 error: Command signature `\needs.set` expects argument shape `{1}` but found `{1+}`
 error: Command signature `\same.mixed:and` expects argument shape `{2+:n}{2+:n}` but found `{2+:n}{2+:m}`
+error: Command signature `\same.mixed:and` expects argument shape `{2+:n}{2+:n}` but found `{2+:n}{2+:2...n}`
 error: Could not establish requirement `r1 is \set` for command `\combine`
 error: Could not match function `p` with 1 argument(s)
 error: Could not establish requirement `h(x...) is \\statement` for command `\needs.statement`
@@ -129,6 +132,7 @@ error: Could not establish requirement `r... is \set` for command `\only.variadi
 error: Could not establish requirement `varphi(r...) is \\statement` for command `\needs.statement`
 error: Could not establish requirement `g(A,x...) is \set` for command `\needs.set`
 error: Could not establish requirement `r[j] is \set` for command `\needs.set`
+error: Unrecognized symbol `u`
 error: Could not establish index requirement `k is \natural` for variadic parameter `z`
 error: Symbol `w` has already been defined
 == end:output ==

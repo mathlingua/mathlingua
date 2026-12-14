@@ -115,26 +115,36 @@ then:
   . \needs.set{\pack.sets{A, x[i_ := 1...n]}}
   . \only.variadic{x...}
   . \only.variadic{x[1...n]}
+  . \only.variadic{x[2...n]}
+  . \only.variadic{x[2...]}
+  . \only.variadic{x[i...n]}
   . \only.variadic{x[i_ := 1...n]}
   . \only.variadic{x[i := 1...n]}
   . \only.variadic{A, x...}
   . \combine{A, x...}
   . \combine{A, B, x...}
   . \combine{A, x[1...n]}
+  . \combine{A, x[2...n]}
   . \combine{A, x[i_ := 1...n]}
   . \combine.ranged{A, B, x[1...n]}
   . \combine.ranged{A, B, x[i_ := 1...n]}
   . \combine.ranged{A, B, x...}
   . \combine.plain{A, x[1...n]}
   . \same.mixed{A, x[1...n]}:and{B, y[1...n]}
+  . \same.mixed{A, x[2...n]}:and{B, y[2...n]}
   . \same.mixed{A, x[i_ := 1...n]}:and{B, y[i_ := 1...n]}
   . \same.mixed{A, x...}:and{B, y...}
   . \needs.statement{varphi(x...)}
   . \needs.statement{varphi(x[1...n])}
+  . \needs.statement{varphi(x[2...n])}
+  . \needs.statement{varphi(x[i...n])}
   . \needs.statement{varphi(x[i_ := 1...n])}
   . \needs.statement{varphi(A, x...)}
+  . \needs.statement{varphi(A, x[1...n])}
+  . \needs.statement{varphi(A, x[2...n])}
   . \needs.set{g(A, B, x...)}
   . \needs.set{g(A, B, x[1...n])}
+  . \needs.set{g(A, B, x[2...n])}
   . \needs.set{g(A, B, x[i_ := 1...n])}
 . forAll: z... is \set
   then:

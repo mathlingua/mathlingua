@@ -340,11 +340,16 @@ pub(super) fn render_variadic_parameter(
         &VariadicSlice {
             span: parameter.span,
             name: parameter.name.clone(),
-            start: Some(parameter.explicit_start.unwrap_or(if parameter.index.is_some() {
-                parameter.start
-            } else {
-                1
-            })),
+            start: Some(
+                parameter
+                    .explicit_start
+                    .unwrap_or(if parameter.index.is_some() {
+                        parameter.start
+                    } else {
+                        1
+                    })
+                    .to_string(),
+            ),
             index: parameter.index.clone(),
             end: Some(parameter.length.clone().unwrap_or_else(|| ".".to_owned())),
             dimensions: None,
@@ -938,7 +943,7 @@ fn render_variadic_slice_parts(
         return render_two_dimensional_variadic_slice_parts(slice, dimensions, registry);
     }
     let name = escape_math_identifier(&slice.name, registry);
-    let Some(start) = slice.start else {
+    let Some(start) = slice.start.as_deref() else {
         let end = slice.end.as_deref().unwrap_or(".");
         return vec![
             VariadicRenderPart::Element(format!("{name}_{{1}}")),
@@ -951,7 +956,10 @@ fn render_variadic_slice_parts(
     };
     let end = slice.end.as_deref().unwrap_or(".");
     let mut parts = vec![
-        VariadicRenderPart::Element(format!("{name}_{{{start}}}")),
+        VariadicRenderPart::Element(format!(
+            "{name}_{{{}}}",
+            escape_math_identifier(start, registry)
+        )),
         VariadicRenderPart::Ellipsis,
     ];
     if let Some(index) = slice.index.as_deref() {
@@ -1048,12 +1056,14 @@ fn render_variadic_map(
         .find(|part| format_chain(&part.chain) == "to")?;
     let body_text = builtin_argument_texts(&to.args).next()?;
     let body = crate::frontend::formulation::parse_expression(body_text).ok()?;
-    let start = first.start?;
+    let start = first.start.as_deref()?;
     let end = first.end.as_deref()?;
 
     let at = |index: &str| render_variadic_map_body(&body, &slices, index, registry);
-    let mut rendered = vec![at(&start.to_string())];
-    rendered.push(at(&(start + 1).to_string()));
+    let mut rendered = vec![at(start)];
+    if let Ok(start_num) = start.parse::<usize>() {
+        rendered.push(at(&(start_num + 1).to_string()));
+    }
     rendered.push("\\ldots".to_string());
     rendered.push(at(end));
     Some(rendered.join(", "))
@@ -1102,7 +1112,7 @@ fn render_variadic_reduce(
         return None;
     };
     let name = escape_math_identifier(&slice.name, registry);
-    let start = slice.start?;
+    let start = escape_math_identifier(slice.start.as_deref()?, registry);
     let end = escape_math_identifier(slice.end.as_deref()?, registry);
     let mut terms = vec![format!("{name}_{{{start}}}"), "\\ldots".to_string()];
     if let Some(index) = &slice.index {

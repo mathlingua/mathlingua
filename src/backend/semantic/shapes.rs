@@ -647,7 +647,12 @@ fn curly_expression_arg_count(expressions: &[Expression]) -> ArgCount {
         && slice_positions[0].0 + 1 == expressions.len()
         && slice_positions[0].1.dimensions.is_none()
     {
-        slice_positions[0].1.end.clone()
+        let slice = slice_positions[0].1;
+        match (slice.start.as_deref(), slice.end.as_deref()) {
+            (None | Some("1"), Some(end)) => Some(end.to_owned()),
+            (Some(start), Some(end)) => Some(format!("{start}...{end}")),
+            _ => None,
+        }
     } else {
         None
     };

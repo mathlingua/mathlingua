@@ -593,8 +593,8 @@ pub enum ExpressionKind {
 pub struct VariadicSlice {
     pub span: Span,
     pub name: String,
-    /// Absent for `x...`; otherwise 0 or 1.
-    pub start: Option<usize>,
+    /// Absent for `x...` and `x...n`; otherwise the slice start index (e.g. `0`, `1`, `2`, `k`).
+    pub start: Option<String>,
     pub index: Option<String>,
     pub end: Option<String>,
     /// Present for a two-dimensional selection such as

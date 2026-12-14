@@ -4952,7 +4952,7 @@ mod tests {
             panic!("expected variadic assignment");
         };
         assert_eq!(target.name, "x");
-        assert_eq!(target.start, Some(1));
+        assert_eq!(target.start.as_deref(), Some("1"));
         assert_eq!(target.index.as_deref(), Some("i"));
         assert_eq!(target.end.as_deref(), Some("n"));
         assert!(matches!(value.kind, ExpressionKind::VariadicSlice(_)));
@@ -7848,16 +7848,25 @@ mod tests {
         for expr_src in [
             r#"x...n"#,
             r#"x[1...]"#,
+            r#"x[2...n]"#,
+            r#"x[2...]"#,
+            r#"x[k...n]"#,
+            r#"x[2...i_...n]"#,
             r#"x[i_ := 1...n]"#,
             r#"x[i := 1...n]"#,
+            r#"x[i_ := 2...n]"#,
             r#"x[i_ := 0...]"#,
             r#"\cmd{x...}"#,
             r#"\cmd{x[1...n]}"#,
+            r#"\cmd{x[2...n]}"#,
+            r#"\cmd{x[k...n]}"#,
             r#"\cmd{x[i_ := 1...n]}"#,
             r#"\cmd{a, x...}"#,
             r#"\cmd{a, x[i_ := 1...n]}"#,
             r#"f(x...)"#,
             r#"f(x[1...n])"#,
+            r#"f(x[2...n])"#,
+            r#"f(x[k...n])"#,
             r#"f(x[i_ := 1...n])"#,
             r#"f(a, x...)"#,
         ] {

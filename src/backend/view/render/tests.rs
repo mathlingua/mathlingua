@@ -1884,6 +1884,14 @@ Appendix:
         render_formulation_latex(r#"\combine{A, x[i_ := 1...n]}"#, &registry),
         Some(r#"A ; x_{1}, \ldots, x_{i}, \ldots, x_{n}"#.to_string())
     );
+    assert_eq!(
+        render_formulation_latex(r#"p[2...n]"#, &registry),
+        Some(r#"p_{2}, \ldots, p_{n}"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"p[k...n]"#, &registry),
+        Some(r#"p_{k}, \ldots, p_{n}"#.to_string())
+    );
 
     for input in [
         r#"x[i_ := 1...n] is \set"#,
@@ -1894,8 +1902,11 @@ Appendix:
         r#"x[i_ := 1...n] "in" A"#,
         r#"\combine{A, B, C}"#,
         r#"\combine{A, x[i_ := 1...n]}"#,
+        r#"\combine{A, x[2...n]}"#,
+        r#"\combine{A, x[k...n]}"#,
         r#"\combine{A, x...}"#,
         r#"f(x[i_ := 1...n])"#,
+        r#"f(x[2...n])"#,
         r#"f(a, x...)"#,
     ] {
         let rendered = render_formulation_latex(input, &registry)

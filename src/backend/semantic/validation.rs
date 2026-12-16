@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::{HashSet, VecDeque};
 
 pub(super) fn validate_document_references(
     file: &ParsedSourceFile,
@@ -26,6 +27,14 @@ pub(super) fn validate_reference_shape(
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
+    if !registry.definitions.contains_key(&shape.signature)
+        && shape.signature.contains("::")
+        && !shape.fallback_shapes.is_empty()
+    {
+        validate_refined_reference_shape(path, position, shape, registry, event_log);
+        return;
+    }
+
     let resolved = match resolve_definition_signature(shape, registry) {
         Ok(resolved) => resolved,
         Err(message) => {
@@ -60,6 +69,206 @@ pub(super) fn validate_reference_shape(
             ),
         );
     }
+}
+
+/// Validates a refined command reference (such as `\(nonempty)::set.of.sets` or
+/// `\(continuous, bounded)::function:on{A}:to{B}` or `A \:(nonempty)::subset:/ B`)
+/// when the exact combined signature is not directly registered.
+///
+/// The base signature must exist and match its argument groups, and each
+/// refinement part must resolve to a `Refines:` definition either on the base
+/// signature itself or on a direct/transitive supertype of the base signature.
+fn validate_refined_reference_shape(
+    path: &Path,
+    position: Option<SourcePosition>,
+    shape: &SignatureShape,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    let base_shape = &shape.fallback_shapes[0];
+    let Some(base_def) = registry.definitions.get(&base_shape.signature) else {
+        emit_error(
+            event_log,
+            path,
+            position,
+            format!("Undefined command signature `{}`", shape.signature),
+        );
+        return;
+    };
+    if !argument_groups_match(&base_def.shape.arg_groups, &base_shape.arg_groups) {
+        emit_error(
+            event_log,
+            path,
+            position,
+            format!(
+                "Command signature `{}` expects argument shape `{}` but found `{}`",
+                base_shape.signature,
+                format_arg_groups(&base_def.shape.arg_groups),
+                format_arg_groups(&base_shape.arg_groups)
+            ),
+        );
+        return;
+    }
+
+    let part_shapes: &[SignatureShape] = if shape.fallback_shapes.len() > 1 {
+        &shape.fallback_shapes[1..]
+    } else {
+        std::slice::from_ref(shape)
+    };
+
+    for part_shape in part_shapes {
+        if let Some(part_def) = registry.definitions.get(&part_shape.signature) {
+            if !argument_groups_match(&part_def.shape.arg_groups, &part_shape.arg_groups) {
+                emit_error(
+                    event_log,
+                    path,
+                    position,
+                    format!(
+                        "Command signature `{}` expects argument shape `{}` but found `{}`",
+                        part_shape.signature,
+                        format_arg_groups(&part_def.shape.arg_groups),
+                        format_arg_groups(&part_shape.arg_groups)
+                    ),
+                );
+            }
+            continue;
+        }
+
+        let Some(refinement_prefix) = refined_signature_prefix(&part_shape.signature) else {
+            emit_error(
+                event_log,
+                path,
+                position,
+                format!("Undefined command signature `{}`", part_shape.signature),
+            );
+            continue;
+        };
+        let Some((anc_sig, anc_def)) =
+            resolve_inherited_refinement_definition(&base_shape.signature, &refinement_prefix, registry)
+        else {
+            emit_error(
+                event_log,
+                path,
+                position,
+                format!("Undefined command signature `{}`", part_shape.signature),
+            );
+            continue;
+        };
+
+        let part_own_arg_count = part_shape
+            .arg_groups
+            .len()
+            .saturating_sub(base_shape.arg_groups.len());
+        let part_own_arg_groups = &part_shape.arg_groups[..part_own_arg_count];
+        let anc_base_arg_count = registry
+            .definitions
+            .get(&anc_sig)
+            .map(|def| def.shape.arg_groups.len())
+            .unwrap_or(0);
+        let expected_part_args = &anc_def.shape.arg_groups[..anc_def
+            .shape
+            .arg_groups
+            .len()
+            .saturating_sub(anc_base_arg_count)];
+        if !argument_groups_match(expected_part_args, part_own_arg_groups) {
+            emit_error(
+                event_log,
+                path,
+                position,
+                format!(
+                    "Command signature `{}` expects argument shape `{}` but found `{}`",
+                    part_shape.signature,
+                    format_arg_groups(expected_part_args),
+                    format_arg_groups(part_own_arg_groups)
+                ),
+            );
+        }
+    }
+}
+
+/// Extracts the refinement prefix before the final `::` of a refined signature
+/// (supporting both ordinary `\a::b` and spec-infix `\:a::b:/`).
+pub(super) fn refined_signature_prefix(signature: &str) -> Option<String> {
+    let body = if let Some(inner) = signature.strip_prefix("\\:").and_then(|s| s.strip_suffix(":/")) {
+        inner
+    } else {
+        signature.strip_prefix('\\')?
+    };
+    let (prefix, _) = body.rsplit_once("::")?;
+    (!prefix.is_empty()).then(|| prefix.to_owned())
+}
+
+/// Walks direct and transitive supertypes of `base_signature` via
+/// `registry.extension_rules` in breadth-first order. Also includes the bare
+/// head of a tailed signature (e.g. `\function` for `\function:on:to`) so a
+/// refinement defined on the bare base type still applies.
+pub(super) fn ancestor_type_signatures(
+    base_signature: &str,
+    registry: &SignatureRegistry,
+) -> Vec<String> {
+    let mut visited = HashSet::new();
+    visited.insert(base_signature.to_owned());
+    let mut queue = VecDeque::new();
+    queue.push_back(base_signature.to_owned());
+    let mut ancestors = Vec::new();
+
+    while let Some(current) = queue.pop_front() {
+        // Bare head of a tailed command (e.g. `\function:on:to` -> `\function`).
+        if !current.starts_with("\\:")
+            && let Some((head, _)) = current.split_once(':')
+            && visited.insert(head.to_owned())
+        {
+            ancestors.push(head.to_owned());
+            queue.push_back(head.to_owned());
+        }
+
+        for rule in &registry.extension_rules {
+            if rule.subtype_signature != current {
+                continue;
+            }
+            let parent = match &rule.target {
+                TypeFact::Is { signature, .. } => Some(signature.as_str()),
+                TypeFact::RefinedIs { base_signature, .. } => Some(base_signature.as_str()),
+                TypeFact::InfixSpec { signature, .. } => Some(signature.as_str()),
+                _ => None,
+            };
+            if let Some(parent) = parent
+                && visited.insert(parent.to_owned())
+            {
+                ancestors.push(parent.to_owned());
+                queue.push_back(parent.to_owned());
+            }
+        }
+    }
+
+    ancestors
+}
+
+/// Resolves a refinement prefix (e.g. `nonempty` or `bounded:by`) against
+/// `base_signature`'s ancestor supertypes, returning the matched ancestor base
+/// signature and its `Refines:` definition entry.
+pub(super) fn resolve_inherited_refinement_definition<'a>(
+    base_signature: &str,
+    refinement_prefix: &str,
+    registry: &'a SignatureRegistry,
+) -> Option<(String, &'a DefinitionEntry)> {
+    for anc_sig in ancestor_type_signatures(base_signature, registry) {
+        let candidate = if let Some(inner) =
+            anc_sig.strip_prefix("\\:").and_then(|s| s.strip_suffix(":/"))
+        {
+            format!("\\:{refinement_prefix}::{inner}:/")
+        } else if let Some(inner) = anc_sig.strip_prefix('\\') {
+            format!("\\{refinement_prefix}::{inner}")
+        } else {
+            continue;
+        };
+        if let Some(entry) = registry.definitions.get(&candidate)
+            && entry.kind == DefinitionKind::Refines
+        {
+            return Some((anc_sig, entry));
+        }
+    }
+    None
 }
 
 pub(super) fn resolve_definition_signature<'a>(

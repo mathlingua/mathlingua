@@ -1,14 +1,42 @@
 use super::*;
 
-pub(super) fn type_expression_reference_signatures(ty: &TypeExpression) -> Vec<String> {
+pub(super) fn resolved_refined_command_reference_signatures(
+    command: &RefinedCommandExpression,
+    registry: &RenderRegistry,
+) -> Vec<String> {
+    let base_signature = refined_command_base_signature(command);
+    let mut signatures = vec![base_signature.clone()];
+    for part in &command.parts {
+        let direct_signature = refined_command_part_signature(command, part);
+        let mut refinement_prefix = String::new();
+        if let Some(prefix) = &command.prefix_chain {
+            refinement_prefix.push_str(&format_chain(prefix));
+            refinement_prefix.push_str("::");
+        }
+        refinement_prefix.push_str(&format_chain(&part.chain));
+        add_expression_tail_signature(&mut refinement_prefix, &part.tail);
+
+        if let Some((resolved_signature, _, _)) = registry.resolve_refined_command_part(
+            &base_signature,
+            &refinement_prefix,
+            &direct_signature,
+        ) {
+            signatures.push(resolved_signature);
+        } else {
+            signatures.push(direct_signature);
+        }
+    }
+    signatures
+}
+
+pub(super) fn type_expression_reference_signatures(
+    ty: &TypeExpression,
+    registry: &RenderRegistry,
+) -> Vec<String> {
     match ty {
         TypeExpression::Command(command) => vec![command_expression_signature(command)],
         TypeExpression::RefinedCommand(command) => {
-            let mut signatures = vec![refined_command_base_signature(command)];
-            for part in &command.parts {
-                signatures.push(refined_command_part_signature(command, part));
-            }
-            signatures
+            resolved_refined_command_reference_signatures(command, registry)
         }
         _ => Vec::new(),
     }
@@ -19,7 +47,7 @@ pub(super) fn render_declaration_statement(
     registry: &RenderRegistry,
 ) -> String {
     if let Some(DeclarationRelation::Is(ty)) = &statement.relation {
-        let signatures = type_expression_reference_signatures(ty);
+        let signatures = type_expression_reference_signatures(ty, registry);
         if !signatures.is_empty() {
             let unlinked = registry.with_link_references(false);
             let mut rendered = render_is_subject(&statement.subject, &unlinked);
@@ -62,7 +90,7 @@ pub(super) fn render_is_via_statement(
     statement: &IsViaStatement,
     registry: &RenderRegistry,
 ) -> String {
-    let signatures = type_expression_reference_signatures(&statement.is_statement.ty);
+    let signatures = type_expression_reference_signatures(&statement.is_statement.ty, registry);
     if !signatures.is_empty() {
         let unlinked = registry.with_link_references(false);
         let subject = render_is_subject(&statement.is_statement.subject, &unlinked);
@@ -286,10 +314,7 @@ pub(super) fn render_is_refined_command_with_subject_latex(
     let ty_latex = render_refined_command_called(command, &unlinked);
     let full = format!("{} \\textrm{{ is }} {}", subject_latex, ty_latex);
 
-    let mut signatures = vec![refined_command_base_signature(command)];
-    for part in &command.parts {
-        signatures.push(refined_command_part_signature(command, part));
-    }
+    let signatures = resolved_refined_command_reference_signatures(command, registry);
     let sig_refs: Vec<&str> = signatures.iter().map(|s| s.as_str()).collect();
     command_references_latex(&sig_refs, full, registry)
 }

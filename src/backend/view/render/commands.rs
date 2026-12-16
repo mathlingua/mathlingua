@@ -188,20 +188,33 @@ pub(super) fn refined_command_called_template(
     let mut signatures = vec![base_signature.clone()];
 
     for part in &command.parts {
-        let signature = refined_command_part_signature(command, part);
-        if let Some(render) = registry.commands.get(&signature) {
-            let substitutions = command_substitutions_for_names(
-                &render.parameters,
-                refined_command_part_argument_values(command, part, registry),
-            );
+        let direct_signature = refined_command_part_signature(command, part);
+        let mut refinement_prefix = String::new();
+        if let Some(prefix) = &command.prefix_chain {
+            refinement_prefix.push_str(&format_chain(prefix));
+            refinement_prefix.push_str("::");
+        }
+        refinement_prefix.push_str(&format_chain(&part.chain));
+        add_expression_tail_signature(&mut refinement_prefix, &part.tail);
+
+        if let Some((resolved_signature, render, is_direct)) =
+            registry.resolve_refined_command_part(&base_signature, &refinement_prefix, &direct_signature)
+        {
+            let values = if is_direct {
+                refined_command_part_argument_values(command, part, registry)
+            } else {
+                expression_tail_argument_values(&part.tail, registry)
+            };
+            let substitutions = command_substitutions_for_names(&render.parameters, values);
             refinement_templates.push(render.render_called(&substitutions));
+            signatures.push(resolved_signature);
         } else {
             refinement_templates.push(render_called_template(
                 &format_chain(&part.chain),
                 &HashMap::new(),
             ));
+            signatures.push(direct_signature);
         }
-        signatures.push(signature);
     }
 
     let base_latex = if let Some(render) = registry.commands.get(&base_signature) {
@@ -623,18 +636,36 @@ fn render_infix_spec_refinement_part(
         return command_reference_latex(&signature, render.render_called(&substitutions), registry);
     }
 
-    let mut type_prefix = "\\".to_owned();
+    let mut refinement_prefix = String::new();
     if let Some(prefix) = spec
         .refinement
         .as_ref()
         .and_then(|refinement| refinement.prefix_chain.as_ref())
     {
-        type_prefix.push_str(&format_chain(prefix));
-        type_prefix.push_str("::");
+        refinement_prefix.push_str(&format_chain(prefix));
+        refinement_prefix.push_str("::");
     }
-    type_prefix.push_str(&format_chain(&part.chain));
-    add_expression_tail_signature(&mut type_prefix, &part.tail);
-    type_prefix.push_str("::");
+    refinement_prefix.push_str(&format_chain(&part.chain));
+    add_expression_tail_signature(&mut refinement_prefix, &part.tail);
+
+    let mut base_spec = spec.clone();
+    base_spec.refinement = None;
+    let base_signature = infix_spec_signature(&base_spec);
+    if let Some((resolved_signature, render, _)) =
+        registry.resolve_refined_command_part(&base_signature, &refinement_prefix, &signature)
+    {
+        let substitutions = command_substitutions_for_names(
+            &render.parameters,
+            expression_tail_argument_values(&part.tail, registry),
+        );
+        return command_reference_latex(
+            &resolved_signature,
+            render.render_called(&substitutions),
+            registry,
+        );
+    }
+
+    let type_prefix = format!("\\{refinement_prefix}::");
     if let Some((refined_signature, render)) = registry
         .commands
         .iter()

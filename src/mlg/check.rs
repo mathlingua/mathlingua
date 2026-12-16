@@ -4417,6 +4417,223 @@ then:
     }
 
     #[test]
+    fn check_inherits_supertype_refinement_on_subtype_and_checks_requirements() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("inherited-refinement.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+    Declares: X
+    Appendix:
+    . called: "set"
+
+    [\(nonempty)::set]
+    Refines: X
+    Appendix:
+    . adjective: "nonempty"
+
+    [\(finite)::set]
+    Refines: X
+    Appendix:
+    . adjective: "finite"
+
+    [\(bounded:by{M})::set]
+    Refines: X
+    when: M is \set
+    Appendix:
+    . adjective: "bounded by $M?$"
+
+    [\set.of.sets]
+    Declares: X is \set
+    Appendix:
+    . called: "set of sets"
+
+    [\special.set.of.sets]
+    Declares: X is \set.of.sets
+    Appendix:
+    . called: "special set of sets"
+
+    [\needs.nonempty:of{S}]
+    Defines: R is \set
+    when: S is \(nonempty)::set
+    expresses: R = S
+    Appendix:
+    . called: "needs nonempty"
+
+    [\needs.nonempty.family:of{Fc}]
+    Defines: R is \set
+    when: Fc is \(nonempty)::set.of.sets
+    expresses: R = Fc
+    Appendix:
+    . called: "needs nonempty family"
+
+    Theorem:
+    given:
+    . Fc is \(nonempty)::set.of.sets
+    . Gc is \(nonempty)::special.set.of.sets
+    . Hc is \set.of.sets
+    . M is \set
+    . Bc is \(bounded:by{M})::set.of.sets
+    . Cc is \(nonempty, finite)::set.of.sets
+    where: Hc is? \(nonempty)::set
+    then:
+    . \needs.nonempty:of{Fc} = Fc
+    . \needs.nonempty:of{Gc} = Gc
+    . \needs.nonempty.family:of{Gc} = Gc
+    . \needs.nonempty.family:of{Hc} = Hc
+    . \needs.nonempty:of{Cc} = Cc
+    . Bc = Bc
+    "#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("inherited-refinement.mlg")],
+            &mut event_log,
+        );
+
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+    }
+
+    #[test]
+    fn check_rejects_undefined_refinement_and_bad_inherited_refinement_args() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("bad-inherited-refinement.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+    Declares: X
+    Appendix:
+    . called: "set"
+
+    [\(bounded:by{M})::set]
+    Refines: X
+    when: M is \set
+    Appendix:
+    . adjective: "bounded by $M?$"
+
+    [\other]
+    Declares: Y
+    Appendix:
+    . called: "other"
+
+    [\set.of.sets]
+    Declares: X is \set
+    Appendix:
+    . called: "set of sets"
+
+    Theorem:
+    given:
+    . A is \(nonexistent)::set.of.sets
+    . y is \other
+    . B is \(bounded:by{y})::set.of.sets
+    then: A = A
+    "#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("bad-inherited-refinement.mlg")],
+            &mut event_log,
+        );
+
+        let messages: Vec<String> = user_events(&event_log)
+            .iter()
+            .filter_map(|event| event.as_message().map(|m| m.message.clone()))
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("Undefined command signature `\\nonexistent::set.of.sets`")),
+            "expected undefined refinement error, got: {messages:#?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("Could not establish requirement `y is \\set` for command `\\bounded:by::set`")),
+            "expected inherited refinement when-requirement error, got: {messages:#?}"
+        );
+    }
+
+    #[test]
+    fn check_destructured_refined_subtype_tuple_propagates_component_refinement() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("destructured-refined-subtype.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+    Declares: X
+    Appendix:
+    . called: "set"
+
+    [\(finite)::set]
+    Refines: X
+    Appendix:
+    . adjective: "finite"
+
+    [\group]
+    Declares: G ::= (X, e)
+    specifies:
+    . X is \set
+    . e is \set
+    Appendix:
+    . called: "group"
+
+    [\cool.group]
+    Declares: G ::= (X, e)
+    extends: G is \group
+    specifies:
+    . X is \set
+    . e is \set
+    Appendix:
+    . called: "cool group"
+
+    [\(finite)::group]
+    Refines: G ::= (X, e)
+    specifies: X is \(finite)::set
+    Appendix:
+    . adjective: "finite"
+
+    [\card:of{S}]
+    Defines: n is \set
+    when: S is \(finite)::set
+    expresses: n = S
+    Appendix:
+    . called: "cardinality"
+
+    Theorem:
+    given: G ::= (X, e) is \(finite)::cool.group
+    then: \card:of{X} = X
+    "#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("destructured-refined-subtype.mlg")],
+            &mut event_log,
+        );
+
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+    }
+
+    #[test]
     fn check_accepts_implicitly_marker_restating_inherited_refinement() {
         let temp_dir = TestDir::new();
         let file = temp_dir.path().join("implicitly-marker.mlg");

@@ -1,6 +1,6 @@
 use super::*;
 use crate::frontend::formulation::parse_declaration_statement;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
 pub(super) fn collect_numeric_specifications(
@@ -11616,15 +11616,62 @@ fn declare_inferred_parameters_in_type_expression(
             let active = active_refined_command_expression(command, context);
             let shape = shape_for_refined_command_expression(&active);
             let arguments = refined_command_expression_arguments(&active);
-            inject_inferred_parameters(
-                &shape.signature,
-                &arguments,
-                context,
-                path,
-                locator,
-                registry,
-                event_log,
-            );
+            if registry.type_infos.contains_key(&shape.signature) {
+                inject_inferred_parameters(
+                    &shape.signature,
+                    &arguments,
+                    context,
+                    path,
+                    locator,
+                    registry,
+                    event_log,
+                );
+            } else {
+                let base_shape = shape_for_refined_command_base(&active);
+                let base_arguments = refined_command_base_arguments(&active);
+                inject_inferred_parameters(
+                    &base_shape.signature,
+                    &base_arguments,
+                    context,
+                    path,
+                    locator,
+                    registry,
+                    event_log,
+                );
+                for part in &active.parts {
+                    let part_shape = shape_for_refined_command_part(&active, part);
+                    let part_own_arguments = refined_command_part_own_arguments(part);
+                    if registry.type_infos.contains_key(&part_shape.signature) {
+                        let mut full_part_args = part_own_arguments;
+                        full_part_args.extend(base_arguments.iter().copied());
+                        inject_inferred_parameters(
+                            &part_shape.signature,
+                            &full_part_args,
+                            context,
+                            path,
+                            locator,
+                            registry,
+                            event_log,
+                        );
+                    } else if let Some(prefix) = refined_signature_prefix(&part_shape.signature)
+                        && let Some((_, anc_def)) = resolve_inherited_refinement_definition(
+                            &base_shape.signature,
+                            &prefix,
+                            registry,
+                        )
+                    {
+                        inject_inferred_parameters(
+                            &anc_def.shape.signature,
+                            &part_own_arguments,
+                            context,
+                            path,
+                            locator,
+                            registry,
+                            event_log,
+                        );
+                    }
+                }
+            }
             for argument in arguments {
                 declare_inferred_parameters_in_expression(
                     argument, context, path, locator, registry, event_log,
@@ -12048,6 +12095,9 @@ fn assume_function_declaration_parameter_specs(
 /// comes from.
 fn destructured_value_signature(statement: &DeclarationStatement) -> Option<String> {
     if let Some(DeclarationRelation::Is(ty)) = &statement.relation {
+        if let TypeExpression::RefinedCommand(command) = ty {
+            return Some(shape_for_refined_command_expression(command).signature);
+        }
         return key_for_type_expression(ty).map(|(_, signature)| signature);
     }
     let definition = statement.definition.as_ref()?;
@@ -12079,18 +12129,17 @@ fn assume_destructured_declaration_components(
     let Some(signature) = destructured_value_signature(statement) else {
         return;
     };
-    let Some(info) = registry.type_infos.get(&signature) else {
-        return;
-    };
-    if info.component_types.is_empty() {
+    let subject = primary_subject_key(&statement.subject);
+    let facts =
+        component_type_facts_for_signature(&signature, &subject, &component_names, context, registry);
+    if facts.is_empty() {
         return;
     }
 
-    let subject = primary_subject_key(&statement.subject);
     for local in &component_names {
         context.declare_name(local.clone());
     }
-    for fact in instantiate_component_type_facts(info, &subject, &component_names, context) {
+    for fact in facts {
         context.add_fact(fact);
     }
     context.add_destructured_components(subject, component_names);
@@ -16406,42 +16455,23 @@ fn check_refined_command_type_expression(
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
-    check_inactive_refined_command_expression_arguments(
-        command, context, path, locator, registry, event_log,
-    );
-    let active_command = active_refined_command_expression(command, context);
-    let shape = shape_for_refined_command_expression(&active_command);
-    let position = locator.locate_reference(&shape);
-    let argument_expressions = refined_command_expression_arguments(&active_command);
-    let requirement_context =
-        context_with_cast_expression_facts(argument_expressions.iter().copied(), context);
-    let requirement_context = context_with_expression_results(
-        argument_expressions.iter().copied(),
-        &requirement_context,
-        registry,
-    );
-    let actuals = argument_expressions
-        .iter()
-        .map(|expression| effective_key_for_expression(expression, &requirement_context, registry))
-        .collect::<Vec<_>>();
-    if command_type_is_nominal_without_arguments(&shape.signature, &actuals, registry) {
-        return;
-    }
-    check_command_requirements(
-        &shape.signature,
-        &actuals,
-        Some(&shape.arg_groups),
-        None,
-        &requirement_context,
-        path,
-        position,
-        registry,
-        event_log,
-    );
+    check_refined_command_expression_inner(command, true, context, path, locator, registry, event_log);
 }
 
 fn check_refined_command_expression(
     command: &RefinedCommandExpression,
+    context: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    check_refined_command_expression_inner(command, false, context, path, locator, registry, event_log);
+}
+
+fn check_refined_command_expression_inner(
+    command: &RefinedCommandExpression,
+    is_type_expression: bool,
     context: &TypeContext,
     path: &Path,
     locator: &mut SourceLocator<'_>,
@@ -16466,17 +16496,97 @@ fn check_refined_command_expression(
         .iter()
         .map(|expression| effective_key_for_expression(expression, &requirement_context, registry))
         .collect::<Vec<_>>();
-    check_command_requirements(
-        &shape.signature,
-        &actuals,
-        Some(&shape.arg_groups),
-        None,
-        &requirement_context,
-        path,
-        position,
-        registry,
-        event_log,
-    );
+    if registry.type_infos.contains_key(&shape.signature) {
+        if is_type_expression
+            && command_type_is_nominal_without_arguments(&shape.signature, &actuals, registry)
+        {
+            return;
+        }
+        check_command_requirements(
+            &shape.signature,
+            &actuals,
+            Some(&shape.arg_groups),
+            None,
+            &requirement_context,
+            path,
+            position,
+            registry,
+            event_log,
+        );
+        return;
+    }
+
+    let base_shape = shape_for_refined_command_base(&active_command);
+    let base_expressions = refined_command_base_arguments(&active_command);
+    let base_actuals = base_expressions
+        .iter()
+        .map(|expression| effective_key_for_expression(expression, &requirement_context, registry))
+        .collect::<Vec<_>>();
+    if !(is_type_expression
+        && command_type_is_nominal_without_arguments(&base_shape.signature, &base_actuals, registry))
+    {
+        check_command_requirements(
+            &base_shape.signature,
+            &base_actuals,
+            Some(&base_shape.arg_groups),
+            None,
+            &requirement_context,
+            path,
+            position,
+            registry,
+            event_log,
+        );
+    }
+
+    let base_ty = key_for_refined_command_base(&active_command);
+    for part in &active_command.parts {
+        let part_shape = shape_for_refined_command_part(&active_command, part);
+        let part_own_actuals = refined_command_part_own_arguments(part)
+            .into_iter()
+            .map(|expression| effective_key_for_expression(expression, &requirement_context, registry))
+            .collect::<Vec<_>>();
+        if registry.type_infos.contains_key(&part_shape.signature) {
+            let mut full_part_actuals = part_own_actuals;
+            full_part_actuals.extend(base_actuals.iter().cloned());
+            check_command_requirements(
+                &part_shape.signature,
+                &full_part_actuals,
+                Some(&part_shape.arg_groups),
+                None,
+                &requirement_context,
+                path,
+                position,
+                registry,
+                event_log,
+            );
+            continue;
+        }
+
+        let probe = TypeFact::RefinedIs {
+            subject: "#".to_owned(),
+            ty: key_for_refined_command_part(&active_command, part),
+            signature: part_shape.signature.clone(),
+            base_ty: base_ty.clone(),
+            base_signature: base_shape.signature.clone(),
+        };
+        for resolved in resolve_inherited_refined_facts(&probe, &requirement_context, registry) {
+            if let TypeFact::RefinedIs { ty, signature, .. } = resolved
+                && let Some(anc_actuals) = actuals_for_refined_type_key(&signature, &ty)
+            {
+                check_command_requirements(
+                    &signature,
+                    &anc_actuals,
+                    None,
+                    None,
+                    &requirement_context,
+                    path,
+                    position,
+                    registry,
+                    event_log,
+                );
+            }
+        }
+    }
 }
 
 fn active_command_expression(
@@ -19482,6 +19592,10 @@ fn prove_fact_threaded(
     {
         return true;
     }
+    if inherited_refined_requirement_holds(&required, context, registry, allow_viewable, spec_seen)
+    {
+        return true;
+    }
 
     let mut seen = HashSet::new();
     if allow_viewable
@@ -19623,6 +19737,50 @@ fn composite_refined_requirement_holds(
         && parts
             .iter()
             .all(|part| prove_fact_threaded(part, context, registry, allow_viewable, spec_seen))
+}
+
+/// An inherited subtype refinement (e.g. `Fc is \(nonempty)::set.of.sets`
+/// where `\set.of.sets` extends `\set` and `\(nonempty)::set` refines `\set`)
+/// holds whenever the subject satisfies both the subtype (`Fc is \set.of.sets`)
+/// and the inherited supertype refinement (`Fc is \(nonempty)::set`).
+fn inherited_refined_requirement_holds(
+    required: &TypeFact,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+    allow_viewable: bool,
+    spec_seen: &mut HashSet<TypeFact>,
+) -> bool {
+    let TypeFact::RefinedIs {
+        subject,
+        signature,
+        base_ty,
+        base_signature,
+        ..
+    } = required
+    else {
+        return false;
+    };
+    if registry.definitions.contains_key(signature) {
+        return false;
+    }
+    let resolved = resolve_inherited_refined_facts(required, context, registry);
+    if resolved.is_empty() {
+        return false;
+    }
+    if !spec_seen.insert(required.clone()) {
+        return false;
+    }
+    let base = TypeFact::Is {
+        subject: subject.clone(),
+        ty: base_ty.clone(),
+        signature: base_signature.clone(),
+    };
+    let holds = prove_fact_threaded(&base, context, registry, allow_viewable, spec_seen)
+        && resolved
+            .iter()
+            .any(|ancestor| prove_fact_threaded(ancestor, context, registry, allow_viewable, spec_seen));
+    spec_seen.remove(required);
+    holds
 }
 
 fn collection_literal_for_membership(
@@ -20841,70 +20999,110 @@ fn implicit_refined_infix_spec_resolution(
         target: target.clone(),
     };
 
-    registry
+    let mut results = Vec::new();
+    let mut visited = HashSet::new();
+    visited.insert(base_signature.clone());
+    let mut queue = VecDeque::new();
+    for rule in registry
         .extension_rules
         .iter()
         .filter(|rule| rule.subtype_signature == base_signature)
-        .filter_map(|rule| {
-            let mut substitutions = base_info
-                .parameters
-                .iter()
-                .zip(&base_actuals)
-                .map(|(name, actual)| (name.clone(), actual.clone()))
-                .collect::<HashMap<_, _>>();
-            substitutions.insert(rule.subject.clone(), context.normalize_key(subject));
-            let extended = context.normalize_fact(&substitute_fact(&rule.target, &substitutions));
-            let TypeFact::Is {
-                ty: base_ty,
-                signature: base_type_signature,
+    {
+        let mut substitutions = base_info
+            .parameters
+            .iter()
+            .zip(&base_actuals)
+            .map(|(name, actual)| (name.clone(), actual.clone()))
+            .collect::<HashMap<_, _>>();
+        substitutions.insert(rule.subject.clone(), context.normalize_key(subject));
+        let extended = context.normalize_fact(&substitute_fact(&rule.target, &substitutions));
+        match extended {
+            TypeFact::Is { ty, signature, .. } => {
+                if visited.insert(signature.clone()) {
+                    queue.push_back((ty, signature));
+                }
+            }
+            TypeFact::RefinedIs {
+                base_ty,
+                base_signature,
                 ..
-            } = extended
-            else {
-                return None;
-            };
-
-            let refined_type_signature = format!(
-                "\\{}::{}",
-                refinement_prefix,
-                base_type_signature.strip_prefix('\\')?
-            );
-            let refined_definition = registry.definitions.get(&refined_type_signature)?;
-            if refined_definition.kind != DefinitionKind::Refines {
-                return None;
+            } => {
+                if visited.insert(base_signature.clone()) {
+                    queue.push_back((base_ty, base_signature));
+                }
             }
-            let refined_info = registry.type_infos.get(&refined_type_signature)?;
+            _ => {}
+        }
+    }
+
+    while let Some((base_ty, base_type_signature)) = queue.pop_front() {
+        let Some(base_body) = base_type_signature.strip_prefix('\\') else {
+            continue;
+        };
+        let refined_type_signature = format!("\\{refinement_prefix}::{base_body}");
+        if let Some(refined_definition) = registry.definitions.get(&refined_type_signature)
+            && refined_definition.kind == DefinitionKind::Refines
+            && let Some(refined_info) = registry.type_infos.get(&refined_type_signature)
+            && let Some(parent_actuals) = actuals_for_type_key(&base_type_signature, &base_ty)
+        {
             let mut refined_type_actuals = refinement_actuals.clone();
-            refined_type_actuals.extend(actuals_for_type_key(&base_type_signature, &base_ty)?);
-            if refined_type_actuals.len() != refined_info.parameters.len() {
-                return None;
+            refined_type_actuals.extend(parent_actuals);
+            if refined_type_actuals.len() == refined_info.parameters.len() {
+                let refined_substitutions = refined_info
+                    .parameters
+                    .iter()
+                    .zip(&refined_type_actuals)
+                    .map(|(name, actual)| (name.clone(), actual.clone()))
+                    .collect::<HashMap<_, _>>();
+                let refined_ty = context.normalize_key(&substitute_key(
+                    &refined_info.type_key,
+                    &refined_substitutions,
+                ));
+                results.push(ImplicitRefinedInfixSpecResolution {
+                    base_signature: base_signature.clone(),
+                    base_actuals: base_actuals.clone(),
+                    refined_type_signature: refined_type_signature.clone(),
+                    refined_type_actuals,
+                    base_fact: base_fact.clone(),
+                    refined_type_fact: TypeFact::RefinedIs {
+                        subject: subject.clone(),
+                        ty: refined_ty,
+                        signature: refined_type_signature,
+                        base_ty,
+                        base_signature: base_type_signature,
+                    },
+                });
+                continue;
             }
-            let refined_substitutions = refined_info
-                .parameters
-                .iter()
-                .zip(&refined_type_actuals)
-                .map(|(name, actual)| (name.clone(), actual.clone()))
-                .collect::<HashMap<_, _>>();
-            let refined_ty = context.normalize_key(&substitute_key(
-                &refined_info.type_key,
-                &refined_substitutions,
-            ));
+        }
 
-            Some(ImplicitRefinedInfixSpecResolution {
-                base_signature: base_signature.clone(),
-                base_actuals: base_actuals.clone(),
-                refined_type_signature: refined_type_signature.clone(),
-                refined_type_actuals,
-                base_fact: base_fact.clone(),
-                refined_type_fact: TypeFact::RefinedIs {
-                    subject: subject.clone(),
-                    ty: refined_ty,
-                    signature: refined_type_signature,
+        let probe = TypeFact::Is {
+            subject: subject.clone(),
+            ty: base_ty,
+            signature: base_type_signature,
+        };
+        for parent in reduce_extension_fact(&probe, context, registry) {
+            match parent {
+                TypeFact::Is { ty, signature, .. } => {
+                    if visited.insert(signature.clone()) {
+                        queue.push_back((ty, signature));
+                    }
+                }
+                TypeFact::RefinedIs {
                     base_ty,
-                    base_signature: base_type_signature,
-                },
-            })
-        })
-        .collect()
+                    base_signature,
+                    ..
+                } => {
+                    if visited.insert(base_signature.clone()) {
+                        queue.push_back((base_ty, base_signature));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    results
 }
 
 fn split_refined_infix_spec_signature(signature: &str) -> Option<(String, String)> {
@@ -20956,6 +21154,7 @@ fn reduce_refined_fact_with_options(
         base_ty,
         base_signature,
     ));
+    result.extend(resolve_inherited_refined_facts(&fact, context, registry));
     result.extend(reduce_refinement_extension_fact(
         subject,
         &ty,
@@ -20966,6 +21165,118 @@ fn reduce_refined_fact_with_options(
         registry,
         allow_viewable,
     ));
+    result
+}
+
+/// Resolves an undeclared subtype refinement fact (such as
+/// `Fc is \(nonempty)::set.of.sets` where `\set.of.sets` extends `\set` and
+/// `\(nonempty)::set` is a declared `Refines:`) to the closest matching
+/// supertype refinement fact(s) (`Fc is \(nonempty)::set`).
+fn resolve_inherited_refined_facts(
+    fact: &TypeFact,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Vec<TypeFact> {
+    let TypeFact::RefinedIs {
+        subject,
+        ty,
+        signature,
+        base_ty,
+        base_signature,
+    } = fact
+    else {
+        return Vec::new();
+    };
+    if registry.definitions.contains_key(signature) {
+        return Vec::new();
+    }
+    let (Some(signature_segments), Some(ty_segments)) =
+        (split_refined_key(signature), split_refined_key(ty))
+    else {
+        return Vec::new();
+    };
+    if signature_segments.len() != ty_segments.len() || signature_segments.len() < 2 {
+        return Vec::new();
+    }
+    let last = signature_segments.len() - 1;
+    let sig_prefix = signature_segments[..last].join("::");
+    let ty_prefix = ty_segments[..last].join("::");
+
+    let mut result = Vec::new();
+    let mut visited = HashSet::new();
+    visited.insert(base_signature.clone());
+    let mut queue = VecDeque::new();
+    queue.push_back((base_ty.clone(), base_signature.clone()));
+
+    while let Some((cur_ty, cur_sig)) = queue.pop_front() {
+        // Also check the bare head of a tailed base signature (e.g. `\function`
+        // for `\function:on:to`) when a refinement was declared on the bare head.
+        if !cur_sig.starts_with("\\:")
+            && let Some((head, _)) = cur_sig.split_once(':')
+            && visited.insert(head.to_owned())
+        {
+            if let Some(head_body) = head.strip_prefix('\\') {
+                let candidate_sig = format!("\\{sig_prefix}::{head_body}");
+                if registry
+                    .definitions
+                    .get(&candidate_sig)
+                    .is_some_and(|entry| entry.kind == DefinitionKind::Refines)
+                {
+                    result.push(TypeFact::RefinedIs {
+                        subject: subject.clone(),
+                        ty: format!("\\{ty_prefix}::{head_body}"),
+                        signature: candidate_sig,
+                        base_ty: head.to_owned(),
+                        base_signature: head.to_owned(),
+                    });
+                } else {
+                    queue.push_back((head.to_owned(), head.to_owned()));
+                }
+            }
+        }
+
+        let probe = TypeFact::Is {
+            subject: subject.clone(),
+            ty: cur_ty,
+            signature: cur_sig,
+        };
+        for parent in reduce_extension_fact(&probe, context, registry) {
+            let (parent_ty, parent_sig) = match parent {
+                TypeFact::Is { ty, signature, .. } => (ty, signature),
+                TypeFact::RefinedIs {
+                    base_ty,
+                    base_signature,
+                    ..
+                } => (base_ty, base_signature),
+                _ => continue,
+            };
+            if !visited.insert(parent_sig.clone()) {
+                continue;
+            }
+            let (Some(parent_sig_body), Some(parent_ty_body)) =
+                (parent_sig.strip_prefix('\\'), parent_ty.strip_prefix('\\'))
+            else {
+                continue;
+            };
+            let candidate_sig = format!("\\{sig_prefix}::{parent_sig_body}");
+            if registry
+                .definitions
+                .get(&candidate_sig)
+                .is_some_and(|entry| entry.kind == DefinitionKind::Refines)
+            {
+                result.push(TypeFact::RefinedIs {
+                    subject: subject.clone(),
+                    ty: format!("\\{ty_prefix}::{parent_ty_body}"),
+                    signature: candidate_sig,
+                    base_ty: parent_ty,
+                    base_signature: parent_sig,
+                });
+            } else {
+                queue.push_back((parent_ty, parent_sig));
+            }
+        }
+    }
+
     result
 }
 
@@ -25268,13 +25579,77 @@ fn destructured_parameter_component_facts(
     context: &TypeContext,
     registry: &SignatureRegistry,
 ) -> Vec<TypeFact> {
-    let Some(info) = registry.type_infos.get(&parameter.type_signature) else {
+    component_type_facts_for_signature(
+        &parameter.type_signature,
+        &parameter.name,
+        &parameter.components,
+        context,
+        registry,
+    )
+}
+
+fn component_type_facts_for_signature(
+    signature: &str,
+    subject: &str,
+    component_names: &[String],
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Vec<TypeFact> {
+    if let Some(info) = registry.type_infos.get(signature) {
+        if info.component_types.is_empty() {
+            return Vec::new();
+        }
+        return instantiate_component_type_facts(info, subject, component_names, context);
+    }
+
+    let Some(segments) = split_refined_key(signature) else {
         return Vec::new();
     };
-    if info.component_types.is_empty() {
+    if segments.len() < 2 {
         return Vec::new();
     }
-    instantiate_component_type_facts(info, &parameter.name, &parameter.components, context)
+    let last = segments.len() - 1;
+    let base_sig = format!("\\{}", segments[last]);
+    let Some(base_info) = registry.type_infos.get(&base_sig) else {
+        return Vec::new();
+    };
+    if base_info.component_types.is_empty() {
+        return Vec::new();
+    }
+
+    let mut facts = instantiate_component_type_facts(base_info, subject, component_names, context);
+    for segment in &segments[..last] {
+        let direct_sig = format!("\\{segment}::{}", segments[last]);
+        let part_info = registry.type_infos.get(&direct_sig).or_else(|| {
+            resolve_inherited_refinement_definition(&base_sig, segment, registry)
+                .and_then(|(_, def)| registry.type_infos.get(&def.shape.signature))
+        });
+        if let Some(part_info) = part_info
+            && !part_info.component_refinements.is_empty()
+            && part_info.component_types.len() == base_info.component_types.len()
+        {
+            let mut substitutions = HashMap::new();
+            if let Some(owner_subject) = part_info
+                .described
+                .as_ref()
+                .or(part_info.defined_subject.as_ref())
+            {
+                substitutions.insert(owner_subject.clone(), subject.to_owned());
+            }
+            for (index, fact) in part_info.component_types.iter().enumerate() {
+                if let Some(local) = component_names.get(index) {
+                    substitutions.insert(fact_subject(fact).to_owned(), local.clone());
+                }
+            }
+            for refinement in &part_info.component_refinements {
+                let instantiated = context.normalize_fact(&substitute_fact(refinement, &substitutions));
+                if !facts.contains(&instantiated) {
+                    facts.push(instantiated);
+                }
+            }
+        }
+    }
+    facts
 }
 
 fn instantiate_component_type_facts(
@@ -26416,6 +26791,27 @@ fn key_for_refined_command_base(command: &RefinedCommandExpression) -> String {
     key
 }
 
+fn key_for_refined_command_part(
+    command: &RefinedCommandExpression,
+    part: &RefinedExpressionPart,
+) -> String {
+    let mut key = "\\".to_string();
+    if let Some(prefix) = &command.prefix_chain {
+        key.push_str(&format_chain(prefix));
+        key.push_str("::");
+    }
+    key.push_str(&format_chain(&part.chain));
+    for tail in &part.tail {
+        key.push(':');
+        key.push_str(&format_chain(&tail.chain));
+        append_expression_args(&mut key, &tail.args);
+    }
+    key.push_str("::");
+    let base = key_for_refined_command_base(command);
+    key.push_str(base.strip_prefix('\\').unwrap_or(&base));
+    key
+}
+
 fn key_for_refined_command_with_tail(
     command: &RefinedCommandExpression,
     tail_text: &str,
@@ -26653,12 +27049,23 @@ fn refined_command_expression_arguments(command: &RefinedCommandExpression) -> V
         .flat_map(|part| part.tail.iter())
         .flat_map(|tail| tail.args.iter())
         .flat_map(|args| args.expressions.iter())
-        .chain(
-            command
-                .head_args
-                .iter()
-                .flat_map(|args| args.expressions.iter()),
-        )
+        .chain(refined_command_base_arguments(command))
+        .collect()
+}
+
+fn refined_command_part_own_arguments(part: &RefinedExpressionPart) -> Vec<&Expression> {
+    part.tail
+        .iter()
+        .flat_map(|tail| tail.args.iter())
+        .flat_map(|args| args.expressions.iter())
+        .collect()
+}
+
+fn refined_command_base_arguments(command: &RefinedCommandExpression) -> Vec<&Expression> {
+    command
+        .head_args
+        .iter()
+        .flat_map(|args| args.expressions.iter())
         .chain(
             command
                 .tail

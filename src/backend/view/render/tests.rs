@@ -1915,3 +1915,62 @@ Appendix:
             .unwrap_or_else(|error| panic!("KaTeX rejected `{rendered}` for `{input}`: {error}"));
     }
 }
+
+#[test]
+fn renders_and_links_inherited_refinement_adjectives_on_subtypes() {
+    let registry = registry_for(
+        r#"[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\(nonempty)::set]
+Refines: X
+Appendix:
+. adjective: "non-empty"
+
+[\(bounded:by{M})::set]
+Refines: X
+when: M is \set
+Appendix:
+. adjective: "bounded by $M?$"
+
+[\set.of.sets]
+Declares: X is \set
+Appendix:
+. called: "set of sets"
+"#,
+    );
+
+    assert_eq!(
+        render_formulation_latex(r#"Fc is \(nonempty)::set.of.sets"#, &registry),
+        Some(r#"Fc \textrm{ is } \textrm{non-empty}\textrm{ }\textrm{set of sets}"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"Fc is \(bounded:by{M})::set.of.sets"#, &registry),
+        Some(
+            r#"Fc \textrm{ is } \textrm{bounded by }M\textrm{ }\textrm{set of sets}"#.to_string()
+        )
+    );
+
+    let linked_registry = registry.with_link_references(true);
+    let linked = render_formulation_latex(r#"Fc is \(nonempty)::set.of.sets"#, &linked_registry)
+        .expect("linked rendering");
+    let set_of_sets_key = &super::definition_reference_keys_for_heading(Some(r"\set.of.sets"))[0];
+    let nonempty_set_key =
+        &super::definition_reference_keys_for_heading(Some(r"\(nonempty)::set"))[0];
+    assert!(
+        linked.contains(&format!("mlg-ref={set_of_sets_key}:{nonempty_set_key}")),
+        "expected mlg-ref to link \\set.of.sets and inherited \\nonempty::set, got: {linked}"
+    );
+
+    let declaration = crate::frontend::formulation::parse_refined_declaration_statement(
+        r#"Fc is \(nonempty)::set.of.sets"#,
+    )
+    .expect("valid refined declaration");
+    let linked_decl = super::statements::render_declaration_statement(&declaration, &linked_registry);
+    assert!(
+        linked_decl.contains(&format!("mlg-ref={set_of_sets_key}:{nonempty_set_key}")),
+        "expected declaration mlg-ref to link \\set.of.sets and inherited \\nonempty::set, got: {linked_decl}"
+    );
+}

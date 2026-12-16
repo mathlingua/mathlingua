@@ -1,9 +1,13 @@
 use super::*;
+use std::collections::{HashSet, VecDeque};
 
 #[derive(Clone, Debug, Default)]
 pub struct RenderRegistry {
     /// Map from canonical command signature to the rendering data for that command.
     pub(super) commands: HashMap<String, CommandRender>,
+    /// Direct supertype signatures extended by each declared type (e.g.
+    /// `\set.of.sets -> [\set]`), used to resolve inherited refinements.
+    pub(super) type_parents: HashMap<String, Vec<String>>,
     /// Render templates for capabilities where the described item is callable,
     /// such as `R(a_, b_) :-> ...` with `written: "a_? \: R \: b_?"`.
     pub(super) provided_calls: Vec<ProvidedCallRender>,
@@ -223,10 +227,146 @@ pub fn build_render_registry(
             }
             collect_provided_call_render_rules(item, &mut registry);
             collect_topic_title(item, &mut registry);
+            collect_type_parents(item, &mut registry);
         }
     }
 
     registry
+}
+
+impl RenderRegistry {
+    /// Walks direct and transitive supertypes of `base_signature` in breadth-first
+    /// order, also including the bare head of tailed signatures (`\function` for
+    /// `\function:on:to`).
+    pub(super) fn ancestor_type_signatures(&self, base_signature: &str) -> Vec<String> {
+        let mut visited = HashSet::new();
+        visited.insert(base_signature.to_owned());
+        let mut queue = VecDeque::new();
+        queue.push_back(base_signature.to_owned());
+        let mut ancestors = Vec::new();
+
+        while let Some(current) = queue.pop_front() {
+            if !current.starts_with("\\:")
+                && let Some((head, _)) = current.split_once(':')
+                && visited.insert(head.to_owned())
+            {
+                ancestors.push(head.to_owned());
+                queue.push_back(head.to_owned());
+            }
+
+            if let Some(parents) = self.type_parents.get(&current) {
+                for parent in parents {
+                    if visited.insert(parent.clone()) {
+                        ancestors.push(parent.clone());
+                        queue.push_back(parent.clone());
+                    }
+                }
+            }
+        }
+
+        ancestors
+    }
+
+    /// Resolves a refinement part against `direct_signature` first, and then
+    /// against `base_signature`'s ancestor supertypes. Returns
+    /// `(resolved_signature, render, is_direct)`.
+    pub(super) fn resolve_refined_command_part<'a>(
+        &'a self,
+        base_signature: &str,
+        refinement_prefix: &str,
+        direct_signature: &str,
+    ) -> Option<(String, &'a CommandRender, bool)> {
+        if let Some(render) = self.commands.get(direct_signature) {
+            return Some((direct_signature.to_owned(), render, true));
+        }
+
+        for anc_sig in self.ancestor_type_signatures(base_signature) {
+            let candidate = if let Some(inner) =
+                anc_sig.strip_prefix("\\:").and_then(|s| s.strip_suffix(":/"))
+            {
+                format!("\\:{refinement_prefix}::{inner}:/")
+            } else if let Some(inner) = anc_sig.strip_prefix('\\') {
+                format!("\\{refinement_prefix}::{inner}")
+            } else {
+                continue;
+            };
+            if let Some(render) = self.commands.get(&candidate) {
+                return Some((candidate, render, false));
+            }
+        }
+
+        None
+    }
+}
+
+fn collect_type_parents(item: &TopLevelItem, registry: &mut RenderRegistry) {
+    let TopLevelItem::Declares(group) = item else {
+        return;
+    };
+
+    let mut parents = Vec::new();
+    if let DeclaresTarget::Declaration(statement) = &group.declares.argument {
+        collect_declaration_relation_parents(&statement.relation, &mut parents);
+    }
+    if let Some(extends) = &group.extends {
+        for item in &extends.arguments {
+            collect_declaration_relation_parents(&item.statement.relation, &mut parents);
+        }
+    }
+    if let Some(specifies) = &group.specifies {
+        for item in &specifies.arguments {
+            collect_specifies_via_parents(item, &mut parents);
+        }
+    }
+    if parents.is_empty() {
+        return;
+    }
+
+    for entry in command_header_signatures(&group.heading) {
+        let slot = registry.type_parents.entry(entry.signature).or_default();
+        for parent in &parents {
+            if !slot.contains(parent) {
+                slot.push(parent.clone());
+            }
+        }
+    }
+}
+
+fn collect_specifies_via_parents(item: &IsOrViaItem, parents: &mut Vec<String>) {
+    match item {
+        IsOrViaItem::IsVia(statement) => {
+            collect_type_expression_parent(&statement.is_statement.ty, parents);
+        }
+        IsOrViaItem::Labeled { item, .. } => collect_specifies_via_parents(item, parents),
+        IsOrViaItem::Declaration(_) | IsOrViaItem::Have(_) => {}
+    }
+}
+
+fn collect_declaration_relation_parents(
+    relation: &Option<DeclarationRelation>,
+    parents: &mut Vec<String>,
+) {
+    match relation {
+        Some(DeclarationRelation::Is(ty)) => collect_type_expression_parent(ty, parents),
+        Some(DeclarationRelation::InfixSpec { spec, .. }) => {
+            let mut base = spec.clone();
+            base.refinement = None;
+            parents.push(infix_spec_signature(&base));
+        }
+        _ => {}
+    }
+}
+
+fn collect_type_expression_parent(ty: &TypeExpression, parents: &mut Vec<String>) {
+    match ty {
+        TypeExpression::Command(command) => {
+            parents.push(command_expression_signature(command));
+        }
+        TypeExpression::RefinedCommand(command) => {
+            parents.push(refined_command_base_signature(command));
+        }
+        _ => {}
+    }
 }
 
 /// Resolves a `$resource` citation to its human-readable label and optional URL.

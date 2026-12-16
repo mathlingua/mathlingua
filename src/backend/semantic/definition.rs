@@ -36,7 +36,8 @@ pub fn find_definition(
     // `called:`/`written:` prose stay visible. Offsets stay aligned with
     // `target_source`.
     let masked = mask_mlg_fences(target_source);
-    let signature = signature_at_offset(&masked, offset, &registry)?;
+    let signature = signature_at_offset(&masked, offset, &registry)
+        .or_else(|| inherited_refined_signature_at_offset(&masked, offset, &registry))?;
     let entry = registry.definitions.get(&signature)?;
     let position = entry.position?;
     Some(DefinitionSite {
@@ -83,6 +84,257 @@ fn signature_at_offset(
         }
     }
     best.map(|(_, signature)| signature.to_string())
+}
+
+/// Resolves go-to-definition for an undeclared refined command occurrence such
+/// as `\(nonempty)::set.of.sets` or `\(continuous, bounded)::function:on{A}:to{B}`
+/// or `A \:(nonempty)::subset:/ B`.
+///
+/// Clicking on the base type after `::` resolves to the base definition
+/// (`\set.of.sets`); clicking on an adjective before `::` resolves to the
+/// `Refines:` definition on the base or its ancestor supertype (`\(nonempty)::set`).
+fn inherited_refined_signature_at_offset(
+    source: &str,
+    offset: usize,
+    registry: &SignatureRegistry,
+) -> Option<String> {
+    let starts: Vec<usize> = source
+        .match_indices('\\')
+        .map(|(start, _)| start)
+        .take_while(|start| *start <= offset)
+        .collect();
+
+    for start in starts.into_iter().rev() {
+        let rest = &source[start..];
+        if rest.starts_with("\\:") {
+            if let Some(sig) =
+                resolve_inherited_infix_spec_at_offset(source, start, offset, registry)
+            {
+                return Some(sig);
+            }
+            continue;
+        }
+
+        let end = scan_refined_command_token_end(source, start);
+        if offset >= end {
+            continue;
+        }
+        let token = &source[start..end];
+        let Some(sep_rel) = find_last_top_level_double_colon(token) else {
+            continue;
+        };
+        let Ok(TypeExpression::RefinedCommand(command)) =
+            crate::frontend::formulation::parse_type_expression(token, true)
+        else {
+            continue;
+        };
+        let base_shape = shape_for_refined_command_base(&command);
+
+        if offset >= start + sep_rel + 2 {
+            if registry.definitions.contains_key(&base_shape.signature) {
+                return Some(base_shape.signature);
+            }
+            continue;
+        }
+
+        let selected_part = select_refined_part_for_offset(
+            &source[start..start + sep_rel],
+            offset.saturating_sub(start),
+            &command.parts,
+        );
+        if let Some(part) = selected_part {
+            let part_shape = shape_for_refined_command_part(&command, part);
+            if registry.definitions.contains_key(&part_shape.signature) {
+                return Some(part_shape.signature);
+            }
+            if let Some(prefix) = refined_signature_prefix(&part_shape.signature)
+                && let Some((_, def)) =
+                    resolve_inherited_refinement_definition(&base_shape.signature, &prefix, registry)
+            {
+                return Some(def.shape.signature.clone());
+            }
+        }
+        if registry.definitions.contains_key(&base_shape.signature) {
+            return Some(base_shape.signature);
+        }
+    }
+
+    None
+}
+
+fn resolve_inherited_infix_spec_at_offset(
+    source: &str,
+    start: usize,
+    offset: usize,
+    registry: &SignatureRegistry,
+) -> Option<String> {
+    let rest = &source[start..];
+    let end_rel = find_infix_spec_closing(rest)?;
+    let end = start + end_rel;
+    if offset >= end {
+        return None;
+    }
+    let token = &source[start..end];
+    let sep_rel = find_last_top_level_double_colon(token)?;
+    let normalized = token
+        .strip_suffix("?:/")
+        .map(|prefix| format!("{prefix}:/"))
+        .unwrap_or_else(|| token.to_owned());
+    let wrapped_decl = format!("a {normalized} b");
+    let Ok(statement) = crate::frontend::formulation::parse_refined_declaration_statement(&wrapped_decl)
+    else {
+        return None;
+    };
+    let Some(DeclarationRelation::InfixSpec { spec, .. }) = statement.relation else {
+        return None;
+    };
+    let refinement = spec.refinement.as_ref()?;
+    let mut base_spec = spec.clone();
+    base_spec.refinement = None;
+    let base_sig = shape_for_infix_spec(&base_spec).signature;
+
+    if offset >= start + sep_rel + 2 {
+        return registry.definitions.contains_key(&base_sig).then_some(base_sig);
+    }
+
+    let selected_part = select_refined_part_for_offset(
+        &source[start..start + sep_rel],
+        offset.saturating_sub(start),
+        &refinement.parts,
+    );
+    if let Some(part) = selected_part {
+        let mut prefix = String::new();
+        if let Some(p) = &refinement.prefix_chain {
+            prefix.push_str(&format_chain(p));
+            prefix.push_str("::");
+        }
+        prefix.push_str(&format_chain(&part.chain));
+        let mut dummy_args = Vec::new();
+        add_expression_tail(&mut prefix, &mut dummy_args, &part.tail);
+
+        let direct_body = base_sig
+            .strip_prefix("\\:")
+            .and_then(|s| s.strip_suffix(":/"))
+            .unwrap_or(&base_sig);
+        let direct_sig = format!("\\:{prefix}::{direct_body}:/");
+        if registry.definitions.contains_key(&direct_sig) {
+            return Some(direct_sig);
+        }
+        if let Some((_, def)) = resolve_inherited_refinement_definition(&base_sig, &prefix, registry)
+        {
+            return Some(def.shape.signature.clone());
+        }
+    }
+    registry.definitions.contains_key(&base_sig).then_some(base_sig)
+}
+
+fn find_infix_spec_closing(rest: &str) -> Option<usize> {
+    let bytes = rest.as_bytes();
+    let mut brace_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut i = 2; // skip `\:`
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' | b'\r' => return None,
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b':' if brace_depth == 0 && paren_depth == 0 && bytes.get(i + 1) == Some(&b'/') => {
+                return Some(i + 2);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn scan_refined_command_token_end(source: &str, start: usize) -> usize {
+    let bytes = source.as_bytes();
+    let mut brace_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => brace_depth += 1,
+            b'}' if brace_depth > 0 => brace_depth -= 1,
+            b'(' => paren_depth += 1,
+            b')' if paren_depth > 0 => paren_depth -= 1,
+            b' ' | b'\t' | b'\n' | b'\r' | b',' | b']' | b')' | b'}'
+                if brace_depth == 0 && paren_depth == 0 =>
+            {
+                break;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    i
+}
+
+fn find_last_top_level_double_colon(token: &str) -> Option<usize> {
+    let bytes = token.as_bytes();
+    let mut brace_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut last = None;
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        match bytes[i] {
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b':' if brace_depth == 0
+                && paren_depth == 0
+                && bytes[i + 1] == b':'
+                && bytes.get(i + 2) != Some(&b'=') =>
+            {
+                last = Some(i);
+                i += 2;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    last
+}
+
+fn select_refined_part_for_offset<'a>(
+    prefix_slice: &str,
+    rel_offset: usize,
+    parts: &'a [RefinedExpressionPart],
+) -> Option<&'a RefinedExpressionPart> {
+    if parts.len() <= 1 {
+        return parts.first();
+    }
+    // Split the parenthesized list at top-level commas to find which part owns `rel_offset`.
+    let open = prefix_slice.rfind('(')?;
+    let close = prefix_slice[open..].rfind(')').map(|pos| open + pos)?;
+    let inner = &prefix_slice[open + 1..close];
+    let mut part_index = 0usize;
+    let mut brace_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut seg_start = open + 1;
+    for (idx, byte) in inner.bytes().enumerate() {
+        let abs = open + 1 + idx;
+        match byte {
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b',' if brace_depth == 0 && paren_depth == 0 => {
+                if rel_offset >= seg_start && rel_offset <= abs {
+                    return parts.get(part_index);
+                }
+                part_index += 1;
+                seg_start = abs + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.get(part_index).or_else(|| parts.first())
 }
 
 // =============================================================================
@@ -279,5 +531,54 @@ mod tests {
         let inner = offset_of(source, "{\\set}./", 2);
         let inner_site = find_definition(&files, source, inner).expect("resolves inner \\set");
         assert_eq!(inner_site.row, 0);
+    }
+
+    #[test]
+    fn resolves_inherited_refined_command_adjective_and_base() {
+        let defs = concat!(
+            "[\\set]\nDeclares: X\nId: \"a\"\n\n",
+            "[\\(nonempty)::set]\nRefines: X\nId: \"b\"\n\n",
+            "[\\set.of.sets]\nDeclares: X is \\set\nId: \"c\"\n",
+        );
+        let usage = "Theorem:\ngiven: Fc is \\(nonempty)::set.of.sets\nthen: Fc = Fc\nId: \"d\"\n";
+        let files = vec![parsed("defs.mlg", defs), parsed("thm.mlg", usage)];
+
+        // Cursor on `nonempty` jumps to `[\(nonempty)::set]` (row 4).
+        let adj_cursor = offset_of(usage, "\\(nonempty)::set.of.sets", 4);
+        let adj_site = find_definition(&files, usage, adj_cursor)
+            .expect("resolves inherited refinement adjective");
+        assert_eq!(adj_site.path, PathBuf::from("defs.mlg"));
+        assert_eq!(adj_site.row, 4);
+
+        // Cursor on `set.of.sets` jumps to `[\set.of.sets]` (row 8).
+        let base_cursor = offset_of(usage, "::set.of.sets", 4);
+        let base_site =
+            find_definition(&files, usage, base_cursor).expect("resolves inherited refinement base");
+        assert_eq!(base_site.path, PathBuf::from("defs.mlg"));
+        assert_eq!(base_site.row, 8);
+    }
+
+    #[test]
+    fn resolves_inherited_refined_infix_spec_adjective() {
+        let defs = concat!(
+            "[\\set]\nDeclares: X\nId: \"a\"\n\n",
+            "[\\(nonempty)::set]\nRefines: X\nId: \"b\"\n\n",
+            "[A \\:subset:/ B]\nDeclares: A is \\set\nwhen: B is \\set\nId: \"c\"\n",
+        );
+        let usage =
+            "Theorem:\ngiven:\n. X is \\set\n. X' \\:(nonempty)::subset:/ X\nthen: X = X\nId: \"d\"\n";
+        let files = vec![parsed("defs.mlg", defs), parsed("thm.mlg", usage)];
+
+        let adj_cursor = offset_of(usage, "\\:(nonempty)::subset:/", 5);
+        let adj_site = find_definition(&files, usage, adj_cursor)
+            .expect("resolves inherited infix spec refinement");
+        assert_eq!(adj_site.path, PathBuf::from("defs.mlg"));
+        assert_eq!(adj_site.row, 4);
+
+        let base_cursor = offset_of(usage, "::subset:/", 4);
+        let base_site = find_definition(&files, usage, base_cursor)
+            .expect("resolves inherited infix spec base");
+        assert_eq!(base_site.path, PathBuf::from("defs.mlg"));
+        assert_eq!(base_site.row, 8);
     }
 }

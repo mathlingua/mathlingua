@@ -76,6 +76,32 @@ fn render_identifier_base(value: &str, registry: &RenderRegistry) -> String {
         .unwrap_or_else(|| escape_latex_math(value))
 }
 
+pub(super) fn format_indexed_subscript(base: String, subscript: &str) -> String {
+    let base = if has_top_level_subscript(&base) {
+        format!("{{{base}}}")
+    } else {
+        base
+    };
+    format_subscript(base, subscript)
+}
+
+fn has_top_level_subscript(latex: &str) -> bool {
+    let mut depth = 0usize;
+    let mut chars = latex.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\\' => {
+                let _ = chars.next();
+            }
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            '_' if depth == 0 => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn format_subscript(base: String, subscript: &str) -> String {
     if subscript.chars().count() == 1 && subscript.chars().all(|ch| ch.is_ascii_alphanumeric()) {
         format!("{base}_{subscript}")

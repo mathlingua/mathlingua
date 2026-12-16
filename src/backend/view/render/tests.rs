@@ -2050,3 +2050,62 @@ Appendix:
         "expected mlg-ref to link \\.cap./, got: {linked}"
     );
 }
+
+#[test]
+fn renders_indexed_expressions_as_subscripts() {
+    let registry = registry_for(
+        r#"Writing:
+. "alpha :~> \alpha"
+. "Fc :~> \mathcal{F}"
+"#,
+    );
+
+    assert_eq!(
+        render_formulation_latex("X[j]", &registry),
+        Some("X_j".to_string())
+    );
+    assert_eq!(
+        render_formulation_latex("X[1]", &registry),
+        Some("X_1".to_string())
+    );
+    assert_eq!(
+        render_formulation_latex("X[i, j]", &registry),
+        Some("X_{i, j}".to_string())
+    );
+    assert_eq!(
+        render_formulation_latex("X[i[j]]", &registry),
+        Some("X_{i_j}".to_string())
+    );
+    assert_eq!(
+        render_formulation_latex("X[j + 1]", &registry),
+        Some("X_{j + 1}".to_string())
+    );
+    assert_eq!(
+        render_formulation_latex("X[i + 1, j - 1]", &registry),
+        Some("X_{i + 1, j - 1}".to_string())
+    );
+    assert_eq!(
+        render_formulation_latex("Fc[alpha]", &registry),
+        Some(r#"\mathcal{F}_{\alpha}"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex("X1[j]", &registry),
+        Some("{X_1}_j".to_string())
+    );
+
+    for input in [
+        "X[j]",
+        "X[1]",
+        "X[i, j]",
+        "X[i[j]]",
+        "X[j + 1]",
+        "X[i + 1, j - 1]",
+        "Fc[alpha]",
+        "X1[j]",
+    ] {
+        let rendered = render_formulation_latex(input, &registry)
+            .unwrap_or_else(|| panic!("expected `{input}` to render"));
+        crate::backend::view::latex::validate_latex(&rendered)
+            .unwrap_or_else(|error| panic!("KaTeX rejected `{rendered}` for `{input}`: {error}"));
+    }
+}

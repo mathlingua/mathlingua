@@ -45,35 +45,35 @@ pub(super) fn render_quoted_operator(operator: &str) -> String {
 
 pub(super) fn render_subset_call(call: &SubsetCall, registry: &RenderRegistry) -> String {
     match call {
-        SubsetCall::One { target, first, .. } => {
-            format!(
-                "{}[{}]",
-                escape_math_identifier(target, registry),
-                escape_math_identifier(first, registry)
-            )
-        }
+        SubsetCall::One { target, first, .. } => format_indexed_subscript(
+            escape_math_identifier(target, registry),
+            &escape_math_identifier(first, registry),
+        ),
         SubsetCall::Two {
             target,
             first,
             second,
             ..
-        } => format!(
-            "{}[{}, {}]",
+        } => format_indexed_subscript(
             escape_math_identifier(target, registry),
-            escape_math_identifier(first, registry),
-            escape_math_identifier(second, registry)
+            &format!(
+                "{}, {}",
+                escape_math_identifier(first, registry),
+                escape_math_identifier(second, registry)
+            ),
         ),
         SubsetCall::Nested {
             target,
             outer,
             inner_target,
             ..
-        } => format!(
-            "{}[{}[{}]]",
-            escape_math_identifier(target, registry),
-            escape_math_identifier(outer, registry),
-            escape_math_identifier(inner_target, registry)
-        ),
+        } => {
+            let inner = format_indexed_subscript(
+                escape_math_identifier(outer, registry),
+                &escape_math_identifier(inner_target, registry),
+            );
+            format_indexed_subscript(escape_math_identifier(target, registry), &inner)
+        }
     }
 }
 

@@ -109,14 +109,14 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
         }
         ExpressionKind::Labeled { expression, .. } => render_expression(expression, registry),
         ExpressionKind::SubsetCall(call) => render_subset_call(call, registry),
-        ExpressionKind::IndexedCall(call) => format!(
-            "{}[{}]",
+        ExpressionKind::IndexedCall(call) => format_indexed_subscript(
             escape_math_identifier(&call.target, registry),
-            call.indices
+            &call
+                .indices
                 .iter()
                 .map(|index| render_expression(index, registry))
                 .collect::<Vec<_>>()
-                .join(", ")
+                .join(", "),
         ),
         ExpressionKind::Command(command) => render_command_expression(command, registry),
         ExpressionKind::BuiltinCommand(command) => {
@@ -1081,7 +1081,8 @@ fn render_variadic_map_body(
             continue;
         };
         let name = escape_math_identifier(&slice.name, registry);
-        let needle = format!("{name}[{}]", escape_math_identifier(index, registry));
+        let needle =
+            format_indexed_subscript(name.clone(), &escape_math_identifier(index, registry));
         let replacement = format!(
             "{name}_{{{}}}",
             escape_math_identifier(replacement_index, registry)

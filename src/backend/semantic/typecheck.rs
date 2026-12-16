@@ -21461,16 +21461,18 @@ fn reduce_spec_fact(
         target,
     } = &fact
     else {
+        seen.remove(&fact);
         return Vec::new();
     };
 
     let mut result = Vec::new();
+    let mut produced = HashSet::new();
     for rule in &registry.spec_rules {
         if &rule.operator != operator {
             continue;
         }
 
-        if !spec_rule_applies_to_target(rule, target, context, registry) {
+        if !spec_rule_applies_to_target_seen(rule, target, context, registry, seen) {
             continue;
         }
 
@@ -21481,13 +21483,21 @@ fn reduce_spec_fact(
         }
 
         for next in spec_rule_direct_targets(rule, subject, target, context) {
+            if !produced.insert(next.clone()) {
+                continue;
+            }
             result.push(next.clone());
             if matches!(next, TypeFact::Spec { .. } | TypeFact::MemberOf { .. }) {
-                result.extend(reduce_spec_or_member_fact(&next, context, registry, seen));
+                for reduced in reduce_spec_or_member_fact(&next, context, registry, seen) {
+                    if produced.insert(reduced.clone()) {
+                        result.push(reduced);
+                    }
+                }
             }
         }
     }
 
+    seen.remove(&fact);
     result
 }
 
@@ -21497,8 +21507,26 @@ fn spec_rule_applies_to_target(
     context: &TypeContext,
     registry: &SignatureRegistry,
 ) -> bool {
+    let mut spec_seen = HashSet::new();
+    spec_rule_applies_to_target_seen(rule, target, context, registry, &mut spec_seen)
+}
+
+fn spec_rule_applies_to_target_seen(
+    rule: &SpecOperatorRule,
+    target: &str,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+    spec_seen: &mut HashSet<TypeFact>,
+) -> bool {
     if !rule.owner_is_defined_value {
-        return has_type_signature_with_views(target, &rule.owner_signature, context, registry);
+        return has_type_signature_with_options_seen(
+            target,
+            &rule.owner_signature,
+            context,
+            registry,
+            true,
+            spec_seen,
+        );
     }
 
     let target = context.normalize_key(target);
@@ -21536,30 +21564,47 @@ fn reduce_member_of_fact(
         collection,
     } = &fact
     else {
+        seen.remove(&fact);
         return Vec::new();
     };
 
-    if let Some(literal) = context.collection_literal(collection) {
+    let result = if let Some(literal) = context.collection_literal(collection) {
         let facts = facts_from_collection_literal_membership(subject, literal, context);
         if !facts.is_empty() {
-            return facts;
+            facts
+        } else {
+            let body_facts =
+                facts_from_collection_body_membership(subject, collection, context, registry);
+            if !body_facts.is_empty() {
+                body_facts
+            } else if collection_has_registered_collection_type_seen(
+                collection, context, registry, seen,
+            ) {
+                vec![anything_type_fact(subject)]
+            } else {
+                Vec::new()
+            }
         }
-    }
+    } else {
+        // Membership in a use of a set-defining command (`y "in" \set:where{_ is \real}`,
+        // `y "in" \set:of{\real}`): instantiate the stored body with the call's actual
+        // arguments and derive the member's element facts. Gated on a registered body,
+        // so abstract set variables and body-less collection types stay opaque below.
+        let body_facts =
+            facts_from_collection_body_membership(subject, collection, context, registry);
+        if !body_facts.is_empty() {
+            body_facts
+        } else if collection_has_registered_collection_type_seen(
+            collection, context, registry, seen,
+        ) {
+            vec![anything_type_fact(subject)]
+        } else {
+            Vec::new()
+        }
+    };
 
-    // Membership in a use of a set-defining command (`y "in" \set:where{_ is \real}`,
-    // `y "in" \set:of{\real}`): instantiate the stored body with the call's actual
-    // arguments and derive the member's element facts. Gated on a registered body,
-    // so abstract set variables and body-less collection types stay opaque below.
-    let body_facts = facts_from_collection_body_membership(subject, collection, context, registry);
-    if !body_facts.is_empty() {
-        return body_facts;
-    }
-
-    if collection_has_registered_collection_type(collection, context, registry) {
-        return vec![anything_type_fact(subject)];
-    }
-
-    Vec::new()
+    seen.remove(&fact);
+    result
 }
 
 fn facts_from_collection_body_membership(
@@ -21767,15 +21812,15 @@ fn bind_set_target_to_key(
     }
 }
 
-fn collection_has_registered_collection_type(
+fn collection_has_registered_collection_type_seen(
     collection: &str,
     context: &TypeContext,
     registry: &SignatureRegistry,
+    spec_seen: &mut HashSet<TypeFact>,
 ) -> bool {
-    registry
-        .collection_type_signatures
-        .iter()
-        .any(|signature| has_type_signature(collection, signature, context, registry))
+    registry.collection_type_signatures.iter().any(|signature| {
+        has_type_signature_with_options_seen(collection, signature, context, registry, false, spec_seen)
+    })
 }
 
 fn anything_type_fact(subject: &str) -> TypeFact {
@@ -22059,21 +22104,31 @@ fn has_type_signature(
     has_type_signature_with_options(subject, signature, context, registry, false)
 }
 
-fn has_type_signature_with_views(
-    subject: &str,
-    signature: &str,
-    context: &TypeContext,
-    registry: &SignatureRegistry,
-) -> bool {
-    has_type_signature_with_options(subject, signature, context, registry, true)
-}
-
 fn has_type_signature_with_options(
     subject: &str,
     signature: &str,
     context: &TypeContext,
     registry: &SignatureRegistry,
     allow_viewable: bool,
+) -> bool {
+    let mut spec_seen = HashSet::new();
+    has_type_signature_with_options_seen(
+        subject,
+        signature,
+        context,
+        registry,
+        allow_viewable,
+        &mut spec_seen,
+    )
+}
+
+fn has_type_signature_with_options_seen(
+    subject: &str,
+    signature: &str,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+    allow_viewable: bool,
+    spec_seen: &mut HashSet<TypeFact>,
 ) -> bool {
     let subject = context.normalize_key(subject);
     let mut seen = HashSet::new();
@@ -22086,6 +22141,7 @@ fn has_type_signature_with_options(
             registry,
             &mut seen,
             allow_viewable,
+            spec_seen,
         )
     }) || defined_output_facts_for_key(&subject, context, registry)
         .iter()
@@ -22098,6 +22154,7 @@ fn has_type_signature_with_options(
                 registry,
                 &mut seen,
                 allow_viewable,
+                spec_seen,
             )
         })
         || defined_value_view_facts_for_key(&subject, context, registry)
@@ -22111,6 +22168,7 @@ fn has_type_signature_with_options(
                     registry,
                     &mut seen,
                     allow_viewable,
+                    spec_seen,
                 )
             })
 }
@@ -22127,18 +22185,33 @@ fn type_actuals_for_signature(
 ) -> Option<Vec<String>> {
     let subject = context.normalize_key(subject);
     let mut seen = HashSet::new();
+    let mut spec_seen = HashSet::new();
     context
         .facts
         .iter()
         .find_map(|fact| {
-            fact_type_actuals_for_signature(fact, &subject, signature, context, registry, &mut seen)
+            fact_type_actuals_for_signature(
+                fact,
+                &subject,
+                signature,
+                context,
+                registry,
+                &mut seen,
+                &mut spec_seen,
+            )
         })
         .or_else(|| {
             defined_output_facts_for_key(&subject, context, registry)
                 .iter()
                 .find_map(|fact| {
                     fact_type_actuals_for_signature(
-                        fact, &subject, signature, context, registry, &mut seen,
+                        fact,
+                        &subject,
+                        signature,
+                        context,
+                        registry,
+                        &mut seen,
+                        &mut spec_seen,
                     )
                 })
         })
@@ -22151,6 +22224,7 @@ fn fact_type_actuals_for_signature(
     context: &TypeContext,
     registry: &SignatureRegistry,
     seen: &mut HashSet<TypeFact>,
+    spec_seen: &mut HashSet<TypeFact>,
 ) -> Option<Vec<String>> {
     let fact = context.normalize_fact(fact);
     if !seen.insert(fact.clone()) {
@@ -22179,14 +22253,16 @@ fn fact_type_actuals_for_signature(
     command_requirement_facts(&fact, context, registry)
         .iter()
         .find_map(|next| {
-            fact_type_actuals_for_signature(next, subject, signature, context, registry, seen)
+            fact_type_actuals_for_signature(
+                next, subject, signature, context, registry, seen, spec_seen,
+            )
         })
         .or_else(|| {
             reduce_extension_fact(&fact, context, registry)
                 .iter()
                 .find_map(|next| {
                     fact_type_actuals_for_signature(
-                        next, subject, signature, context, registry, seen,
+                        next, subject, signature, context, registry, seen, spec_seen,
                     )
                 })
         })
@@ -22195,9 +22271,24 @@ fn fact_type_actuals_for_signature(
                 .iter()
                 .find_map(|next| {
                     fact_type_actuals_for_signature(
-                        next, subject, signature, context, registry, seen,
+                        next, subject, signature, context, registry, seen, spec_seen,
                     )
                 })
+        })
+        .or_else(|| {
+            (matches!(fact, TypeFact::Spec { .. } | TypeFact::MemberOf { .. })
+                && (fact_subject(&fact) == subject
+                    || key_mentions_name(fact_subject(&fact), subject)))
+            .then(|| {
+                reduce_spec_or_member_fact(&fact, context, registry, spec_seen)
+                    .iter()
+                    .find_map(|next| {
+                        fact_type_actuals_for_signature(
+                            next, subject, signature, context, registry, seen, spec_seen,
+                        )
+                    })
+            })
+            .flatten()
         })
 }
 
@@ -22209,6 +22300,7 @@ fn fact_has_type_signature(
     registry: &SignatureRegistry,
     seen: &mut HashSet<TypeFact>,
     allow_viewable: bool,
+    spec_seen: &mut HashSet<TypeFact>,
 ) -> bool {
     let fact = context.normalize_fact(fact);
     if !seen.insert(fact.clone()) {
@@ -22262,6 +22354,7 @@ fn fact_has_type_signature(
                 registry,
                 seen,
                 allow_viewable,
+                spec_seen,
             )
         })
         || reduce_extension_fact(&fact, context, registry)
@@ -22275,6 +22368,7 @@ fn fact_has_type_signature(
                     registry,
                     seen,
                     allow_viewable,
+                    spec_seen,
                 )
             })
         || reduce_refined_fact(&fact, context, registry)
@@ -22288,13 +22382,33 @@ fn fact_has_type_signature(
                     registry,
                     seen,
                     allow_viewable,
+                    spec_seen,
                 )
             })
+        || (matches!(fact, TypeFact::Spec { .. } | TypeFact::MemberOf { .. })
+            && (fact_subject(&fact) == subject
+                || key_mentions_name(fact_subject(&fact), subject))
+            && reduce_spec_or_member_fact(&fact, context, registry, spec_seen)
+                .iter()
+                .any(|fact| {
+                    fact_has_type_signature(
+                        fact,
+                        subject,
+                        signature,
+                        context,
+                        registry,
+                        seen,
+                        allow_viewable,
+                        spec_seen,
+                    )
+                }))
         || allow_viewable
             && viewable_facts_from_fact(&fact, context, registry)
                 .iter()
                 .any(|fact| {
-                    fact_has_type_signature(fact, subject, signature, context, registry, seen, true)
+                    fact_has_type_signature(
+                        fact, subject, signature, context, registry, seen, true, spec_seen,
+                    )
                 })
 }
 

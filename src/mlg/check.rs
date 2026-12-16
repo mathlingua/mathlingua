@@ -4634,6 +4634,145 @@ then:
     }
 
     #[test]
+    fn check_resolves_spec_operator_on_element_typed_by_enables_capability() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("set-of-sets-enables.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+    Declares: X
+    Requires:
+    . capability: x_ "in" X :-> \\abstract
+    Appendix:
+    . called: "set"
+
+    [\empty.set]
+    Defines: X is \set
+    expresses: X = X
+    Appendix:
+    . called: "empty set"
+
+    [\(nonempty)::set]
+    Refines: X
+    satisfies: X != \empty.set
+    Appendix:
+    . adjective: "nonempty"
+
+    [\set.of.sets]
+    Declares: X is \set
+    satisfies:
+    . piecewise:
+      if: X != \empty.set
+      then:
+      . forAll: Y "in" X
+        then: Y is? \set
+      else:
+      . X = \empty.set
+    Enables:
+    . capability: x_ "in" X :-> x_ is \set
+    Appendix:
+    . called: "set of sets"
+
+    [\set.of.sets.of.sets]
+    Declares: X is \set
+    Enables:
+    . capability: x_ "in" X :-> x_ is \set.of.sets
+    Appendix:
+    . called: "set of sets of sets"
+
+    [\set.intersection:over{Fc}]
+    Defines: Ic is \set
+    when: Fc is \(nonempty)::set.of.sets
+    expresses:
+    . let: A0 is \set
+      where: A0 "in"? Fc
+      then:
+      . Ic := {X_ : X_ "in" A0 | \\forAll{A "in" Fc}:then{X "in" A}}
+    Appendix:
+    . written: "\bigcap Fc?"
+
+    Theorem:
+    given:
+    . F3 is \set.of.sets.of.sets
+    . A "in" F3
+    . B "in" A
+    . X "in" B
+    then: X "in"? B
+    "#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("set-of-sets-enables.mlg")],
+            &mut event_log,
+        );
+
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+    }
+
+    #[test]
+    fn check_terminates_on_cyclic_spec_facts_without_enables_proof() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("cyclic-spec-facts.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+    Declares: X
+    Requires:
+    . capability: x_ "in" X :-> \\abstract
+    Appendix:
+    . called: "set"
+
+    [\set.of.sets]
+    Declares: X is \set
+    Enables:
+    . capability: x_ "in" X :-> x_ is \set
+    Appendix:
+    . called: "set of sets"
+
+    [\thing]
+    Declares: T
+    Appendix:
+    . called: "thing"
+
+    Theorem:
+    given:
+    . A, B is \thing
+    where:
+    . A "in"? B
+    . B "in"? A
+    then: A = A
+    "#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("cyclic-spec-facts.mlg")],
+            &mut event_log,
+        );
+
+        assert!(
+            user_events(&event_log)
+                .iter()
+                .any(|event| event.as_message().is_some_and(|m| {
+                    m.message.contains("no provided spec operator `\"in\"` is available")
+                })),
+            "expected missing spec operator error, got: {:#?}",
+            user_events(&event_log)
+        );
+    }
+
+    #[test]
     fn check_accepts_implicitly_marker_restating_inherited_refinement() {
         let temp_dir = TestDir::new();
         let file = temp_dir.path().join("implicitly-marker.mlg");

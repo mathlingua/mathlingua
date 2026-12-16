@@ -231,6 +231,8 @@ pub fn build_render_registry(
         }
     }
 
+    inherit_equivalent_renders(files, &mut registry);
+
     registry
 }
 
@@ -297,6 +299,157 @@ impl RenderRegistry {
 
         None
     }
+}
+
+fn inherit_equivalent_renders(files: &[ParsedSourceFile], registry: &mut RenderRegistry) {
+    let equivalents: Vec<&EquivalentGroup> = files
+        .iter()
+        .flat_map(|file| &file.document.items)
+        .filter_map(|item| match item {
+            TopLevelItem::Equivalent(group) => Some(group),
+            _ => None,
+        })
+        .collect();
+
+    loop {
+        let mut progress = false;
+        for group in &equivalents {
+            for entry in command_header_signatures(&group.heading) {
+                if registry.commands.contains_key(&entry.signature) {
+                    continue;
+                }
+                let Some(inherited) = inherit_equivalent_command_render(&entry, group, registry)
+                else {
+                    continue;
+                };
+                registry.commands.insert(entry.signature, inherited);
+                progress = true;
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+}
+
+fn inherit_equivalent_command_render(
+    entry: &CommandHeaderSignature,
+    group: &EquivalentGroup,
+    registry: &RenderRegistry,
+) -> Option<CommandRender> {
+    for expression in &group.to.arguments {
+        let Some((member_signature, member_args)) = equivalent_to_render_member(expression) else {
+            continue;
+        };
+        let Some(member_render) = registry.commands.get(&member_signature) else {
+            continue;
+        };
+        if member_render.parameters.len() != member_args.len() {
+            continue;
+        }
+        let mut mapping = HashMap::new();
+        for (member_param, header_arg) in member_render.parameters.iter().zip(&member_args) {
+            insert_parameter_substitution(&mut mapping, member_param, header_arg.clone());
+        }
+        return Some(CommandRender {
+            subject_variable: member_render.subject_variable.clone(),
+            parameters: entry.parameters.clone(),
+            variadic_parameters: entry.variadic_parameters.clone(),
+            mapping_parameter: entry.mapping_parameter.clone(),
+            called: rename_template_placeholders(&member_render.called, &mapping),
+            called_source: member_render.called_source,
+            written: member_render
+                .written
+                .as_deref()
+                .map(|template| rename_template_placeholders(template, &mapping)),
+            called_template: member_render
+                .called_template
+                .as_deref()
+                .map(|template| rename_template_placeholders(template, &mapping)),
+        });
+    }
+    None
+}
+
+fn equivalent_to_render_member(expression: &Expression) -> Option<(String, Vec<String>)> {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } => equivalent_to_render_member(expression),
+        ExpressionKind::Command(command) => {
+            let arg_exprs: Vec<&Expression> = command
+                .head_args
+                .iter()
+                .flat_map(|args| args.expressions.iter())
+                .chain(
+                    command
+                        .tail
+                        .iter()
+                        .flat_map(|part| part.args.iter())
+                        .flat_map(|args| args.expressions.iter()),
+                )
+                .chain(
+                    command
+                        .paren_args
+                        .iter()
+                        .flat_map(|args| args.expressions.iter()),
+                )
+                .collect();
+            let args = render_bare_name_arguments(&arg_exprs)?;
+            Some((command_expression_signature(command), args))
+        }
+        ExpressionKind::InfixCommand {
+            left,
+            command,
+            right,
+        } => {
+            let arg_exprs: Vec<&Expression> = std::iter::once(left.as_ref())
+                .chain(
+                    command
+                        .head_args
+                        .iter()
+                        .flat_map(|args| args.expressions.iter()),
+                )
+                .chain(
+                    command
+                        .tail
+                        .iter()
+                        .flat_map(|part| part.args.iter())
+                        .flat_map(|args| args.expressions.iter()),
+                )
+                .chain(std::iter::once(right.as_ref()))
+                .collect();
+            let args = render_bare_name_arguments(&arg_exprs)?;
+            Some((infix_command_signature(command), args))
+        }
+        ExpressionKind::InfixSpecStatement { left, spec, right } => {
+            let arg_exprs: Vec<&Expression> = std::iter::once(left.as_ref())
+                .chain(
+                    spec.head_args
+                        .iter()
+                        .flat_map(|args| args.expressions.iter()),
+                )
+                .chain(
+                    spec.tail
+                        .iter()
+                        .flat_map(|part| part.args.iter())
+                        .flat_map(|args| args.expressions.iter()),
+                )
+                .chain(std::iter::once(right.as_ref()))
+                .collect();
+            let args = render_bare_name_arguments(&arg_exprs)?;
+            Some((infix_spec_signature(spec), args))
+        }
+        _ => None,
+    }
+}
+
+fn render_bare_name_arguments(expressions: &[&Expression]) -> Option<Vec<String>> {
+    expressions
+        .iter()
+        .map(|expression| match &expression.kind {
+            ExpressionKind::Name(name) => Some(name.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn collect_type_parents(item: &TopLevelItem, registry: &mut RenderRegistry) {

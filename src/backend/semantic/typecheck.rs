@@ -868,16 +868,13 @@ fn collect_equivalence_class(
         params: header_shape.parameters.clone(),
     }];
     for expression in &group.to.arguments {
-        let ExpressionKind::Command(command) = &expression.kind else {
+        let Some((signature, arguments, _)) = equivalent_to_command_parts(expression) else {
             continue;
         };
-        let Some(params) = command_bare_name_arguments(command) else {
+        let Some(params) = bare_name_arguments(&arguments) else {
             continue;
         };
-        members.push(EquivalenceMember {
-            signature: shape_for_command_expression(command).signature,
-            params,
-        });
+        members.push(EquivalenceMember { signature, params });
     }
 
     if members.len() >= 2 {
@@ -887,11 +884,39 @@ fn collect_equivalence_class(
     }
 }
 
+/// Extracts `(signature, ordered_arguments, optional_command_context)` from a
+/// command expression allowed in an `Equivalent:` `to:` section — either an
+/// ordinary `\command` or an infix `A \.command./ B` command.
+fn equivalent_to_command_parts(
+    expression: &Expression,
+) -> Option<(String, Vec<&Expression>, Option<&CommandContext>)> {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } => equivalent_to_command_parts(expression),
+        ExpressionKind::Command(command) => Some((
+            shape_for_command_expression(command).signature,
+            command_argument_expressions(command),
+            command.context.as_ref(),
+        )),
+        ExpressionKind::InfixCommand {
+            left,
+            command,
+            right,
+        } => {
+            let mut arguments = Vec::new();
+            arguments.push(left.as_ref());
+            arguments.extend(infix_command_arguments(command));
+            arguments.push(right.as_ref());
+            Some((shape_for_infix_command(command).signature, arguments, None))
+        }
+        _ => None,
+    }
+}
+
 /// The bare `Name` arguments of a command, in order, or `None` if any argument is
 /// not a bare name.
-fn command_bare_name_arguments(command: &CommandExpression) -> Option<Vec<String>> {
-    command_argument_expressions(command)
-        .into_iter()
+fn bare_name_arguments(arguments: &[&Expression]) -> Option<Vec<String>> {
+    arguments
+        .iter()
         .map(|argument| match &argument.kind {
             ExpressionKind::Name(name) => Some(name.clone()),
             _ => None,
@@ -2623,12 +2648,13 @@ fn validate_equivalent_item(
     // Collect the members, validating command-ness and parameter-exactness.
     let mut members: Vec<EquivalentMember> = Vec::new();
     for expression in &group.to.arguments {
-        let ExpressionKind::Command(command) = &expression.kind else {
+        let Some((signature, arguments, command_context)) = equivalent_to_command_parts(expression)
+        else {
             emit_error(event_log, path, position, "`to:` entries must be commands");
             continue;
         };
         let mut actuals = Some(Vec::new());
-        for argument in command_argument_expressions(command) {
+        for argument in arguments {
             match &argument.kind {
                 ExpressionKind::Name(name) if header_parameters.contains(name) => {
                     if let Some(list) = actuals.as_mut() {
@@ -2658,9 +2684,9 @@ fn validate_equivalent_item(
             }
         }
         members.push(EquivalentMember {
-            signature: shape_for_command_expression(command).signature,
+            signature,
             actuals,
-            command_context: command.context.as_ref(),
+            command_context,
         });
     }
 
@@ -2831,10 +2857,28 @@ fn member_type_identity(
             .type_infos
             .get(signature)
             .map(|info| {
-                info.outputs
+                let direct: BTreeSet<String> = info
+                    .outputs
                     .iter()
                     .filter_map(type_fact_type_signature)
-                    .collect()
+                    .collect();
+                if !direct.is_empty() {
+                    return direct;
+                }
+                // A `Defines:` written with `:= <command>` inherits its output type
+                // from the right-hand side command rather than stating `is <type>`
+                // directly, so resolve its inferred output facts when comparing
+                // members of an `Equivalent:` item.
+                defined_output_facts_for_signature(
+                    signature,
+                    &info.parameters,
+                    &info.type_key,
+                    &TypeContext::default(),
+                    registry,
+                )
+                .iter()
+                .filter_map(type_fact_type_signature)
+                .collect()
             })
             .unwrap_or_default(),
         DefinitionKind::Declares => registry
@@ -8585,13 +8629,11 @@ fn expression_is_defined_command_value(
         ExpressionKind::Command(command) => {
             let shape = shape_for_command_expression(command);
             let signature = resolved_command_signature(&shape, registry);
-            signature_has_kind(&signature, DefinitionKind::Defines, registry)
-                || signature_has_kind(&signature, DefinitionKind::Realizes, registry)
+            signature_is_defined_value(&signature, registry)
         }
         ExpressionKind::InfixCommand { command, .. } => {
             let shape = shape_for_infix_command(command);
-            signature_has_kind(&shape.signature, DefinitionKind::Defines, registry)
-                || signature_has_kind(&shape.signature, DefinitionKind::Realizes, registry)
+            signature_is_defined_value(&shape.signature, registry)
         }
         _ => false,
     }
@@ -12101,7 +12143,10 @@ fn destructured_value_signature(statement: &DeclarationStatement) -> Option<Stri
         return key_for_type_expression(ty).map(|(_, signature)| signature);
     }
     let definition = statement.definition.as_ref()?;
-    command_signature_from_key(&key_for_expression(definition))
+    let key = key_for_expression(definition);
+    infix_command_signature_and_actuals_from_key(&key)
+        .map(|(signature, _)| signature)
+        .or_else(|| command_signature_from_key(&key))
 }
 
 /// Brings the components of a destructuring binding into scope with their types.
@@ -14544,19 +14589,72 @@ fn direct_component_access_expression(
     context: &TypeContext,
     registry: &SignatureRegistry,
 ) -> Option<(Expression, TypeContext)> {
-    let ExpressionKind::Command(command) = &owner.kind else {
-        return None;
+    let (signature, owner_key, actuals, arg_groups) = match &owner.kind {
+        ExpressionKind::Grouped { expression, .. } => {
+            return direct_component_access_expression(
+                expression, name, arguments, context, registry,
+            );
+        }
+        ExpressionKind::Command(command) => {
+            let active = active_command_expression(command, context);
+            let shape = shape_for_command_expression(&active);
+            let signature = resolved_command_signature(&shape, registry);
+            let actuals = command_expression_arguments(&active)
+                .into_iter()
+                .map(|argument| effective_key_for_expression(argument, context, registry))
+                .collect::<Vec<_>>();
+            (
+                signature,
+                key_for_command_expression(&active),
+                actuals,
+                Some(shape.arg_groups),
+            )
+        }
+        ExpressionKind::InfixCommand {
+            left,
+            command,
+            right,
+        } => {
+            let active = active_infix_command(command, context);
+            let shape = shape_for_infix_command(&active);
+            let mut arg_exprs = Vec::new();
+            arg_exprs.push(left.as_ref());
+            arg_exprs.extend(infix_command_arguments(&active));
+            arg_exprs.push(right.as_ref());
+            let actuals = arg_exprs
+                .into_iter()
+                .map(|argument| effective_key_for_expression(argument, context, registry))
+                .collect::<Vec<_>>();
+            (
+                shape.signature,
+                key_for_expression(owner),
+                actuals,
+                Some(shape.arg_groups),
+            )
+        }
+        _ => return None,
     };
-    let active = active_command_expression(command, context);
-    let shape = shape_for_command_expression(&active);
-    let signature = resolved_command_signature(&shape, registry);
-    if !signature_has_kind(&signature, DefinitionKind::Defines, registry)
-        && !signature_has_kind(&signature, DefinitionKind::Realizes, registry)
-    {
+    if !signature_is_defined_value(&signature, registry) {
         return None;
     }
-    let info = registry.type_infos.get(&signature)?;
     let component_name = unstropped_name(name);
+    let (resolved_sig, resolved_actuals, resolved_arg_groups) =
+        if signature_has_kind(&signature, DefinitionKind::Equivalent, registry) {
+            let (member_sig, member_actuals) =
+                equivalent_defined_members(&signature, &actuals, context, registry)
+                    .into_iter()
+                    .find(|(member_sig, _)| {
+                        registry.type_infos.get(member_sig).is_some_and(|info| {
+                            info.component_types
+                                .iter()
+                                .any(|fact| unstropped_name(fact_subject(fact)) == component_name)
+                        })
+                    })?;
+            (member_sig, member_actuals, None)
+        } else {
+            (signature, actuals, arg_groups)
+        };
+    let info = registry.type_infos.get(&resolved_sig)?;
     if !info
         .component_types
         .iter()
@@ -14565,14 +14663,12 @@ fn direct_component_access_expression(
         return None;
     }
 
-    let owner_key = key_for_command_expression(&active);
-    let argument_expressions = command_expression_arguments(&active);
-    let actuals = argument_expressions
-        .iter()
-        .map(|argument| effective_key_for_expression(argument, context, registry))
-        .collect::<Vec<_>>();
-    let (mut substitutions, variadic_actuals) =
-        command_parameter_substitutions(info, &actuals, Some(&shape.arg_groups), context);
+    let (mut substitutions, variadic_actuals) = command_parameter_substitutions(
+        info,
+        &resolved_actuals,
+        resolved_arg_groups.as_deref(),
+        context,
+    );
     if let Some(owner_subject) = info.described.as_ref().or(info.defined_subject.as_ref()) {
         substitutions.insert(owner_subject.clone(), owner_key.clone());
     }
@@ -17311,7 +17407,7 @@ fn validate_definition_requirement(
     );
     check_type_expression(&requirement.ty, context, path, locator, registry, event_log);
 
-    if !signature_has_kind(&signature, DefinitionKind::Defines, registry) {
+    if !signature_is_defined_value(&signature, registry) {
         emit_error(
             event_log,
             path,
@@ -17800,7 +17896,7 @@ fn missing_membership_conditions(
                     && (!rule.source_requires_literal
                         || collection_is_literal_or_has_body(target, context, registry))
             })
-            .flat_map(|rule| spec_rule_direct_targets(rule, subject, target, context))
+            .flat_map(|rule| spec_rule_direct_targets(rule, subject, target, context, registry))
             .collect(),
         _ => Vec::new(),
     };
@@ -19893,7 +19989,7 @@ fn spec_requirement_holds_via_provider(
         {
             continue;
         }
-        let targets = spec_rule_direct_targets(rule, subject, target, context);
+        let targets = spec_rule_direct_targets(rule, subject, target, context, registry);
         if !targets.is_empty()
             && targets
                 .iter()
@@ -19912,6 +20008,7 @@ fn spec_rule_direct_targets(
     subject: &str,
     target: &str,
     context: &TypeContext,
+    registry: &SignatureRegistry,
 ) -> Vec<TypeFact> {
     let mut substitutions = HashMap::from([
         (rule.placeholder.clone(), subject.to_owned()),
@@ -19919,12 +20016,24 @@ fn spec_rule_direct_targets(
     ]);
     let param_subs: HashMap<String, String> = if rule.owner_is_defined_value {
         let normalized_target = context.normalize_key(target);
-        if let Some((_, actuals)) = command_signature_and_actuals_from_key(&normalized_target)
-            .or_else(|| infix_command_signature_and_actuals_from_key(&normalized_target))
+        if let Some((sig, actuals)) = infix_command_signature_and_actuals_from_key(&normalized_target)
+            .or_else(|| command_signature_and_actuals_from_key(&normalized_target))
         {
+            let owner_actuals = if sig == rule.owner_signature {
+                actuals
+            } else {
+                equivalent_member_actuals(
+                    &sig,
+                    &actuals,
+                    &rule.owner_signature,
+                    context,
+                    registry,
+                )
+                .unwrap_or(actuals)
+            };
             rule.owner_parameters
                 .iter()
-                .zip(actuals)
+                .zip(owner_actuals)
                 .map(|(parameter, actual)| (parameter.clone(), context.normalize_key(&actual)))
                 .collect()
         } else {
@@ -20462,33 +20571,39 @@ fn defined_value_view_facts_for_key(
     registry: &SignatureRegistry,
 ) -> Vec<TypeFact> {
     let subject = context.normalize_key(subject);
-    let Some((signature, actuals)) = command_signature_and_actuals_from_key(&subject)
-        .or_else(|| infix_command_signature_and_actuals_from_key(&subject))
+    let Some((signature, actuals)) = infix_command_signature_and_actuals_from_key(&subject)
+        .or_else(|| command_signature_and_actuals_from_key(&subject))
     else {
         return Vec::new();
     };
-    if !signature_has_kind(&signature, DefinitionKind::Defines, registry)
-        && !signature_has_kind(&signature, DefinitionKind::Realizes, registry)
-    {
+    if !signature_is_defined_value(&signature, registry) {
         return Vec::new();
     }
 
-    registry
-        .viewable_rules
-        .iter()
-        .filter(|rule| rule.source_signature == signature)
-        .map(|rule| {
+    let mut targets = vec![(signature.clone(), actuals.clone())];
+    if signature_has_kind(&signature, DefinitionKind::Equivalent, registry) {
+        targets.extend(equivalent_defined_members(&signature, &actuals, context, registry));
+    }
+
+    let mut result = Vec::new();
+    for (target_sig, target_actuals) in targets {
+        for rule in registry
+            .viewable_rules
+            .iter()
+            .filter(|rule| rule.source_signature == target_sig)
+        {
             let mut substitutions = rule
                 .parameters
                 .iter()
-                .zip(&actuals)
+                .zip(&target_actuals)
                 .map(|(name, actual)| (name.clone(), context.normalize_key(actual)))
                 .collect::<HashMap<_, _>>();
             substitutions.insert(rule.source_subject.clone(), subject.clone());
             substitutions.insert(rule.target_subject.clone(), subject.clone());
-            context.normalize_fact(&substitute_fact(&rule.target, &substitutions))
-        })
-        .collect()
+            result.push(context.normalize_fact(&substitute_fact(&rule.target, &substitutions)));
+        }
+    }
+    result
 }
 
 /// Rewrites a fact through a view whose right-hand side is a name or a tuple of
@@ -20547,33 +20662,38 @@ fn simple_view_target_for_key(
     registry: &SignatureRegistry,
 ) -> Option<(Expression, TypeContext)> {
     let owner_key = context.normalize_key(owner_key);
-    let (signature, actuals) = command_signature_and_actuals_from_key(&owner_key)
-        .or_else(|| infix_command_signature_and_actuals_from_key(&owner_key))?;
-    if !signature_has_kind(&signature, DefinitionKind::Defines, registry)
-        && !signature_has_kind(&signature, DefinitionKind::Realizes, registry)
-    {
+    let (signature, actuals) = infix_command_signature_and_actuals_from_key(&owner_key)
+        .or_else(|| command_signature_and_actuals_from_key(&owner_key))?;
+    if !signature_is_defined_value(&signature, registry) {
         return None;
     }
     let owner = crate::frontend::formulation::parse_expression(&owner_key).ok()?;
 
-    registry
-        .viewable_rules
-        .iter()
-        .filter(|rule| rule.source_signature == signature)
-        .find_map(|rule| {
-            let expression_substitutions = rule
-                .parameters
-                .iter()
-                .zip(&actuals)
-                .filter_map(|(name, actual)| {
-                    crate::frontend::formulation::parse_expression(actual)
-                        .ok()
-                        .map(|expression| (name.clone(), expression))
-                })
-                .collect::<HashMap<_, _>>();
-            let view = substitute_expression(&rule.view_expression, &expression_substitutions);
-            qualify_simple_view_expression(&owner, &view, &rule.source_subject, context, registry)
-        })
+    let mut targets = vec![(signature.clone(), actuals.clone())];
+    if signature_has_kind(&signature, DefinitionKind::Equivalent, registry) {
+        targets.extend(equivalent_defined_members(&signature, &actuals, context, registry));
+    }
+
+    targets.into_iter().find_map(|(target_sig, target_actuals)| {
+        registry
+            .viewable_rules
+            .iter()
+            .filter(|rule| rule.source_signature == target_sig)
+            .find_map(|rule| {
+                let expression_substitutions = rule
+                    .parameters
+                    .iter()
+                    .zip(&target_actuals)
+                    .filter_map(|(name, actual)| {
+                        crate::frontend::formulation::parse_expression(actual)
+                            .ok()
+                            .map(|expression| (name.clone(), expression))
+                    })
+                    .collect::<HashMap<_, _>>();
+                let view = substitute_expression(&rule.view_expression, &expression_substitutions);
+                qualify_simple_view_expression(&owner, &view, &rule.source_subject, context, registry)
+            })
+    })
 }
 
 fn qualify_simple_view_expression(
@@ -20687,10 +20807,38 @@ fn equivalence_fact_implies_required(
     if registry.equivalence_classes.is_empty() {
         return false;
     }
-    // Both facts must speak about the same value.
-    if context.normalize_key(fact_subject(fact)) != context.normalize_key(fact_subject(required)) {
+    // Both facts must speak about the same (or equivalent) value.
+    if !keys_are_equivalent(fact_subject(fact), fact_subject(required), context, registry) {
         return false;
     }
+
+    // Spec facts over equivalent targets (e.g. `x "in" (A \.set.intersect./ B)`
+    // implying `x "in" (A \.cap./ B)`).
+    if let (
+        TypeFact::Spec {
+            operator: op1,
+            target: target1,
+            ..
+        },
+        TypeFact::Spec {
+            operator: op2,
+            target: target2,
+            ..
+        },
+    ) = (fact, required)
+    {
+        return op1 == op2 && keys_are_equivalent(target1, target2, context, registry);
+    }
+
+    // Membership facts over equivalent collections.
+    if let (
+        TypeFact::MemberOf { collection: c1, .. },
+        TypeFact::MemberOf { collection: c2, .. },
+    ) = (fact, required)
+    {
+        return keys_are_equivalent(c1, c2, context, registry);
+    }
+
     let Some((from_signature, from_actuals)) = command_fact_signature_and_actuals(fact) else {
         return false;
     };
@@ -20698,7 +20846,13 @@ fn equivalence_fact_implies_required(
         return false;
     };
     if from_signature == to_signature {
-        return false; // identical commands are settled by the direct equality check
+        // Same type signature, but possibly equivalent subjects or arguments
+        // (e.g. `y is \element:of{A \.set.intersect./ B}` -> `y is \element:of{A \.cap./ B}`).
+        return from_actuals.len() == to_actuals.len()
+            && from_actuals
+                .iter()
+                .zip(&to_actuals)
+                .all(|(left, right)| keys_are_equivalent(left, right, context, registry));
     }
 
     registry.equivalence_classes.iter().any(|class| {
@@ -20726,9 +20880,189 @@ fn equivalence_fact_implies_required(
         to.params.iter().zip(&to_actuals).all(|(param, actual)| {
             bindings
                 .get(param.as_str())
-                .is_some_and(|bound| *bound == context.normalize_key(actual))
+                .is_some_and(|bound| keys_are_equivalent(bound, actual, context, registry))
         })
     })
+}
+
+/// Whether two expression/value keys denote the same value directly or through
+/// a registered `Equivalent:` class (handling both prefix `\cmd{...}` and infix
+/// `A \.cmd./ B` defined values).
+fn keys_are_equivalent(
+    left: &str,
+    right: &str,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> bool {
+    let mut seen = HashSet::new();
+    keys_are_equivalent_seen(left, right, context, registry, &mut seen)
+}
+
+fn keys_are_equivalent_seen(
+    left: &str,
+    right: &str,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+    seen: &mut HashSet<(String, String)>,
+) -> bool {
+    let left = context.normalize_key(left);
+    let right = context.normalize_key(right);
+    if left == right {
+        return true;
+    }
+    if registry.equivalence_classes.is_empty() {
+        return false;
+    }
+    if !seen.insert((left.clone(), right.clone())) {
+        return false;
+    }
+    let Some((left_sig, left_actuals)) = infix_command_signature_and_actuals_from_key(&left)
+        .or_else(|| command_signature_and_actuals_from_key(&left))
+    else {
+        return false;
+    };
+    let Some((right_sig, right_actuals)) = infix_command_signature_and_actuals_from_key(&right)
+        .or_else(|| command_signature_and_actuals_from_key(&right))
+    else {
+        return false;
+    };
+    if left_sig == right_sig {
+        return left_actuals.len() == right_actuals.len()
+            && left_actuals
+                .iter()
+                .zip(&right_actuals)
+                .all(|(l, r)| keys_are_equivalent_seen(l, r, context, registry, seen));
+    }
+    registry.equivalence_classes.iter().any(|class| {
+        let (Some(from), Some(to)) = (class.member(&left_sig), class.member(&right_sig)) else {
+            return false;
+        };
+        if from.params.len() != left_actuals.len() || to.params.len() != right_actuals.len() {
+            return false;
+        }
+        let bindings: HashMap<&str, String> = from
+            .params
+            .iter()
+            .map(String::as_str)
+            .zip(
+                left_actuals
+                    .iter()
+                    .map(|actual| context.normalize_key(actual)),
+            )
+            .collect();
+        to.params.iter().zip(&right_actuals).all(|(param, actual)| {
+            bindings
+                .get(param.as_str())
+                .is_some_and(|bound| keys_are_equivalent_seen(bound, actual, context, registry, seen))
+        })
+    })
+}
+
+/// Maps `(from_signature, actuals)` to the ordered actuals of `target_signature`
+/// when both belong to a shared `EquivalenceClass`.
+fn equivalent_member_actuals(
+    from_signature: &str,
+    actuals: &[String],
+    target_signature: &str,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Option<Vec<String>> {
+    for class in &registry.equivalence_classes {
+        let (Some(from), Some(to)) = (
+            class.member(from_signature),
+            class.member(target_signature),
+        ) else {
+            continue;
+        };
+        if from.params.len() != actuals.len() {
+            continue;
+        }
+        let bindings: HashMap<&str, String> = from
+            .params
+            .iter()
+            .map(String::as_str)
+            .zip(actuals.iter().map(|actual| context.normalize_key(actual)))
+            .collect();
+        if let Some(mapped) = to
+            .params
+            .iter()
+            .map(|param| bindings.get(param.as_str()).cloned())
+            .collect::<Option<Vec<_>>>()
+        {
+            return Some(mapped);
+        }
+    }
+    None
+}
+
+/// Whether `signature` is a `Defines:`/`Realizes:` entry, or an `Equivalent:`
+/// entry whose equivalence class groups `Defines:`/`Realizes:` members.
+fn signature_is_defined_value(signature: &str, registry: &SignatureRegistry) -> bool {
+    if signature_has_kind(signature, DefinitionKind::Defines, registry)
+        || signature_has_kind(signature, DefinitionKind::Realizes, registry)
+    {
+        return true;
+    }
+    if !signature_has_kind(signature, DefinitionKind::Equivalent, registry) {
+        return false;
+    }
+    registry.equivalence_classes.iter().any(|class| {
+        class.member(signature).is_some()
+            && class.members.iter().any(|member| {
+                member.signature != signature
+                    && (signature_has_kind(&member.signature, DefinitionKind::Defines, registry)
+                        || signature_has_kind(
+                            &member.signature,
+                            DefinitionKind::Realizes,
+                            registry,
+                        ))
+            })
+    })
+}
+
+/// Maps `(signature, actuals)` to the `(member_signature, member_actuals)` pairs
+/// of `Defines:`/`Realizes:` members in the same `EquivalenceClass`.
+fn equivalent_defined_members(
+    signature: &str,
+    actuals: &[String],
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Vec<(String, Vec<String>)> {
+    let mut results = Vec::new();
+    for class in &registry.equivalence_classes {
+        let Some(from) = class.member(signature) else {
+            continue;
+        };
+        if from.params.len() != actuals.len() {
+            continue;
+        }
+        let bindings: HashMap<&str, String> = from
+            .params
+            .iter()
+            .map(String::as_str)
+            .zip(actuals.iter().map(|actual| context.normalize_key(actual)))
+            .collect();
+        for other in &class.members {
+            if other.signature == signature {
+                continue;
+            }
+            if !signature_has_kind(&other.signature, DefinitionKind::Defines, registry)
+                && !signature_has_kind(&other.signature, DefinitionKind::Realizes, registry)
+            {
+                continue;
+            }
+            let Some(other_actuals) = other
+                .params
+                .iter()
+                .map(|param| bindings.get(param.as_str()).cloned())
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            results.push((other.signature.clone(), other_actuals));
+        }
+    }
+    results
 }
 
 /// Whether two distinct command signatures are members of a common equivalence
@@ -21482,7 +21816,7 @@ fn reduce_spec_fact(
             continue;
         }
 
-        for next in spec_rule_direct_targets(rule, subject, target, context) {
+        for next in spec_rule_direct_targets(rule, subject, target, context, registry) {
             if !produced.insert(next.clone()) {
                 continue;
             }
@@ -21530,9 +21864,12 @@ fn spec_rule_applies_to_target_seen(
     }
 
     let target = context.normalize_key(target);
-    command_signature_and_actuals_from_key(&target)
-        .or_else(|| infix_command_signature_and_actuals_from_key(&target))
-        .is_some_and(|(signature, _)| signature == rule.owner_signature)
+    infix_command_signature_and_actuals_from_key(&target)
+        .or_else(|| command_signature_and_actuals_from_key(&target))
+        .is_some_and(|(signature, _)| {
+            signature == rule.owner_signature
+                || signatures_are_equivalent(&signature, &rule.owner_signature, registry)
+        })
 }
 
 fn reduce_spec_or_member_fact(
@@ -21624,7 +21961,7 @@ fn instantiated_collection_body(
     context: &TypeContext,
     registry: &SignatureRegistry,
 ) -> Option<SetExpression> {
-    let Some((signature, actuals)) =
+    let Some((signature, actuals, is_direct)) =
         collection_body_signature_and_actuals(collection, context, registry)
     else {
         return None;
@@ -21636,7 +21973,11 @@ fn instantiated_collection_body(
         return None;
     };
 
-    let actual_arg_groups = actual_arg_groups_for_key(collection);
+    let actual_arg_groups = if is_direct {
+        actual_arg_groups_for_key(collection)
+    } else {
+        None
+    };
     let (key_substitutions, _) =
         command_parameter_substitutions(info, &actuals, actual_arg_groups.as_deref(), context);
     let mut substitutions = HashMap::new();
@@ -21664,14 +22005,31 @@ fn collection_body_signature_and_actuals(
     collection: &str,
     context: &TypeContext,
     registry: &SignatureRegistry,
-) -> Option<(String, Vec<String>)> {
+) -> Option<(String, Vec<String>, bool)> {
     let collection = context.normalize_key(collection);
     // Try infix first: the ordinary command-key parser can otherwise consume an
     // entire infix expression as though it were one command signature.
-    infix_command_signature_and_actuals_from_key(&collection)
+    let candidates = infix_command_signature_and_actuals_from_key(&collection)
         .into_iter()
         .chain(command_signature_and_actuals_from_key(&collection))
-        .find(|(signature, _)| registry.collection_bodies.contains_key(signature))
+        .collect::<Vec<_>>();
+    for (signature, actuals) in &candidates {
+        if registry.collection_bodies.contains_key(signature) {
+            return Some((signature.clone(), actuals.clone(), true));
+        }
+    }
+    for (signature, actuals) in candidates {
+        if signature_has_kind(&signature, DefinitionKind::Equivalent, registry) {
+            for (member_sig, member_actuals) in
+                equivalent_defined_members(&signature, &actuals, context, registry)
+            {
+                if registry.collection_bodies.contains_key(&member_sig) {
+                    return Some((member_sig, member_actuals, false));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn facts_from_collection_literal_membership(
@@ -21875,9 +22233,25 @@ fn direct_component_facts_for_key(
 ) -> Option<Vec<TypeFact>> {
     let (owner_key, component_name) = key.rsplit_once("..")?;
     let component_name = unstropped_name(component_name);
-    let (signature, actuals) = command_signature_and_actuals_from_key(owner_key)
-        .or_else(|| infix_command_signature_and_actuals_from_key(owner_key))?;
-    let info = registry.type_infos.get(&signature)?;
+    let (signature, actuals) = infix_command_signature_and_actuals_from_key(owner_key)
+        .or_else(|| command_signature_and_actuals_from_key(owner_key))?;
+    let (resolved_sig, resolved_actuals, actual_arg_groups) =
+        if signature_has_kind(&signature, DefinitionKind::Equivalent, registry) {
+            let (member_sig, member_actuals) =
+                equivalent_defined_members(&signature, &actuals, context, registry)
+                    .into_iter()
+                    .find(|(member_sig, _)| {
+                        registry.type_infos.get(member_sig).is_some_and(|info| {
+                            info.component_types
+                                .iter()
+                                .any(|fact| unstropped_name(fact_subject(fact)) == component_name)
+                        })
+                    })?;
+            (member_sig, member_actuals, None)
+        } else {
+            (signature, actuals, actual_arg_groups_for_key(owner_key))
+        };
+    let info = registry.type_infos.get(&resolved_sig)?;
     if !info
         .component_types
         .iter()
@@ -21886,9 +22260,12 @@ fn direct_component_facts_for_key(
         return None;
     }
 
-    let actual_arg_groups = actual_arg_groups_for_key(owner_key);
-    let (mut substitutions, variadic_actuals) =
-        command_parameter_substitutions(info, &actuals, actual_arg_groups.as_deref(), context);
+    let (mut substitutions, variadic_actuals) = command_parameter_substitutions(
+        info,
+        &resolved_actuals,
+        actual_arg_groups.as_deref(),
+        context,
+    );
     if let Some(owner_subject) = info.described.as_ref().or(info.defined_subject.as_ref()) {
         substitutions.insert(owner_subject.clone(), owner_key.to_owned());
     }
@@ -21952,6 +22329,26 @@ fn defined_output_facts_for_signature_guarded(
     registry: &SignatureRegistry,
     visited: &mut HashSet<String>,
 ) -> Vec<TypeFact> {
+    defined_output_facts_for_signature_guarded_inner(
+        signature,
+        actuals,
+        key,
+        actual_arg_groups_for_key(key),
+        context,
+        registry,
+        visited,
+    )
+}
+
+fn defined_output_facts_for_signature_guarded_inner(
+    signature: &str,
+    actuals: &[String],
+    key: &str,
+    actual_arg_groups: Option<Vec<ArgGroupShape>>,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+    visited: &mut HashSet<String>,
+) -> Vec<TypeFact> {
     if !visited.insert(signature.to_owned()) {
         return Vec::new();
     }
@@ -21959,10 +22356,30 @@ fn defined_output_facts_for_signature_guarded(
         return Vec::new();
     };
     if info.outputs.is_empty() && info.defined_value.is_none() {
+        if signature_has_kind(signature, DefinitionKind::Equivalent, registry) {
+            let mut result = Vec::new();
+            for (member_sig, member_actuals) in
+                equivalent_defined_members(signature, actuals, context, registry)
+            {
+                for fact in defined_output_facts_for_signature_guarded_inner(
+                    &member_sig,
+                    &member_actuals,
+                    key,
+                    None,
+                    context,
+                    registry,
+                    visited,
+                ) {
+                    if !result.contains(&fact) {
+                        result.push(fact);
+                    }
+                }
+            }
+            return result;
+        }
         return Vec::new();
     }
 
-    let actual_arg_groups = actual_arg_groups_for_key(key);
     let (mut base_substitutions, variadic_actuals) =
         command_parameter_substitutions(info, actuals, actual_arg_groups.as_deref(), context);
     let initial_holes = collect_unbound_holes(info, &base_substitutions);
@@ -25710,10 +26127,32 @@ fn component_type_facts_for_signature(
     registry: &SignatureRegistry,
 ) -> Vec<TypeFact> {
     if let Some(info) = registry.type_infos.get(signature) {
-        if info.component_types.is_empty() {
-            return Vec::new();
+        if !info.component_types.is_empty() {
+            return instantiate_component_type_facts(info, subject, component_names, context);
         }
-        return instantiate_component_type_facts(info, subject, component_names, context);
+        if signature_has_kind(signature, DefinitionKind::Equivalent, registry) {
+            for class in &registry.equivalence_classes {
+                if class.member(signature).is_none() {
+                    continue;
+                }
+                for member in &class.members {
+                    if member.signature == signature {
+                        continue;
+                    }
+                    if let Some(member_info) = registry.type_infos.get(&member.signature)
+                        && !member_info.component_types.is_empty()
+                    {
+                        return instantiate_component_type_facts(
+                            member_info,
+                            subject,
+                            component_names,
+                            context,
+                        );
+                    }
+                }
+            }
+        }
+        return Vec::new();
     }
 
     let Some(segments) = split_refined_key(signature) else {

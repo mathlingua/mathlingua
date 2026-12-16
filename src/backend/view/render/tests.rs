@@ -1974,3 +1974,79 @@ Appendix:
         "expected declaration mlg-ref to link \\set.of.sets and inherited \\nonempty::set, got: {linked_decl}"
     );
 }
+
+#[test]
+fn renders_and_links_equivalent_heading_inherited_from_defines_member() {
+    let registry = registry_for(
+        r#"[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[A \.set.intersect./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \cap B?"
+
+[A \.set.intersect2./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \cap B?"
+
+[A \.cap./ B]
+Equivalent:
+when: A, B is \set
+to:
+. A \.set.intersect./ B
+. A \.set.intersect2./ B
+
+[X \.rcap./ Y]
+Equivalent:
+when: X, Y is \set
+to:
+. Y \.set.intersect./ X
+. Y \.set.intersect2./ X
+
+[A \.custom.cap./ B]
+Equivalent:
+when: A, B is \set
+to:
+. A \.set.intersect./ B
+. A \.set.intersect2./ B
+Appendix:
+. written: "A? \sqcap B?"
+"#,
+    );
+
+    assert_eq!(
+        render_formulation_latex(r#"P \.cap./ Q"#, &registry),
+        Some(r#"P \cap Q"#.to_string())
+    );
+    assert_eq!(
+        render_group_heading_latex("Equivalent", Some(r#"A \.cap./ B"#), None, &registry),
+        Some(r#"A \cap B"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"P \.rcap./ Q"#, &registry),
+        Some(r#"Q \cap P"#.to_string())
+    );
+    assert_eq!(
+        render_group_heading_latex("Equivalent", Some(r#"X \.rcap./ Y"#), None, &registry),
+        Some(r#"Y \cap X"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"P \.custom.cap./ Q"#, &registry),
+        Some(r#"P \sqcap Q"#.to_string())
+    );
+
+    let linked_registry = registry.with_link_references(true);
+    let linked =
+        render_formulation_latex(r#"P \.cap./ Q"#, &linked_registry).expect("linked rendering");
+    let cap_key = &super::definition_reference_keys_for_heading(Some(r#"A \.cap./ B"#))[0];
+    assert!(
+        linked.contains(&format!("mlg-ref={cap_key}")),
+        "expected mlg-ref to link \\.cap./, got: {linked}"
+    );
+}

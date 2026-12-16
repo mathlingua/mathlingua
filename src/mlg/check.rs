@@ -2064,6 +2064,394 @@ then:
     }
 
     #[test]
+    fn check_accepts_equivalent_over_infix_defines_and_uses_output_types_and_capabilities() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("equivalent-infix-defines.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+Declares: X
+Enables:
+. capability: x_ "in" X :-> \\abstract
+Appendix:
+. called: "set"
+
+[\element:of{S}]
+Declares: x
+when: S is \set
+Appendix:
+. called: "element of $S?$"
+
+[\needs.set{S}]
+States:
+when: S is \set
+that: S = S
+Appendix:
+. called: "needs set $S?$"
+
+[\needs.member{x, S}]
+States:
+when:
+. S is \set
+. x "in" S
+that: x = x
+Appendix:
+. called: "$x?$ in $S?$"
+
+[A \.set.intersect./ B]
+Defines: C is \set
+when: A, B is \set
+expresses:
+. C := {x_ : x_ "in" A | x_ "in" B}
+Appendix:
+. written: "A? \cap B?"
+
+[A \.set.intersect2./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \cap B?"
+
+[A \.cap./ B]
+Equivalent:
+when: A, B is \set
+to:
+. A \.set.intersect./ B
+. A \.set.intersect2./ B
+
+[\cap.alias{A, B}]
+Defines: D := A \.cap./ B
+when: A, B is \set
+Appendix:
+. written: "A? \cap B?"
+
+Theorem:
+given:
+. A, B is \set
+. x "in" (A \.set.intersect./ B)
+. y is \element:of{A \.set.intersect./ B}
+. z "in" \cap.alias{A, B}
+then:
+. \needs.set{A \.cap./ B}
+. \needs.set{\cap.alias{A, B}}
+. \needs.member{x, A \.cap./ B}
+. \needs.member{z, \cap.alias{A, B}}
+. let: D := A \.cap./ B
+  then: \needs.member{x, D}
+. y is? \element:of{A \.cap./ B}
+
+Theorem:
+given:
+. A, B is \set
+. x "in" (A \.cap./ B)
+. y is \element:of{A \.cap./ B}
+then:
+. \needs.member{x, A \.set.intersect./ B}
+. y is? \element:of{A \.set.intersect./ B}
+. x "in"? A
+. x "in"? B
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("equivalent-infix-defines.mlg")],
+            &mut event_log,
+        );
+
+        assert_eq!(result.files_checked, 1);
+        assert!(
+            !event_log.has_errors(),
+            "expected infix `Equivalent:` over `Defines:` to check cleanly: {:#?}",
+            user_events(&event_log)
+        );
+    }
+
+    #[test]
+    fn check_accepts_equivalent_over_defines_mixing_explicit_is_and_assigned_value() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("equivalent-defines-inferred.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\make.set{A, B}]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. called: "make set"
+
+[A \.set.intersect./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \cap B?"
+
+[A \.set.intersect2./ B]
+Defines: C := \make.set{A, B}
+when: A, B is \set
+Appendix:
+. written: "A? \cap B?"
+
+[\intersect{A, B}]
+Equivalent:
+when: A, B is \set
+to:
+. A \.set.intersect./ B
+. A \.set.intersect2./ B
+
+[\needs.set{S}]
+States:
+when: S is \set
+that: S = S
+Appendix:
+. called: "needs set"
+
+Theorem:
+given: A, B is \set
+then: \needs.set{\intersect{A, B}}
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("equivalent-defines-inferred.mlg")],
+            &mut event_log,
+        );
+
+        assert_eq!(result.files_checked, 1);
+        assert!(
+            !event_log.has_errors(),
+            "expected `Equivalent:` mixing explicit `is` and `:=` `Defines:` to check cleanly: {:#?}",
+            user_events(&event_log)
+        );
+    }
+
+    #[test]
+    fn check_reports_equivalent_defines_call_site_when_violation() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("equivalent-defines-call-when.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[A \.set.intersect./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \cap B?"
+
+[A \.set.intersect2./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \cap B?"
+
+[A \.cap./ B]
+Equivalent:
+when: A, B is \set
+to:
+. A \.set.intersect./ B
+. A \.set.intersect2./ B
+
+Theorem:
+given:
+. x is \\expression
+. B is \set
+then:
+. (x \.cap./ B) = (x \.cap./ B)
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("equivalent-defines-call-when.mlg")],
+            &mut event_log,
+        );
+
+        assert!(
+            user_events(&event_log)
+                .iter()
+                .any(|event| event.as_message().is_some_and(|message| message
+                    .message
+                    .contains("Could not establish requirement")
+                    && message.message.contains("cap"))),
+            "expected unsatisfied `when:` requirement error on `\\.cap./`: {:#?}",
+            user_events(&event_log)
+        );
+    }
+
+    #[test]
+    fn check_reports_equivalent_infix_defines_inferred_type_mismatch() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("equivalent-infix-deftype.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\other]
+Declares: X
+Appendix:
+. called: "other"
+
+[\make.other{A, B}]
+Defines: C is \other
+when: A, B is \set
+Appendix:
+. called: "make other"
+
+[A \.op1./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \diamond B?"
+
+[A \.op2./ B]
+Defines: C := \make.other{A, B}
+when: A, B is \set
+Appendix:
+. written: "A? \diamond B?"
+
+[A \.op./ B]
+Equivalent:
+when: A, B is \set
+to:
+. A \.op1./ B
+. A \.op2./ B
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("equivalent-infix-deftype.mlg")],
+            &mut event_log,
+        );
+
+        assert!(
+            user_events(&event_log)
+                .iter()
+                .any(|event| event.as_message().is_some_and(|message| message
+                    .message
+                    .contains("define values of different types"))),
+            "expected a Defines type-identity error for mismatched inferred type: {:#?}",
+            user_events(&event_log)
+        );
+    }
+
+    #[test]
+    fn check_supports_tuple_components_and_destructuring_on_equivalent_defines() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("equivalent-defines-tuple.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\pair]
+Declares: P ::= (X, Y)
+specifies:
+. X is \set
+. Y is \set
+Appendix:
+. called: "pair"
+
+[\needs.set{S}]
+States:
+when: S is \set
+that: S = S
+Appendix:
+. called: "needs set"
+
+[A \.pair1./ B]
+Defines: P ::= (X, Y) is \pair
+when: A, B is \set
+specifies:
+. X is \set
+. Y is \set
+expresses:
+. X := A
+. Y := B
+Appendix:
+. written: "(A?, B?)"
+
+[A \.pair2./ B]
+Defines: P ::= (X, Y) is \pair
+when: A, B is \set
+specifies:
+. X is \set
+. Y is \set
+expresses:
+. X := A
+. Y := B
+Appendix:
+. written: "(A?, B?)"
+
+[A \.mkpair./ B]
+Equivalent:
+when: A, B is \set
+to:
+. A \.pair1./ B
+. A \.pair2./ B
+
+[\mkpair{A, B}]
+Equivalent:
+when: A, B is \set
+to:
+. A \.pair1./ B
+. A \.pair2./ B
+
+Theorem:
+given: A, B is \set
+then:
+. let: Q ::= (L, R) := A \.mkpair./ B
+  then:
+  . \needs.set{L}
+  . \needs.set{R}
+. \needs.set{\mkpair{A, B}..X}
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("equivalent-defines-tuple.mlg")],
+            &mut event_log,
+        );
+
+        assert_eq!(result.files_checked, 1);
+        assert!(
+            !event_log.has_errors(),
+            "expected tuple destructuring and component access on `Equivalent:` `Defines:` to check cleanly: {:#?}",
+            user_events(&event_log)
+        );
+    }
+
+    #[test]
     fn check_does_not_resolve_class_capability_on_unrelated_value() {
         let temp_dir = TestDir::new();
         let file = temp_dir.path().join("equivalence-capability-neg.mlg");

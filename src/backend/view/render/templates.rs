@@ -269,6 +269,70 @@ pub(super) fn template_contains_placeholder(template: &str, name: &str) -> bool 
     .any(|needle| template.contains(needle.as_str()))
 }
 
+/// Rewrites parameter placeholders (including `@[vars]{…}` conditional heads and
+/// bodies) in `template` according to `mapping` in a single left-to-right pass so
+/// swapped parameter names (e.g. `A -> B`, `B -> A`) never collide.
+pub(super) fn rename_template_placeholders(
+    template: &str,
+    mapping: &HashMap<String, String>,
+) -> String {
+    if mapping.is_empty() {
+        return template.to_owned();
+    }
+    let chars = template.chars().collect::<Vec<_>>();
+    let mut result = String::with_capacity(template.len());
+    let mut index = 0;
+
+    while index < chars.len() {
+        if let Some(conditional) = parse_template_conditional(&chars, index) {
+            result.push_str("@[");
+            for (var_index, variable) in conditional.variables.iter().enumerate() {
+                if var_index > 0 {
+                    result.push_str(", ");
+                }
+                let mapped = lookup_substitution(mapping, variable).unwrap_or(variable.as_str());
+                result.push_str(mapped);
+            }
+            result.push_str("]{");
+            result.push_str(&rename_template_placeholders(
+                &conditional.when_present,
+                mapping,
+            ));
+            result.push('}');
+            if let Some(when_absent) = &conditional.when_absent {
+                result.push_str(":{");
+                result.push_str(&rename_template_placeholders(when_absent, mapping));
+                result.push('}');
+            }
+            index = conditional.end;
+            continue;
+        }
+
+        match scan_placeholder(&chars, index) {
+            Some(PlaceholderScan::Placeholder(placeholder)) => {
+                let name_len = placeholder.name.chars().count();
+                if let Some(mapped) = lookup_substitution(mapping, &placeholder.name) {
+                    result.push_str(mapped);
+                    result.extend(chars[index + name_len..placeholder.end].iter());
+                } else {
+                    result.extend(chars[index..placeholder.end].iter());
+                }
+                index = placeholder.end;
+            }
+            Some(PlaceholderScan::LiteralName { end }) => {
+                result.extend(chars[index..end].iter());
+                index = end;
+            }
+            None => {
+                result.push(chars[index]);
+                index += 1;
+            }
+        }
+    }
+
+    result
+}
+
 /// Reads the placeholder, if any, that starts at `start`.
 ///
 /// Returns `None` when `start` does not begin a name, leaving the caller to treat

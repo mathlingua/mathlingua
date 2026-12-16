@@ -2109,3 +2109,106 @@ fn renders_indexed_expressions_as_subscripts() {
             .unwrap_or_else(|error| panic!("KaTeX rejected `{rendered}` for `{input}`: {error}"));
     }
 }
+
+#[test]
+fn uses_only_first_called_and_written_entries_in_titles_and_expressions() {
+    let registry = registry_for(
+        r#"[\set]
+Declares: X
+Appendix:
+. called:
+  . "set"
+  . "collection"
+
+[A \.set.diff./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. called:
+  . "set difference of $A?$ and $B?$"
+  . "relative complement of $B?$ in $A?$"
+. written:
+  . "A? \setminus B?"
+  . "A? - B?"
+
+[A \.set.symdiff./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. called: "symmetric difference of $A?$ and $B?$"
+. called: "disjunctive union of $A?$ and $B?$"
+. written: "A? \triangle B?"
+. written: "A? \oplus B?"
+
+[A \.set.first.written./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \star B?"
+. called: "star of $A?$ and $B?$"
+  written: "A? \diamond B?"
+
+[#set.theory]
+Topic:
+Appendix:
+. called:
+  . "Set Theory"
+  . "Foundations of Sets"
+"#,
+    );
+
+    assert_eq!(
+        render_group_heading_latex("Declares", Some(r"\set"), None, &registry),
+        Some(r#"\textrm{set}"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"X is \set"#, &registry),
+        Some(r#"X \textrm{ is } \textrm{set}"#.to_string())
+    );
+
+    assert_eq!(
+        render_group_heading_latex("Defines", Some(r#"A \.set.diff./ B"#), None, &registry),
+        Some(
+            r#"\textrm{set difference of }A\textrm{ and }B\quad\htmlClass{mlg-title-written}{A \setminus B}"#
+                .to_string()
+        )
+    );
+    assert_eq!(
+        render_formulation_latex(r#"X \.set.diff./ Y"#, &registry),
+        Some(r#"X \setminus Y"#.to_string())
+    );
+
+    assert_eq!(
+        render_group_heading_latex("Defines", Some(r#"A \.set.symdiff./ B"#), None, &registry),
+        Some(
+            r#"\textrm{symmetric difference of }A\textrm{ and }B\quad\htmlClass{mlg-title-written}{A \triangle B}"#
+                .to_string()
+        )
+    );
+    assert_eq!(
+        render_formulation_latex(r#"X \.set.symdiff./ Y"#, &registry),
+        Some(r#"X \triangle Y"#.to_string())
+    );
+
+    assert_eq!(
+        render_group_heading_latex(
+            "Defines",
+            Some(r#"A \.set.first.written./ B"#),
+            None,
+            &registry
+        ),
+        Some(
+            r#"\textrm{star of }A\textrm{ and }B\quad\htmlClass{mlg-title-written}{A \star B}"#
+                .to_string()
+        )
+    );
+    assert_eq!(
+        render_formulation_latex(r#"X \.set.first.written./ Y"#, &registry),
+        Some(r#"X \star Y"#.to_string())
+    );
+
+    assert_eq!(
+        super::resolve_topic_heading_latex(Some("#set.theory"), &registry),
+        Some(r#"\textrm{Set Theory}"#.to_string())
+    );
+}

@@ -927,18 +927,17 @@ pub(super) fn render_refines_entries(
             primary_adjective_text(adjective),
             CalledRenderSource::Called,
         )),
-        written.map(join_written_text),
+        written.map(primary_written_text),
         None,
     )
 }
 
-pub(super) fn join_called_text(section: &CalledSection) -> String {
+pub(super) fn primary_called_text(section: &CalledSection) -> String {
     section
         .arguments
-        .iter()
-        .map(|text| text.0.as_str())
-        .collect::<Vec<_>>()
-        .join(" ")
+        .first()
+        .map(|text| text.0.clone())
+        .unwrap_or_default()
 }
 
 pub(super) fn primary_adjective_text(section: &AdjectiveSection) -> String {
@@ -949,13 +948,12 @@ pub(super) fn primary_adjective_text(section: &AdjectiveSection) -> String {
         .unwrap_or_default()
 }
 
-pub(super) fn join_written_text(section: &WrittenSection) -> String {
+pub(super) fn primary_written_text(section: &WrittenSection) -> String {
     section
         .arguments
-        .iter()
-        .map(|text| text.0.as_str())
-        .collect::<Vec<_>>()
-        .join(" ")
+        .first()
+        .map(|text| text.0.clone())
+        .unwrap_or_default()
 }
 
 // =============================================================================
@@ -1031,7 +1029,7 @@ fn topic_explicit_called_text(group: &TopicGroup) -> Option<String> {
         .arguments
         .iter()
         .find_map(|item| match item {
-            DocumentedItem::Called(called) => Some(join_called_text(&called.called)),
+            DocumentedItem::Called(called) => Some(primary_called_text(&called.called)),
             _ => None,
         })
 }
@@ -1078,25 +1076,21 @@ fn collect_mapping_writing(item: &TopLevelItem, registry: &mut RenderRegistry) {
         let DocumentedItem::Writing(group) = item else {
             continue;
         };
-        let written = group
-            .as_
-            .arguments
-            .iter()
-            .map(|text| text.0.as_str())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let Some(written) = group.as_.arguments.first().map(|text| text.0.clone()) else {
+            continue;
+        };
         match &group.writing.argument {
             MappingWritingTarget::Mapping(form)
                 if mapping_render_form_parts(form).is_some_and(|parts| {
                     parts == (function_name.clone(), parameters.clone(), magnetic)
                 }) =>
             {
-                render.mapping_written = Some(written);
+                render.mapping_written.get_or_insert(written);
             }
             MappingWritingTarget::Invocation(expression)
                 if mapping_invocation_matches(expression, &function_name, &parameters) =>
             {
-                render.invocation_written = Some(written);
+                render.invocation_written.get_or_insert(written);
             }
             _ => {}
         }
@@ -1328,7 +1322,7 @@ fn collect_capability_render_rule(
                 owner_subject: owner_subject.to_owned(),
                 function_name: function_name.clone(),
                 parameters: function_form_render_parameters(form),
-                written: join_written_text(written),
+                written: primary_written_text(written),
             });
         }
         ExpressionAliasLhs::Member(member) => {
@@ -1344,7 +1338,7 @@ fn collect_capability_render_rule(
                     .iter()
                     .map(|placeholder| placeholder.name.clone())
                     .collect(),
-                written: join_written_text(written),
+                written: primary_written_text(written),
             });
         }
         _ => {}
@@ -1427,9 +1421,11 @@ fn render_entries_from_parts_with_fallback(
         DocumentedItem::Written(group) => Some(&group.written),
         _ => None,
     });
-    let written = called
-        .and_then(|called| called.written.as_ref())
-        .or(documented_written);
+    let written = documented.arguments.iter().find_map(|item| match item {
+        DocumentedItem::Written(group) => Some(&group.written),
+        DocumentedItem::Called(group) => group.written.as_ref(),
+        _ => None,
+    });
 
     if called.is_none() && written.is_none() && fallback_called.is_none() {
         return Vec::new();
@@ -1444,13 +1440,13 @@ fn render_entries_from_parts_with_fallback(
         _ => false,
     };
 
-    let written_text = written.map(join_written_text);
+    let written_text = written.map(primary_written_text);
     let title_from_written = written_names_card
         .then_some(documented_written)
         .flatten()
-        .map(|written| (join_written_text(written), CalledRenderSource::Written));
+        .map(|written| (primary_written_text(written), CalledRenderSource::Written));
 
-    let called_template = called.map(|called| join_called_text(&called.called));
+    let called_template = called.map(|called| primary_called_text(&called.called));
     let called_text = title_from_written
         .or_else(|| {
             called_template

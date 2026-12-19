@@ -3,10 +3,11 @@ use super::model::{
     TypeEntryView,
 };
 use super::render::{
-    RenderRegistry, build_linked_render_registry, definition_reference_keys_for_heading,
-    join_title_parts, render_documented_text_latex, render_formulation_latex,
-    render_group_heading_latex, render_group_parameter_destructurings,
-    render_refines_section_latex, render_resource_reference, render_scoped_text_markdown,
+    LocalAliasRender, RenderRegistry, build_linked_render_registry,
+    definition_reference_keys_for_heading, join_title_parts, parse_local_alias_render,
+    render_documented_text_latex, render_formulation_latex, render_group_heading_latex,
+    render_group_parameter_destructurings, render_refines_section_latex,
+    render_resource_reference, render_scoped_text_markdown,
     render_scoped_text_markdown_with_labels, render_writing_alias_latex,
     resolve_topic_heading_latex, writing_alias_override,
 };
@@ -360,11 +361,16 @@ fn group_views(
 ) -> Vec<GroupView> {
     let id = top_level_group_id(&group).unwrap_or_default();
     let description = documented_description_text(&group);
+    let desc_scoped = description
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .and_then(|_| scoped_registry_for_group(&group.sections, registry));
     let card = group_view(group, source, type_info, registry, id.clone());
 
     match description {
         Some(description) if !description.trim().is_empty() => {
-            vec![description_page_group(&id, description, registry), card]
+            let desc_registry = desc_scoped.as_ref().unwrap_or(registry);
+            vec![description_page_group(&id, description, desc_registry), card]
         }
         _ => vec![card],
     }
@@ -411,12 +417,9 @@ fn group_view(
         .first()
         .and_then(|section| section.inline_argument.as_deref());
 
-    // An item-level `Writing:` section (never the leading kind section) overrides,
-    // for this item only, how the collection-wide `Writing:` group renders the
-    // named identifiers, so render this card through a scoped registry.
-    let item_writing_overrides = collect_item_writing_overrides(&group.sections);
-    let scoped_registry = (!item_writing_overrides.is_empty())
-        .then(|| registry.with_writing_overrides(item_writing_overrides));
+    // Item-level `Appendix: . writing:` overrides and `Appendix: . aliases:`
+    // apply only within this item, so render this card through a scoped registry.
+    let scoped_registry = scoped_registry_for_group(&group.sections, registry);
     let registry = scoped_registry.as_ref().unwrap_or(registry);
 
     let page = page_view(&kind, &group.sections, registry);
@@ -684,6 +687,61 @@ fn escape_markdown_link_label(text: &str) -> String {
         .replace(']', "\\]")
 }
 
+/// Returns a scoped `RenderRegistry` with any item-level `Appendix: . writing:`
+/// overrides and `Appendix: . aliases:` rules applied, or `None` when the item
+/// defines neither.
+pub(super) fn scoped_registry_for_group(
+    sections: &[ProtoSection],
+    registry: &RenderRegistry,
+) -> Option<RenderRegistry> {
+    let item_writing_overrides = collect_item_writing_overrides(sections);
+    let item_local_aliases = collect_item_local_aliases(sections);
+    if item_writing_overrides.is_empty() && item_local_aliases.is_empty() {
+        return None;
+    }
+    let mut scoped = registry.clone();
+    if !item_writing_overrides.is_empty() {
+        scoped = scoped.with_writing_overrides(item_writing_overrides);
+    }
+    if !item_local_aliases.is_empty() {
+        scoped = scoped.with_local_aliases(item_local_aliases);
+    }
+    Some(scoped)
+}
+
+/// Collects the item-local expression aliases from an item's `Appendix: . aliases:`
+/// section, paired with each alias's optional `written:` template.
+fn collect_item_local_aliases(sections: &[ProtoSection]) -> Vec<LocalAliasRender> {
+    let Some(aliases_section) = appendix_sub_section(sections, "aliases") else {
+        return Vec::new();
+    };
+    aliases_section
+        .arguments
+        .iter()
+        .filter_map(|argument| {
+            let ProtoArgument::Group(alias_group) = argument else {
+                return None;
+            };
+            let alias_sec = alias_group
+                .sections
+                .iter()
+                .find(|section| section.label == "alias")?;
+            let alias_text = alias_sec.inline_argument.as_deref().or_else(|| {
+                alias_sec.arguments.iter().find_map(|arg| match arg {
+                    ProtoArgument::Formulation(formulation) => Some(formulation.text.as_str()),
+                    _ => None,
+                })
+            })?;
+            let written = alias_group
+                .sections
+                .iter()
+                .find(|section| section.label == "written")
+                .and_then(first_section_text);
+            parse_local_alias_render(alias_text, written)
+        })
+        .collect()
+}
+
 /// Collects the `name -> LaTeX body` overrides from an item's `Writing:` section.
 ///
 /// The leading section (index 0) is the group's own kind — including the
@@ -853,6 +911,10 @@ fn section_view(
             arguments: Vec::new(),
         };
     }
+
+    let without_local_aliases = (label == "aliases" && registry.has_local_aliases())
+        .then(|| registry.without_local_aliases());
+    let registry = without_local_aliases.as_ref().unwrap_or(registry);
 
     let inline_latex = section
         .inline_argument
@@ -2420,6 +2482,193 @@ Id: "32dd9150-8f43-46ee-aa6c-97809fc9ea8d"
         assert_eq!(split_labeled_formulation("(.x is \\set.)(:2:)"), None);
         assert_eq!(split_labeled_formulation("(x > 0)[:1:](:2:)"), None);
         assert_eq!(split_labeled_formulation("(x > 0)(:2:)[:1:]"), None);
+    }
+
+    #[test]
+    fn renders_item_local_aliases_overriding_global_commands_and_applying_written_templates() {
+        let temp_dir = TestDir::new();
+        let root = temp_dir.path().join("repo");
+        let content = root.join("content");
+        let file = content.join("sets.mlg");
+        let source = r#"[\set]
+Declares: S
+Appendix:
+. called: "set"
+Id: "11111111-1111-4111-8111-111111111111"
+
+
+[A \.set.minus./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \setminus B?"
+Id: "22222222-2222-4222-8222-222222222222"
+
+
+[A \.set.union./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \cup B?"
+Id: "33333333-3333-4333-8333-333333333333"
+
+
+[A \.set.intersect./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \cap B?"
+Id: "44444444-4444-4444-8444-444444444444"
+
+
+[A \.cap./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. written: "A? \sqcap B?"
+Id: "55555555-5555-4555-8555-555555555555"
+
+
+[\comp{x}]
+Defines: y is \set
+when: x is \set
+Appendix:
+. written: "x?^{c}"
+Id: "55555555-5555-4555-8555-555555555556"
+
+
+[\de.morgans.laws]
+Theorem:
+given: A, B, C is \my.set
+then:
+. A - (B \.cup./ C) = (A - B) \.cap./ (A - C)
+. (A \.cup./ B) \.cup./ C = A \.cup./ (B \.cup./ C)
+. (A - B) - C = f(-A)
+Appendix:
+. aliases:
+  . alias: \my.set :=> \set
+  . alias: A - B :=> A \.set.minus./ B
+  . alias: A \.cup./ B :=> A \.set.union./ B
+  . alias: A \.cap./ B :=> A \.set.intersect./ B
+  . alias: -x :=> \comp{x}
+  . alias: f(x) :=> \comp{x}
+Id: "66666666-6666-4666-8666-666666666666"
+
+
+Theorem:
+given: A, B is \set
+then: A - B = A \.cap./ B
+Appendix:
+. aliases:
+  . alias: A - B :=> A \.set.minus./ B
+    written: "A? \ominus B?"
+Id: "77777777-7777-4777-8777-777777777777"
+"#;
+
+        fs::create_dir_all(&content).unwrap();
+        fs::write(&file, source).unwrap();
+
+        let mut parse_log = EventLog::new();
+        let document = parse_document(source, &mut parse_log);
+        assert!(!parse_log.has_errors(), "{:#?}", parse_log.events());
+        let parsed_file = ParsedSourceFile {
+            path: file,
+            source: source.to_string(),
+            document,
+            item_ids: top_level_item_ids(source),
+            view_metadata: SourceFileViewMetadata::default(),
+        };
+        let mut event_log = EventLog::new();
+        let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
+            .expect("expected view");
+        assert!(!event_log.has_errors(), "{:#?}", event_log.events());
+
+        let de_morgan = &view.files[0].items[6];
+        let given = de_morgan
+            .sections
+            .iter()
+            .find(|s| s.label == "given")
+            .unwrap();
+        assert!(
+            given
+                .inline_latex
+                .as_deref()
+                .is_some_and(|l| l.contains(r"\textrm{set}") && !l.contains("my.set")),
+            "expected local type alias \\my.set to render via \\set, got {:?}",
+            given.inline_latex
+        );
+
+        let then_sec = de_morgan
+            .sections
+            .iter()
+            .find(|s| s.label == "then")
+            .unwrap();
+        let ArgumentView::Formulation {
+            latex: Some(law1), ..
+        } = &then_sec.arguments[0]
+        else {
+            panic!("expected rendered first De Morgan law");
+        };
+        assert!(
+            law1.contains(r"\cup") && law1.contains(r"\cap") && !law1.contains(r"\sqcap"),
+            "expected local \\.cup./ and \\.cap./ to expand and override global \\.cap./, got {law1}"
+        );
+        assert!(
+            !law1.contains(r"\backslash"),
+            "expected no fallback \\backslash in rendered law, got {law1}"
+        );
+        assert_eq!(
+            law1.matches(r"\setminus").count(),
+            3,
+            "expected `A - B` to render via `\\.set.minus./`'s written `\\setminus`, got {law1}"
+        );
+
+        let ArgumentView::Formulation {
+            latex: Some(nested),
+            ..
+        } = &then_sec.arguments[1]
+        else {
+            panic!("expected rendered nested union law");
+        };
+        assert_eq!(
+            nested.matches(r"\cup").count(),
+            4,
+            "expected all four nested \\.cup./ occurrences to expand to \\cup, got {nested}"
+        );
+
+        let ArgumentView::Formulation {
+            latex: Some(nested_ops),
+            ..
+        } = &then_sec.arguments[2]
+        else {
+            panic!("expected rendered nested operator/function aliases");
+        };
+        assert_eq!(
+            nested_ops.matches(r"\setminus").count(),
+            2,
+            "expected nested `(A - B) - C` to render both minuses as \\setminus, got {nested_ops}"
+        );
+        assert_eq!(
+            nested_ops.matches(r"^{c}").count(),
+            2,
+            "expected `f(-A)` to render both prefix `-` and function `f` via `\\comp`'s written `^{{c}}`, got {nested_ops}"
+        );
+
+        // Second theorem has explicit `written:` on `-` (overrides RHS rendering) and does NOT inherit `\.cap./` alias.
+        let second = &view.files[0].items[7];
+        let second_then = second
+            .sections
+            .iter()
+            .find(|s| s.label == "then")
+            .unwrap();
+        let second_latex = second_then
+            .inline_latex
+            .as_deref()
+            .expect("expected rendered second theorem");
+        assert!(
+            second_latex.contains(r"\ominus") && second_latex.contains(r"\sqcap"),
+            "expected explicit written `\\ominus` on `-` and global \\.cap./ in second theorem, got {second_latex}"
+        );
     }
 
     struct TestDir {

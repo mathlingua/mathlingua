@@ -301,6 +301,9 @@ pub(in crate::frontend::structural::parser) fn parse_optional_groups<T>(
 pub(in crate::frontend::structural::parser) fn parse_alias_kind(
     input: &str,
 ) -> Result<AliasKind, FormulationParseError> {
+    if input.contains(":=>") && !input.contains(":<->:") {
+        return parse_expression_alias(input).map(AliasKind::Expression);
+    }
     if let Ok(alias) = parse_expression_alias(input) {
         return Ok(AliasKind::Expression(alias));
     }

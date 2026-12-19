@@ -15,6 +15,9 @@ pub(crate) fn render_command_expression(
     command: &CommandExpression,
     registry: &RenderRegistry,
 ) -> String {
+    if let Some(rendered) = render_local_command_alias(command, registry) {
+        return rendered;
+    }
     let Some((signature, render)) = resolved_command_render(command, registry) else {
         return append_command_context_suffix(
             render_command_like(&command.chain, registry),
@@ -40,6 +43,22 @@ pub(super) fn render_predicate_command_expression(
     command: &CommandExpression,
     registry: &RenderRegistry,
 ) -> String {
+    if let Some(local) = resolve_local_command_alias_for_type(command, registry) {
+        let latex = match local {
+            LocalTypeAliasRender::Written(latex) => latex,
+            LocalTypeAliasRender::Expanded(
+                Expression {
+                    kind: ExpressionKind::Command(expanded_cmd),
+                    ..
+                },
+                next_registry,
+            ) => render_predicate_command_expression(&expanded_cmd, &next_registry),
+            LocalTypeAliasRender::Expanded(expanded, next_registry) => {
+                render_expression(&expanded, &next_registry)
+            }
+        };
+        return append_command_context_suffix(latex, command.context.as_ref(), registry);
+    }
     let Some((signature, render)) = resolved_command_render(command, registry) else {
         return append_command_context_suffix(
             render_command_like(&command.chain, registry),
@@ -80,6 +99,9 @@ pub(crate) fn render_infix_command_expression(
     right: &Expression,
     registry: &RenderRegistry,
 ) -> String {
+    if let Some(rendered) = render_local_infix_command_alias(left, command, right, registry) {
+        return rendered;
+    }
     let signature = infix_command_signature(command);
     let Some(render) = registry.commands.get(&signature) else {
         return format!(
@@ -155,6 +177,33 @@ pub(super) fn command_type_template(
     subject_latex: Option<String>,
     registry: &RenderRegistry,
 ) -> Option<TypeTemplate> {
+    if let Some(local) = resolve_local_command_alias_for_type(command, registry) {
+        return match local {
+            LocalTypeAliasRender::Written(latex) => Some(TypeTemplate {
+                latex: append_command_context_suffix(latex, command.context.as_ref(), registry),
+                includes_subject: false,
+            }),
+            LocalTypeAliasRender::Expanded(
+                Expression {
+                    kind: ExpressionKind::Command(expanded_cmd),
+                    ..
+                },
+                next_registry,
+            ) => command_type_template(&expanded_cmd, subject_latex, &next_registry).map(|mut ty| {
+                ty.latex =
+                    append_command_context_suffix(ty.latex, command.context.as_ref(), registry);
+                ty
+            }),
+            LocalTypeAliasRender::Expanded(expanded, next_registry) => Some(TypeTemplate {
+                latex: append_command_context_suffix(
+                    render_expression(&expanded, &next_registry),
+                    command.context.as_ref(),
+                    registry,
+                ),
+                includes_subject: false,
+            }),
+        };
+    }
     let (signature, render) = resolved_command_render(command, registry)?;
     let substitutions = command_substitutions(command, render, subject_latex.clone(), registry);
     let written_includes_subject = render
@@ -817,7 +866,7 @@ fn command_mapping_literal_rhs(command: &CommandExpression) -> Option<&Expressio
         })
 }
 
-fn append_command_context_suffix(
+pub(super) fn append_command_context_suffix(
     latex: String,
     context: Option<&CommandContext>,
     registry: &RenderRegistry,

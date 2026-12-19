@@ -27,6 +27,16 @@ pub struct RenderRegistry {
     pub(super) resources: HashMap<String, ResourceRender>,
     /// Whether resolved command renderings should carry clickable reference keys.
     pub(super) link_references: bool,
+    /// Item-local expression aliases declared in `Appendix: . aliases:`.
+    pub(super) local_aliases: Vec<LocalAliasRender>,
+    /// Indices into `local_aliases` currently being expanded (cycle guard).
+    pub(super) active_local_aliases: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::backend::view) struct LocalAliasRender {
+    pub(super) alias: ExpressionAlias,
+    pub(super) written: Option<String>,
 }
 
 impl RenderRegistry {
@@ -50,6 +60,33 @@ impl RenderRegistry {
     pub(super) fn with_link_references(&self, link_references: bool) -> RenderRegistry {
         let mut copy = self.clone();
         copy.link_references = link_references;
+        copy
+    }
+
+    pub(in crate::backend::view) fn with_local_aliases(
+        &self,
+        aliases: Vec<LocalAliasRender>,
+    ) -> RenderRegistry {
+        let mut copy = self.clone();
+        copy.local_aliases = aliases;
+        copy.active_local_aliases.clear();
+        copy
+    }
+
+    pub(in crate::backend::view) fn without_local_aliases(&self) -> RenderRegistry {
+        let mut copy = self.clone();
+        copy.local_aliases.clear();
+        copy.active_local_aliases.clear();
+        copy
+    }
+
+    pub(in crate::backend::view) fn has_local_aliases(&self) -> bool {
+        !self.local_aliases.is_empty()
+    }
+
+    pub(super) fn with_active_local_alias(&self, index: usize) -> RenderRegistry {
+        let mut copy = self.clone();
+        copy.active_local_aliases.push(index);
         copy
     }
 
@@ -608,6 +645,16 @@ pub(in crate::backend::view) fn writing_alias_override(text: &str) -> Option<(St
         return None;
     };
     Some((name, alias.body))
+}
+
+/// Parses one item-level `Appendix: . aliases: . alias:` entry into a local
+/// alias render rule, or `None` if it is not an expression alias.
+pub(in crate::backend::view) fn parse_local_alias_render(
+    text: &str,
+    written: Option<String>,
+) -> Option<LocalAliasRender> {
+    let alias = crate::frontend::formulation::parse_expression_alias(text).ok()?;
+    Some(LocalAliasRender { alias, written })
 }
 
 pub(in crate::backend::view) fn build_linked_render_registry(

@@ -14,7 +14,8 @@ use super::ast::{
     InfixCommandHeader, InfixSpec, InfixSpecExpressionRefinement, InfixSpecHeader,
     InfixSpecHeaderRefinement, IsOrRefinedStatementSpec, IsOrSpec, IsStatement, IsSubject,
     IsSubjectForm, IsSubjectKind, IsViaStatement, Label, LabelHeader, MappingParameterSelector,
-    MemberAliasLhs, Operator, ParenExpressionArgs, ParenHeadingArgs, Placeholder, PlaceholderForm,
+    MemberAliasLhs, NamedOperatorKind, Operator, ParenExpressionArgs, ParenHeadingArgs, Placeholder,
+    PlaceholderForm,
     PlaceholderFormKind, PlaceholderSpecStatement, RefinedCommandExpression, RefinedCommandHeader,
     RefinedExpressionPart, RefinedHeaderPart, RefinedTail, ResourceHeader, SetExpression,
     SetPredicate, SetTarget, SetTargetElement, SetTargetKind, SetType, SetTypeElement, Span,
@@ -489,6 +490,13 @@ pub(super) fn span_all(input: &str) -> Span {
 /// of header argument groups are forms/declarations because headings describe
 /// definition shapes rather than concrete expression references.
 pub(super) fn parse_simple_command_header(input: &str) -> Result<CommandHeaderNode, ParseError> {
+    parse_simple_command_header_with_options(input, false)
+}
+
+fn parse_simple_command_header_with_options(
+    input: &str,
+    allow_placeholders: bool,
+) -> Result<CommandHeaderNode, ParseError> {
     let mut rest = input
         .trim()
         .strip_prefix('\\')
@@ -497,9 +505,9 @@ pub(super) fn parse_simple_command_header(input: &str) -> Result<CommandHeaderNo
     let chain = parse_chain(chain_text)?;
     rest = remaining;
 
-    let (head_args, remaining) = parse_curly_heading_args(rest)?;
+    let (head_args, remaining) = parse_curly_heading_args_with_options(rest, allow_placeholders)?;
     rest = remaining;
-    let (tail, remaining) = parse_command_header_tail(rest)?;
+    let (tail, remaining) = parse_command_header_tail_with_options(rest, allow_placeholders)?;
     rest = remaining;
     let (paren_args, remaining) = parse_paren_heading_args(rest)?;
     if !remaining.trim().is_empty() {
@@ -522,6 +530,13 @@ pub(super) fn parse_simple_command_header(input: &str) -> Result<CommandHeaderNo
 /// Infix headers share most command-tail syntax with ordinary command headers
 /// but intentionally omit parenthesized invocation arguments at the end.
 pub(super) fn parse_infix_command_header(input: &str) -> Result<InfixCommandHeader, ParseError> {
+    parse_infix_command_header_with_options(input, false)
+}
+
+fn parse_infix_command_header_with_options(
+    input: &str,
+    allow_placeholders: bool,
+) -> Result<InfixCommandHeader, ParseError> {
     let input = input.trim();
     let start = find_top_level_substring(input, "\\.")
         .ok_or_else(|| ParseError::custom("infix command headers must contain `\\.`"))?;
@@ -555,9 +570,9 @@ pub(super) fn parse_infix_command_header(input: &str) -> Result<InfixCommandHead
     let chain = parse_chain(chain_text)?;
     rest = remaining;
 
-    let (head_args, remaining) = parse_curly_heading_args(rest)?;
+    let (head_args, remaining) = parse_curly_heading_args_with_options(rest, allow_placeholders)?;
     rest = remaining;
-    let (tail, remaining) = parse_command_header_tail(rest)?;
+    let (tail, remaining) = parse_command_header_tail_with_options(rest, allow_placeholders)?;
     if !remaining.trim().is_empty() {
         return Err(ParseError::custom(
             "unexpected trailing text after infix command header",
@@ -809,8 +824,22 @@ pub(super) fn parse_refined_tail(input: &str) -> Result<(RefinedTail, &str), Par
 /// Header argument groups contain forms/declarations because command headings
 /// define arity and placeholder names, not concrete use-site expressions.
 pub(super) fn parse_curly_heading_args(
-    mut input: &str,
+    input: &str,
 ) -> Result<(Vec<CurlyHeadingArgs>, &str), ParseError> {
+    parse_curly_heading_args_with_options(input, false)
+}
+
+fn parse_curly_heading_args_with_options(
+    mut input: &str,
+    allow_placeholders: bool,
+) -> Result<(Vec<CurlyHeadingArgs>, &str), ParseError> {
+    let parse_item = |item: &str| {
+        if allow_placeholders {
+            parse_heading_form_or_placeholder(item)
+        } else {
+            parse_form_or_declaration(item)
+        }
+    };
     let mut args = Vec::new();
     while input.trim_start().starts_with('{') {
         input = input.trim_start();
@@ -832,11 +861,18 @@ pub(super) fn parse_curly_heading_args(
                 }
                 let mut forms = Vec::with_capacity(leading.len());
                 for item in leading {
-                    forms.push(parse_form_or_declaration(item)?);
+                    forms.push(parse_item(item)?);
                 }
                 (forms, Some(variadic))
             } else {
-                (parse_form_list(inside)?, None)
+                let forms = raw_items
+                    .into_iter()
+                    .map(parse_item)
+                    .collect::<Result<Vec<_>, _>>()?;
+                if forms.is_empty() {
+                    return Err(ParseError::custom("expected at least one form"));
+                }
+                (forms, None)
             }
         } else {
             (parse_form_list(inside)?, None)
@@ -880,7 +916,14 @@ pub(super) fn parse_paren_heading_args(
 /// punctuation like `:to` from being accepted without the argument shape that
 /// gives the part semantic content.
 pub(super) fn parse_command_header_tail(
+    input: &str,
+) -> Result<(Vec<CommandHeaderTailPart>, &str), ParseError> {
+    parse_command_header_tail_with_options(input, false)
+}
+
+fn parse_command_header_tail_with_options(
     mut input: &str,
+    allow_placeholders: bool,
 ) -> Result<(Vec<CommandHeaderTailPart>, &str), ParseError> {
     let mut parts = Vec::new();
     loop {
@@ -896,7 +939,7 @@ pub(super) fn parse_command_header_tail(
         };
         let (chain_text, rest) = split_prefix_by_delimiters(tail_body, &['{']);
         let chain = parse_chain(chain_text)?;
-        let (args, remaining) = parse_curly_heading_args(rest)?;
+        let (args, remaining) = parse_curly_heading_args_with_options(rest, allow_placeholders)?;
         if args.is_empty() {
             return Err(ParseError::custom(
                 "header tail parts require at least one `{...}` argument list",
@@ -1721,34 +1764,27 @@ pub fn parse_expression_alias(input: &str) -> Result<ExpressionAlias, ParseError
     let expression = parse_expression(input[index + arrow_len..].trim())?;
 
     let lhs = if find_top_level_substring(lhs_text, "\\.").is_some() {
-        let header = parse_infix_command_header(lhs_text)?;
+        let header = parse_infix_command_header_with_options(lhs_text, true)?;
         reject_optional_header_tails(&CommandHeader::Infix(header.clone()))?;
         ExpressionAliasLhs::InfixCommand(header)
     } else if lhs_text.starts_with('\\') {
-        match parse_command_header(lhs_text)? {
-            CommandHeader::Command(header) => {
-                reject_optional_header_tails(&CommandHeader::Command(header.clone()))?;
-                ExpressionAliasLhs::Command(header)
-            }
-            CommandHeader::Infix(header) => {
-                reject_optional_header_tails(&CommandHeader::Infix(header.clone()))?;
-                ExpressionAliasLhs::InfixCommand(header)
-            }
-            CommandHeader::InfixSpec(_) => {
-                return Err(ParseError::custom(
-                    "spec-infix headers are not valid expression alias lhs values",
-                ));
-            }
-            CommandHeader::Refined(_) => {
-                return Err(ParseError::custom(
-                    "refined command headers are not valid expression alias lhs values",
-                ));
-            }
+        if lhs_text.starts_with("\\:") || find_top_level_substring(lhs_text, "\\:").is_some() {
+            return Err(ParseError::custom(
+                "spec-infix headers are not valid expression alias lhs values",
+            ));
         }
+        if contains_top_level(lhs_text, "::") {
+            return Err(ParseError::custom(
+                "refined command headers are not valid expression alias lhs values",
+            ));
+        }
+        let header = parse_simple_command_header_with_options(lhs_text, true)?;
+        reject_optional_header_tails(&CommandHeader::Command(header.clone()))?;
+        ExpressionAliasLhs::Command(header)
     } else if let Some(member) = parse_member_alias_lhs(lhs_text) {
         ExpressionAliasLhs::Member(member?)
     } else {
-        ExpressionAliasLhs::Form(parse_form_or_declaration(lhs_text)?)
+        ExpressionAliasLhs::Form(parse_alias_form_lhs(lhs_text)?)
     };
 
     Ok(ExpressionAlias {
@@ -4413,6 +4449,230 @@ fn parse_member_alias_lhs(input: &str) -> Option<Result<MemberAliasLhs, ParseErr
         member: member.to_owned(),
         arguments,
     }))
+}
+
+/// Parses the form left-hand side of an expression alias.
+///
+/// In addition to everything accepted by [`parse_form_or_declaration`] (such as
+/// `e`, `f(x_)`, `x_ - y_`, `-x_`, `x_ |op`), expression aliases also allow
+/// plain parameter names without trailing underscores in operator and function
+/// forms (such as `A - B`, `x |op| y`, `-x`, `x |op`, and `f(x)`).
+fn parse_alias_form_lhs(input: &str) -> Result<FormOrDeclaration, ParseError> {
+    if let Some(form) = parse_alias_operator_or_function_lhs(input) {
+        return Ok(form);
+    }
+    parse_form_or_declaration(input)
+}
+
+fn parse_alias_operator_or_function_lhs(input: &str) -> Option<FormOrDeclaration> {
+    let tokens = Lexer::new(input)
+        .collect::<Result<Vec<(usize, Token, usize)>, _>>()
+        .ok()?;
+    let span = span_all(input);
+
+    match tokens.as_slice() {
+        [(l_start, l_tok, l_end), (op_start, op_tok, op_end), (r_start, r_tok, r_end)] => {
+            let left = alias_parameter_from_token(*l_start, l_tok, *l_end)?;
+            let operator = alias_infix_operator_from_token(*op_start, op_tok, *op_end)?;
+            let right = alias_parameter_from_token(*r_start, r_tok, *r_end)?;
+            Some(FormOrDeclaration::new(
+                span,
+                FormOrDeclarationKind::InfixOperator {
+                    left,
+                    operator,
+                    right,
+                },
+            ))
+        }
+        [
+            (l_start, l_tok, l_end),
+            (b_start, Token::LBracket, _),
+            (op_start, op_tok, op_end),
+            (_, Token::RBracket, b_end),
+            (r_start, r_tok, r_end),
+        ] => {
+            let left = alias_parameter_from_token(*l_start, l_tok, *l_end)?;
+            let inner = alias_any_operator_from_token(*op_start, op_tok, *op_end)?;
+            let right = alias_parameter_from_token(*r_start, r_tok, *r_end)?;
+            Some(FormOrDeclaration::new(
+                span,
+                FormOrDeclarationKind::InfixOperator {
+                    left,
+                    operator: Operator::new(Span::new(*b_start, *b_end), format!("[{}]", inner.text)),
+                    right,
+                },
+            ))
+        }
+        [(first_start, first_tok, first_end), (second_start, second_tok, second_end)] => {
+            if let Some(operator) = alias_prefix_operator_from_token(*first_start, first_tok, *first_end)
+                && let Some(placeholder) =
+                    alias_parameter_from_token(*second_start, second_tok, *second_end)
+            {
+                Some(FormOrDeclaration::new(
+                    span,
+                    FormOrDeclarationKind::PrefixOperator {
+                        operator,
+                        placeholder,
+                    },
+                ))
+            } else if let Some(placeholder) =
+                alias_parameter_from_token(*first_start, first_tok, *first_end)
+                && let Some(operator) =
+                    alias_postfix_operator_from_token(*second_start, second_tok, *second_end)
+            {
+                Some(FormOrDeclaration::new(
+                    span,
+                    FormOrDeclarationKind::PostfixOperator {
+                        placeholder,
+                        operator,
+                    },
+                ))
+            } else {
+                None
+            }
+        }
+        [(f_start, Token::Name(name), _), (_, Token::LParen, _), middle @ .., (_, Token::RParen, r_end)]
+            if !middle.is_empty() =>
+        {
+            if is_numeric_alias_token(name) {
+                return None;
+            }
+            let mut placeholders = Vec::new();
+            let mut expect_param = true;
+            for (start, token, end) in middle {
+                if expect_param {
+                    placeholders.push(alias_parameter_from_token(*start, token, *end)?);
+                    expect_param = false;
+                } else if matches!(token, Token::Comma) {
+                    expect_param = true;
+                } else {
+                    return None;
+                }
+            }
+            if expect_param {
+                return None;
+            }
+            Some(FormOrDeclaration::new(
+                span,
+                FormOrDeclarationKind::FunctionDeclaration {
+                    name: None,
+                    form: FunctionForm {
+                        span: Span::new(*f_start, *r_end),
+                        name: name.clone(),
+                        magnetic_placeholder: None,
+                        placeholders,
+                        variadic_parameter: None,
+                    },
+                },
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn is_numeric_alias_token(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|ch| ch.is_ascii_digit())
+}
+
+fn alias_parameter_from_token(start: usize, token: &Token, end: usize) -> Option<Placeholder> {
+    match token {
+        Token::Placeholder(name) => Some(Placeholder::new(Span::new(start, end), name.clone())),
+        Token::Name(name) if !name.starts_with('`') && !is_numeric_alias_token(name) => {
+            Some(Placeholder::new(Span::new(start, end), name.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn alias_any_operator_from_token(start: usize, token: &Token, end: usize) -> Option<Operator> {
+    let span = Span::new(start, end);
+    match token {
+        Token::SpecialOperator(op) => Some(Operator::new(span, op.clone())),
+        Token::Plus => Some(Operator::new(span, "+")),
+        Token::Minus => Some(Operator::new(span, "-")),
+        Token::Star => Some(Operator::new(span, "*")),
+        Token::Slash => Some(Operator::new(span, "/")),
+        Token::Equals => Some(Operator::new(span, "=")),
+        Token::Caret => Some(Operator::new(span, "^")),
+        _ => None,
+    }
+}
+
+fn alias_infix_operator_from_token(start: usize, token: &Token, end: usize) -> Option<Operator> {
+    if let Some(operator) = alias_any_operator_from_token(start, token, end) {
+        return Some(operator);
+    }
+    let span = Span::new(start, end);
+    match token {
+        Token::NamedOperator(name) => {
+            Some(Operator::with_kind(span, name.clone(), NamedOperatorKind::Plain))
+        }
+        Token::LeftNamedOperator(name) => Some(Operator::with_kind(
+            span,
+            name.clone(),
+            NamedOperatorKind::LeftColon,
+        )),
+        Token::RightNamedOperator(name) => Some(Operator::with_kind(
+            span,
+            name.clone(),
+            NamedOperatorKind::RightColon,
+        )),
+        Token::BothNamedOperator(name) => Some(Operator::with_kind(
+            span,
+            name.clone(),
+            NamedOperatorKind::BothColon,
+        )),
+        Token::LeftPlus => Some(Operator::with_kind(span, "+", NamedOperatorKind::LeftColon)),
+        Token::RightPlus => Some(Operator::with_kind(span, "+", NamedOperatorKind::RightColon)),
+        Token::BothPlus => Some(Operator::with_kind(span, "+", NamedOperatorKind::BothColon)),
+        Token::LeftMinus => Some(Operator::with_kind(span, "-", NamedOperatorKind::LeftColon)),
+        Token::RightMinus => Some(Operator::with_kind(span, "-", NamedOperatorKind::RightColon)),
+        Token::BothMinus => Some(Operator::with_kind(span, "-", NamedOperatorKind::BothColon)),
+        Token::LeftStar => Some(Operator::with_kind(span, "*", NamedOperatorKind::LeftColon)),
+        Token::RightStar => Some(Operator::with_kind(span, "*", NamedOperatorKind::RightColon)),
+        Token::BothStar => Some(Operator::with_kind(span, "*", NamedOperatorKind::BothColon)),
+        Token::LeftCaret => Some(Operator::with_kind(span, "^", NamedOperatorKind::LeftColon)),
+        Token::RightCaret => Some(Operator::with_kind(span, "^", NamedOperatorKind::RightColon)),
+        Token::BothCaret => Some(Operator::with_kind(span, "^", NamedOperatorKind::BothColon)),
+        Token::LeftSpecialOperator(op) => Some(Operator::with_kind(
+            span,
+            op.clone(),
+            NamedOperatorKind::LeftColon,
+        )),
+        Token::RightSpecialOperator(op) => Some(Operator::with_kind(
+            span,
+            op.clone(),
+            NamedOperatorKind::RightColon,
+        )),
+        Token::BothSpecialOperator(op) => Some(Operator::with_kind(
+            span,
+            op.clone(),
+            NamedOperatorKind::BothColon,
+        )),
+        _ => None,
+    }
+}
+
+fn alias_prefix_operator_from_token(start: usize, token: &Token, end: usize) -> Option<Operator> {
+    if let Some(operator) = alias_any_operator_from_token(start, token, end) {
+        return Some(operator);
+    }
+    match token {
+        Token::PrefixNamedOperator(name) => Some(Operator::new(Span::new(start, end), name.clone())),
+        _ => None,
+    }
+}
+
+fn alias_postfix_operator_from_token(start: usize, token: &Token, end: usize) -> Option<Operator> {
+    if let Some(operator) = alias_any_operator_from_token(start, token, end) {
+        return Some(operator);
+    }
+    match token {
+        Token::PostfixNamedOperator(name) => {
+            Some(Operator::new(Span::new(start, end), name.clone()))
+        }
+        _ => None,
+    }
 }
 
 fn reject_optional_header_tails(header: &CommandHeader) -> Result<(), ParseError> {
@@ -7342,6 +7602,95 @@ mod tests {
             infix_alias.lhs,
             ExpressionAliasLhs::InfixCommand(_)
         ));
+    }
+
+    #[test]
+    fn parses_expression_aliases_for_infix_operators_and_plain_parameters() {
+        let minus = parse_expression_alias(r#"A - B :=> A \.set.minus./ B"#)
+            .expect("expected plain infix operator alias");
+        assert!(matches!(
+            minus.lhs,
+            ExpressionAliasLhs::Form(FormOrDeclaration {
+                kind: FormOrDeclarationKind::InfixOperator {
+                    ref left,
+                    ref operator,
+                    ref right,
+                },
+                ..
+            }) if left.name == "A" && operator.text == "-" && right.name == "B"
+        ));
+
+        let placeholder_minus = parse_expression_alias(r#"x_ - y_ :=> x_ \.set.minus./ y_"#)
+            .expect("expected placeholder infix operator alias");
+        assert!(matches!(
+            placeholder_minus.lhs,
+            ExpressionAliasLhs::Form(FormOrDeclaration {
+                kind: FormOrDeclarationKind::InfixOperator {
+                    ref left,
+                    ref operator,
+                    ref right,
+                },
+                ..
+            }) if left.name == "x" && operator.text == "-" && right.name == "y"
+        ));
+
+        let named_op = parse_expression_alias(r#"x |op| y :=> \combine{x, y}"#)
+            .expect("expected named infix operator alias");
+        assert!(matches!(
+            named_op.lhs,
+            ExpressionAliasLhs::Form(FormOrDeclaration {
+                kind: FormOrDeclarationKind::InfixOperator { ref operator, .. },
+                ..
+            }) if operator.text == "op"
+        ));
+
+        let prefix = parse_expression_alias(r#"-x :=> \neg{x}"#)
+            .expect("expected plain prefix operator alias");
+        assert!(matches!(
+            prefix.lhs,
+            ExpressionAliasLhs::Form(FormOrDeclaration {
+                kind: FormOrDeclarationKind::PrefixOperator {
+                    ref operator,
+                    ref placeholder,
+                },
+                ..
+            }) if operator.text == "-" && placeholder.name == "x"
+        ));
+
+        let postfix = parse_expression_alias(r#"x |inv :=> \inv{x}"#)
+            .expect("expected plain postfix operator alias");
+        assert!(matches!(
+            postfix.lhs,
+            ExpressionAliasLhs::Form(FormOrDeclaration {
+                kind: FormOrDeclarationKind::PostfixOperator {
+                    ref placeholder,
+                    ref operator,
+                },
+                ..
+            }) if placeholder.name == "x" && operator.text == "inv"
+        ));
+
+        let plain_fn = parse_expression_alias(r#"f(x, y) :=> x + y"#)
+            .expect("expected plain function alias");
+        assert!(matches!(
+            plain_fn.lhs,
+            ExpressionAliasLhs::Form(FormOrDeclaration {
+                kind: FormOrDeclarationKind::FunctionDeclaration { name: None, ref form },
+                ..
+            }) if form.name == "f" && form.placeholders.len() == 2
+        ));
+
+        let infix_cmd = parse_expression_alias(r#"A \.cup./ B :=> A \.set.union./ B"#)
+            .expect("expected infix command alias");
+        assert!(matches!(infix_cmd.lhs, ExpressionAliasLhs::InfixCommand(_)));
+
+        let cmd_plain = parse_expression_alias(r#"\foo{x} :=> \bar{x}"#)
+            .expect("expected plain command alias");
+        assert!(matches!(cmd_plain.lhs, ExpressionAliasLhs::Command(_)));
+
+        let cmd_placeholder = parse_expression_alias(r#"\f{x_} :=> \function.value{f, x_}"#)
+            .expect("expected placeholder command alias");
+        assert!(matches!(cmd_placeholder.lhs, ExpressionAliasLhs::Command(_)));
     }
 
     #[test]

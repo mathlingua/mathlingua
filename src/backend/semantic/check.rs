@@ -1006,4 +1006,395 @@ Id: "33333333-3333-4333-8333-333333333333"
             "expected undefined `$missing.entry` diagnostic, got {messages:#?}"
         );
     }
+
+    #[test]
+    fn item_local_aliases_support_infix_operators_commands_and_global_overrides() {
+        let source = r#"[\set]
+Declares: S
+Appendix:
+. called: "set"
+Id: "11111111-1111-4111-8111-111111111111"
+
+
+[\number]
+Declares: n
+Appendix:
+. called: "number"
+Id: "11111111-1111-4111-8111-111111111112"
+
+
+[a \.num.minus./ b]
+Defines: c is \number
+when: a, b is \number
+Appendix:
+. called: "difference"
+Id: "11111111-1111-4111-8111-111111111113"
+
+
+[x_ - y_]
+Disambiguates:
+when: x_, y_ is \number
+to: x_ \.num.minus./ y_
+Id: "11111111-1111-4111-8111-111111111114"
+
+
+[A \.set.minus./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. called: "set minus"
+Id: "11111111-1111-4111-8111-111111111115"
+
+
+[A \.set.union./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. called: "set union"
+Id: "11111111-1111-4111-8111-111111111116"
+
+
+[A \.set.intersect./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. called: "set intersect"
+Id: "11111111-1111-4111-8111-111111111117"
+
+
+[A \.cap./ B]
+Defines: C is \number
+when: A, B is \number
+Appendix:
+. called: "numeric cap"
+Id: "11111111-1111-4111-8111-111111111118"
+
+
+[\combine{x, y}]
+Defines: z is \set
+when: x, y is \set
+Appendix:
+. called: "combine"
+Id: "11111111-1111-4111-8111-111111111119"
+
+
+[\comp{x}]
+Defines: z is \set
+when: x is \set
+Appendix:
+. called: "complement"
+Id: "11111111-1111-4111-8111-111111111120"
+
+
+[\de.morgans.laws]
+Theorem:
+given: A, B, C is \set
+then:
+. A - (B \.cup./ C) = (A - B) \.cap./ (A - C)
+. A - (B \.cap./ C) = (A - B) \.cup./ (A - C)
+. (A - B) - C = A |op| (B |op| C)
+. -A = A |inv
+. f(A) = \foo{A}
+. \my.cap{A, B} = A \.cap./ B
+Appendix:
+. aliases:
+  . alias: A - B :=> A \.set.minus./ B
+  . alias: A \.cup./ B :=> A \.set.union./ B
+  . alias: A \.cap./ B :=> A \.set.intersect./ B
+  . alias: x |op| y :=> \combine{x, y}
+  . alias: -x :=> \comp{x}
+  . alias: x |inv :=> \comp{x}
+  . alias: f(x) :=> \comp{x}
+  . alias: \foo{x} :=> \comp{x}
+  . alias: \my.cap{x_, y_} :=> x_ \.cap./ y_
+Id: "11111111-1111-4111-8111-111111111121"
+"#;
+        let file = parsed_file("aliases.mlg", source);
+        let mut log = EventLog::new();
+        check_documents(&[file], &mut log);
+        assert!(!log.has_errors(), "{:#?}", log.events());
+    }
+
+    #[test]
+    fn item_local_aliases_reject_conflicts_with_item_definitions_and_duplicates() {
+        let base_defs = r#"[\set]
+Declares: S
+Appendix:
+. called: "set"
+Id: "11111111-1111-4111-8111-111111111101"
+
+
+[A \.set.minus./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. called: "set minus"
+Id: "11111111-1111-4111-8111-111111111102"
+
+
+[\group]
+Declares: G ::= (X, -, e)
+specifies:
+. X is \set
+. - is (_ is \set, _ is \set) -> (_ is \set)
+. e is \set
+Appendix:
+. called: "group"
+Id: "11111111-1111-4111-8111-111111111103"
+
+
+[\id{x}]
+Defines: y is \set
+when: x is \set
+Appendix:
+. called: "identity"
+Id: "11111111-1111-4111-8111-111111111104"
+"#;
+
+        let check_conflict = |snippet: &str, expected_substring: &str| {
+            let full = format!("{base_defs}\n\n{snippet}");
+            let file = parsed_file("conflict.mlg", &full);
+            let mut log = EventLog::new();
+            check_documents(&[file], &mut log);
+            let messages: Vec<&str> = log
+                .events()
+                .iter()
+                .filter_map(|e| e.as_message())
+                .map(|m| m.message.as_str())
+                .collect();
+            assert!(
+                messages.iter().any(|m| m.contains(expected_substring)),
+                "expected diagnostic containing `{expected_substring}`, got {messages:#?}\nfor:\n{snippet}"
+            );
+        };
+
+        // 1. Name alias conflicts with `given:` symbol.
+        check_conflict(
+            r#"Theorem:
+given: e, A is \set
+then: e = A
+Appendix:
+. aliases:
+  . alias: e :=> A
+Id: "22222222-2222-4222-8222-222222222201"
+"#,
+            "Alias `e` conflicts with `e` defined in this item",
+        );
+
+        // 2. Function alias conflicts with `given:` symbol.
+        check_conflict(
+            r#"Theorem:
+given:
+. A is \set
+. f(x_) is (_ is \set) -> (_ is \set)
+then: f(A) = A
+Appendix:
+. aliases:
+  . alias: f(x_) :=> \id{x_}
+Id: "22222222-2222-4222-8222-222222222202"
+"#,
+            "Alias `f` conflicts with `f` defined in this item",
+        );
+
+        // 3. Operator alias conflicts with destructured operator `-` in `given:`.
+        check_conflict(
+            r#"Theorem:
+given:
+. G ::= (X, -, e) is \group
+. A, B is \set
+then: A - B = A
+Appendix:
+. aliases:
+  . alias: A - B :=> A \.set.minus./ B
+Id: "22222222-2222-4222-8222-222222222203"
+"#,
+            "Alias operator `-` conflicts with `-` defined in this item",
+        );
+
+        // 4. Name alias conflicts with nested `forAll:` binder inside the item.
+        check_conflict(
+            r#"Theorem:
+given: A is \set
+then:
+. forAll: e is \set
+  then: e = e
+Appendix:
+. aliases:
+  . alias: e :=> A
+Id: "22222222-2222-4222-8222-222222222204"
+"#,
+            "Alias `e` conflicts with `e` defined in this item",
+        );
+
+        // 5. Command alias conflicts with the top-level item's own heading.
+        check_conflict(
+            r#"[\foo{A}]
+Defines: B := \id{A}
+when: A is \set
+Appendix:
+. called: "foo"
+. aliases:
+  . alias: \foo{x} :=> \id{x}
+Id: "22222222-2222-4222-8222-222222222205"
+"#,
+            "Alias command `\\foo` conflicts with this item's heading `\\foo`",
+        );
+
+        // 6. Duplicate alias in the same `aliases:` section.
+        check_conflict(
+            r#"Theorem:
+given: A, B is \set
+then: A - B = A - B
+Appendix:
+. aliases:
+  . alias: A - B :=> A \.set.minus./ B
+  . alias: x - y :=> x \.set.minus./ y
+Id: "22222222-2222-4222-8222-222222222206"
+"#,
+            "Duplicate alias for",
+        );
+
+        // 7. Duplicate parameter name on the LHS of a single alias.
+        check_conflict(
+            r#"Theorem:
+given: A, B is \set
+then: A - B = A - B
+Appendix:
+. aliases:
+  . alias: A - A :=> A \.set.minus./ A
+Id: "22222222-2222-4222-8222-222222222207"
+"#,
+            "Duplicate parameter `A` in alias",
+        );
+
+        // 8. Alias conflict with a symbol introduced inside `Proof:` prose.
+        check_conflict(
+            r#"Theorem:
+given: A is \set
+then: A = A
+Proof:
+. "Let {.e is \set.}."
+Appendix:
+. aliases:
+  . alias: e :=> A
+Id: "22222222-2222-4222-8222-222222222208"
+"#,
+            "conflicts with `e`",
+        );
+
+        // 9. Operator alias conflicts with `Disambiguates:` heading operator.
+        check_conflict(
+            r#"[x_ - y_]
+Disambiguates:
+when: x_, y_ is \set
+to: x_ \.set.minus./ y_
+Appendix:
+. aliases:
+  . alias: A - B :=> A \.set.minus./ B
+Id: "22222222-2222-4222-8222-222222222209"
+"#,
+            "Alias operator `-` conflicts with `-` defined in this item",
+        );
+    }
+
+    #[test]
+    fn item_local_aliases_propagate_type_errors_and_terminate_on_self_override() {
+        let defs = r#"[\set]
+Declares: S
+Appendix:
+. called: "set"
+Id: "11111111-1111-4111-8111-111111111101"
+
+
+[\number]
+Declares: n
+Appendix:
+. called: "number"
+Id: "11111111-1111-4111-8111-111111111102"
+
+
+[A \.set.minus./ B]
+Defines: C is \set
+when: A, B is \set
+Appendix:
+. called: "set minus"
+Id: "11111111-1111-4111-8111-111111111103"
+
+
+[\pair{x, y}]
+Defines: p is \set
+when: x, y is \set
+Appendix:
+. called: "pair"
+Id: "11111111-1111-4111-8111-111111111104"
+"#;
+
+        // Type mismatch through operator alias (`n` is `\number`, not `\set`).
+        let bad_type = format!(
+            r#"{defs}
+
+Theorem:
+given:
+. A is \set
+. n is \number
+then: A - n = A
+Appendix:
+. aliases:
+  . alias: A - B :=> A \.set.minus./ B
+Id: "22222222-2222-4222-8222-222222222211"
+"#
+        );
+        let mut bad_log = EventLog::new();
+        check_documents(&[parsed_file("bad-type.mlg", &bad_type)], &mut bad_log);
+        assert!(
+            bad_log.has_errors(),
+            "expected type error when passing \\number to set-minus alias"
+        );
+
+        // Self-overriding command alias `\pair{x} :=> \pair{x, A}` terminates cleanly and checks global `\pair{x, y}` on its RHS.
+        let self_override = format!(
+            r#"{defs}
+
+Theorem:
+given: A, B is \set
+then: \pair{{B}} = \pair{{B}}
+Appendix:
+. aliases:
+  . alias: \pair{{x}} :=> \pair{{x, A}}
+Id: "22222222-2222-4222-8222-222222222212"
+"#
+        );
+        let mut self_log = EventLog::new();
+        check_documents(
+            &[parsed_file("self-override.mlg", &self_override)],
+            &mut self_log,
+        );
+        assert!(!self_log.has_errors(), "{:#?}", self_log.events());
+
+        // In the item body, the 1-arg local alias `\pair{x}` overrides global 2-arg `\pair{x, y}`.
+        let wrong_arity = format!(
+            r#"{defs}
+
+Theorem:
+given: A, B is \set
+then: \pair{{B, A}} = \pair{{B}}
+Appendix:
+. aliases:
+  . alias: \pair{{x}} :=> \pair{{x, A}}
+Id: "22222222-2222-4222-8222-222222222213"
+"#
+        );
+        let mut arity_log = EventLog::new();
+        check_documents(
+            &[parsed_file("wrong-arity.mlg", &wrong_arity)],
+            &mut arity_log,
+        );
+        assert!(
+            arity_log.events().iter().any(|e| e
+                .as_message()
+                .is_some_and(|m| m.message.contains("expects argument shape `{1}` but found `{2}`"))),
+            "{:#?}",
+            arity_log.events()
+        );
+    }
 }

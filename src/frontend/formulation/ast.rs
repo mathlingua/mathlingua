@@ -962,7 +962,7 @@ pub struct NamedOperator {
     pub kind: NamedOperatorKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NamedOperatorKind {
     Plain,
     LeftColon,

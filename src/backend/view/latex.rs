@@ -1,4 +1,4 @@
-use super::builder::build_single_group_view;
+use super::builder::{build_single_group_view, scoped_registry_for_group};
 use super::render::{
     RenderRegistry, markdown_code_span_len, math_fragment, render_builtin_command_expression,
     render_command_expression, render_formulation_latex, render_infix_command_expression,
@@ -195,6 +195,8 @@ fn check_group_latex(
     origin: &str,
     seen: &mut HashSet<(PathBuf, usize, usize, String)>,
 ) {
+    let scoped_registry = scoped_registry_for_group(&group.sections, registry);
+    let registry = scoped_registry.as_ref().unwrap_or(registry);
     let group_view = build_single_group_view(group.clone(), String::new(), None, registry);
 
     // 1. Check heading LaTeX
@@ -255,6 +257,9 @@ fn check_section_latex(
     origin: &str,
     seen: &mut HashSet<(PathBuf, usize, usize, String)>,
 ) {
+    let without_local_aliases = (section.label == "aliases" && registry.has_local_aliases())
+        .then(|| registry.without_local_aliases());
+    let registry = without_local_aliases.as_ref().unwrap_or(registry);
     let row = section.metadata.row;
 
     // A. Check inline argument if present

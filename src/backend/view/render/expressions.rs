@@ -2,7 +2,12 @@ use super::*;
 
 pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegistry) -> String {
     match &expression.kind {
-        ExpressionKind::Name(name) => escape_math_identifier(name, registry),
+        ExpressionKind::Name(name) => {
+            if let Some(rendered) = render_local_name_alias(name, registry) {
+                return rendered;
+            }
+            escape_math_identifier(name, registry)
+        }
         // The `?` on an inferred parameter is authoring-only; render the bare name.
         ExpressionKind::InferredName(name) => escape_math_identifier(name, registry),
         ExpressionKind::VariadicSlice(slice) => render_variadic_slice(slice, registry),
@@ -13,6 +18,9 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
         )
         .expect("a variadic assignment always has a slice operand"),
         ExpressionKind::FunctionCall { name, arguments } => {
+            if let Some(rendered) = render_local_function_alias(name, arguments, registry) {
+                return rendered;
+            }
             if let Some(rendered) = render_documented_mapping_call(name, arguments, registry) {
                 return rendered;
             }
@@ -53,6 +61,11 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
         } => {
             let direct = matches!(owner.kind, ExpressionKind::Command(_));
             if !direct
+                && let Some(rendered) = render_local_member_alias(owner, name, arguments, registry)
+            {
+                return rendered;
+            }
+            if !direct
                 && let Some(rendered) = render_provided_member(owner, name, arguments, registry)
             {
                 return rendered;
@@ -71,6 +84,11 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
         }
         ExpressionKind::MemberAccess { owner, name } => {
             let direct = matches!(owner.kind, ExpressionKind::Command(_));
+            if !direct
+                && let Some(rendered) = render_local_member_alias(owner, name, &[], registry)
+            {
+                return rendered;
+            }
             if !direct && let Some(rendered) = render_provided_member(owner, name, &[], registry) {
                 return rendered;
             }
@@ -133,26 +151,41 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
         ExpressionKind::Prefix {
             operator,
             expression,
-        } => match operator {
-            UnaryOperator::Arithmetic(operator) | UnaryOperator::Named(operator) => format!(
-                "{}{}",
-                render_operator_text(&operator.text),
-                render_expression(expression, registry)
-            ),
-        },
+        } => {
+            if let Some(rendered) = render_local_prefix_alias(operator, expression, registry) {
+                return rendered;
+            }
+            match operator {
+                UnaryOperator::Arithmetic(operator) | UnaryOperator::Named(operator) => format!(
+                    "{}{}",
+                    render_operator_text(&operator.text),
+                    render_expression(expression, registry)
+                ),
+            }
+        }
         ExpressionKind::Postfix {
             expression,
             operator,
-        } => format!(
-            "{}{}",
-            render_expression(expression, registry),
-            render_operator_text(&operator.text)
-        ),
+        } => {
+            if let Some(rendered) = render_local_postfix_alias(expression, operator, registry) {
+                return rendered;
+            }
+            format!(
+                "{}{}",
+                render_expression(expression, registry),
+                render_operator_text(&operator.text)
+            )
+        }
         ExpressionKind::Binary {
             left,
             operator,
             right,
-        } => render_expression_relation(left, &render_binary_operator(operator), right, registry),
+        } => {
+            if let Some(rendered) = render_local_binary_alias(left, operator, right, registry) {
+                return rendered;
+            }
+            render_expression_relation(left, &render_binary_operator(operator), right, registry)
+        }
         ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
             render_spec_statement(statement, registry)
         }
@@ -640,7 +673,8 @@ pub(super) fn render_spec_statement(
     registry: &RenderRegistry,
 ) -> String {
     let operator = render_quoted_operator(&statement.operator);
-    let target = escape_math_identifier(&statement.name, registry);
+    let target = render_local_name_alias(&statement.name, registry)
+        .unwrap_or_else(|| escape_math_identifier(&statement.name, registry));
     render_subject_relation(&statement.subject, &operator, &target, registry)
 }
 

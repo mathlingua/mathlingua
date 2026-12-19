@@ -108,16 +108,18 @@ pub(in crate::backend::semantic) fn walk_optional_requires(
     }
 }
 
-pub(in crate::backend::semantic) fn walk_optional_aliases(
-    section: &Option<AliasesSection>,
+/// Walks only the right-hand side (expansion target) of an item-local
+/// `Appendix: . aliases:` entry. The left-hand side defines a local alias rather
+/// than referencing a global command signature.
+pub(in crate::backend::semantic) fn walk_local_alias_rhs(
+    kind: &AliasKind,
     visit: &mut impl FnMut(&SignatureShape),
 ) {
-    if let Some(section) = section {
-        for item in &section.arguments {
-            match item {
-                AliasItem::Alias(group) => walk_alias_kind(&group.alias.argument, visit),
-            }
+    match kind {
+        AliasKind::Expression(alias) => {
+            walk_expression(&alias.expression, visit);
         }
+        AliasKind::SpecOperator(alias) => walk_spec_operator_alias_target(&alias.target, visit),
     }
 }
 

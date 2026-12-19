@@ -297,12 +297,11 @@ struct TypeContext {
     justifications: Rc<HashMap<String, HaveGroup>>,
     /// Labels declared in the enclosing group's `References:` section.
     reference_labels: Rc<HashSet<String>>,
-    /// Item-local expression aliases available while checking prose. The
-    /// theorem stores `Aliases:` after `Proof:`, but both belong to the same
-    /// structural item, so source order must not hide these aliases from proof
-    /// fragments.
+    /// Item-local expression aliases from `Appendix: . aliases:`. These apply
+    /// across the entire enclosing top-level item (including clauses and prose)
+    /// and override global scope while conflicting with symbols/commands defined
+    /// inside the item itself.
     local_expression_aliases: Rc<Vec<ExpressionAlias>>,
-    active_local_aliases: Vec<String>,
 }
 
 impl TypeContext {
@@ -458,13 +457,8 @@ impl TypeContext {
         self.local_expression_aliases = Rc::new(aliases);
     }
 
-    fn activate_local_alias(&self, key: String) -> Option<Self> {
-        if self.active_local_aliases.contains(&key) {
-            return None;
-        }
-        let mut child = self.clone();
-        child.active_local_aliases.push(key);
-        Some(child)
+    fn clear_local_expression_aliases(&mut self) {
+        self.local_expression_aliases = Rc::new(Vec::new());
     }
 
     fn justification(&self, label: &str) -> Option<&HaveGroup> {
@@ -831,9 +825,16 @@ fn collect_collection_body(
     let Some(definition) = &group.defines.argument.definition else {
         return;
     };
-    let body = match &definition.kind {
+    let expanded_definition = if let Some(aliases) = group.aliases.as_ref() {
+        let mut ctx = TypeContext::default();
+        ctx.set_local_expression_aliases(local_expression_aliases(Some(aliases)));
+        expand_local_aliases_in_expression(definition, &ctx).0
+    } else {
+        definition.clone()
+    };
+    let body = match &expanded_definition.kind {
         ExpressionKind::Set(set) => Some(set),
-        _ => coercion_expression_set_literal(definition),
+        _ => coercion_expression_set_literal(&expanded_definition),
     };
     if let Some(body) = body {
         registry
@@ -1341,6 +1342,7 @@ fn definition_type_info(
     header_shape: &HeaderShape,
     registry: &SignatureRegistry,
 ) -> Option<DefinitionTypeInfo> {
+    let aliases = top_level_item_aliases(item);
     match item {
         TopLevelItem::Declares(group) => Some(type_info_from_parts(
             header_shape,
@@ -1353,6 +1355,7 @@ fn definition_type_info(
             group.specifies.as_ref(),
             group.extends.as_ref(),
             None,
+            aliases,
             registry,
         )),
         TopLevelItem::Defines(group) => Some(type_info_from_parts(
@@ -1366,6 +1369,7 @@ fn definition_type_info(
             None,
             None,
             group.specifies.as_ref(),
+            aliases,
             registry,
         )),
         TopLevelItem::Realizes(group) => Some(type_info_from_parts(
@@ -1379,6 +1383,7 @@ fn definition_type_info(
             None,
             None,
             group.specifies.as_ref(),
+            aliases,
             registry,
         )),
         TopLevelItem::Refines(group) => Some(type_info_from_parts(
@@ -1392,6 +1397,7 @@ fn definition_type_info(
             None,
             None,
             None,
+            aliases,
             registry,
         )),
         TopLevelItem::States(group) => Some(type_info_from_parts(
@@ -1405,6 +1411,7 @@ fn definition_type_info(
             None,
             None,
             None,
+            aliases,
             registry,
         )),
         TopLevelItem::Axiom(group) => group.heading.as_ref().map(|heading| {
@@ -1419,6 +1426,7 @@ fn definition_type_info(
                 None,
                 None,
                 None,
+                aliases,
                 registry,
             )
         }),
@@ -1434,6 +1442,7 @@ fn definition_type_info(
                 None,
                 None,
                 None,
+                aliases,
                 registry,
             )
         }),
@@ -1449,6 +1458,7 @@ fn definition_type_info(
                 None,
                 None,
                 None,
+                aliases,
                 registry,
             )
         }),
@@ -1464,6 +1474,7 @@ fn definition_type_info(
                 None,
                 None,
                 None,
+                aliases,
                 registry,
             )
         }),
@@ -1478,12 +1489,14 @@ fn definition_type_info(
             None,
             None,
             None,
+            aliases,
             registry,
         )),
         _ => None,
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn type_info_from_parts(
     header_shape: &HeaderShape,
     heading: &CommandHeader,
@@ -1495,10 +1508,12 @@ fn type_info_from_parts(
     declares_specifies: Option<&DeclaresSpecifiesSection>,
     extends: Option<&ExtendsSection>,
     defines_specifies: Option<&DefinesSpecifiesSection>,
+    aliases: Option<&AliasesSection>,
     registry: &SignatureRegistry,
 ) -> DefinitionTypeInfo {
     let described = declares.map(|declares| &declares.argument);
     let mut context = TypeContext::default();
+    context.set_local_expression_aliases(local_expression_aliases(aliases));
     declare_header_symbols(heading, &mut context, registry);
     let using_parameters = collect_using_parameter_names(using);
     let given_parameters = collect_given_parameter_names(given);
@@ -1625,6 +1640,17 @@ fn type_info_from_parts(
     let parameter_destructurings = destructured_parameters(heading, &context);
     let inferred_parameters = collect_inferred_parameter_names(when);
 
+    let defined_value = defines
+        .and_then(|statement| statement.definition.as_ref())
+        .map(|definition| {
+            let expanded = if context.local_expression_aliases.is_empty() {
+                definition.clone()
+            } else {
+                expand_local_aliases_in_expression(definition, &context).0
+            };
+            key_for_expression(&expanded)
+        });
+
     DefinitionTypeInfo {
         signature: header_shape.shape.signature.clone(),
         type_key: header_shape.type_key.clone(),
@@ -1642,9 +1668,7 @@ fn type_info_from_parts(
         outputs,
         substitutions: context.substitutions,
         defined_subject: defines.map(|statement| primary_subject_key(&statement.subject)),
-        defined_value: defines
-            .and_then(|statement| statement.definition.as_ref())
-            .map(|definition| key_for_expression(definition)),
+        defined_value,
         described: described.map(described_target_subject_key),
         described_subject_shape,
         described_expansion_shape,
@@ -2302,6 +2326,7 @@ fn collect_provided_symbol_rules(
         return;
     };
 
+    let item_aliases = local_expression_aliases(top_level_item_aliases(item));
     for capability in capability_aliases(item) {
         let AliasKind::Expression(alias) = capability.alias else {
             continue;
@@ -2309,13 +2334,21 @@ fn collect_provided_symbol_rules(
         let Some((key, parameters)) = provided_symbol_key_and_parameters(&alias.lhs) else {
             continue;
         };
+        let target = if item_aliases.is_empty() {
+            alias.expression.clone()
+        } else {
+            let mut ctx = TypeContext::default();
+            ctx.set_local_expression_aliases(item_aliases.clone());
+            declare_expression_alias_lhs(&alias.lhs, &mut ctx);
+            expand_local_aliases_in_expression(&alias.expression, &ctx).0
+        };
         registry.provided_symbols.push(ProvidedSymbolRule {
             owner_signature: info.signature.clone(),
             owner_subject: described.clone(),
             source_subject: capability.source_subject,
             key,
             parameters,
-            target: alias.expression.clone(),
+            target,
         });
     }
 }
@@ -3370,11 +3403,15 @@ fn check_scoped_theorem_reference(
 
 fn check_disallowed_theorem_like_in_math_fragment(
     shape: &SignatureShape,
+    context: &TypeContext,
     row: usize,
     path: &Path,
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
+    if has_local_command_alias(&shape.signature, context) {
+        return;
+    }
     let resolved = resolve_definition_signature(shape, registry).ok().flatten();
     let Some(signature) = resolved else {
         return;
@@ -3447,8 +3484,11 @@ fn check_scoped_text_fragment(
             || statement.expansion.is_some())
     {
         walk_declaration_statement(&statement, &mut |shape| {
-            check_disallowed_theorem_like_in_math_fragment(shape, row, path, registry, event_log);
+            check_disallowed_theorem_like_in_math_fragment(
+                shape, context, row, path, registry, event_log,
+            );
         });
+        validate_prose_declaration_against_local_aliases(&statement, context, path, row, event_log);
         let mut locator = SourceLocator::for_text_fragment(source, row);
         introduce_declaration_statement_symbols(&statement, context, path, &mut locator, event_log);
         assume_declaration_statement(&statement, context, path, &mut locator, registry, event_log);
@@ -3459,7 +3499,7 @@ fn check_scoped_text_fragment(
         Ok(expression) => {
             walk_expression(&expression, &mut |shape| {
                 check_disallowed_theorem_like_in_math_fragment(
-                    shape, row, path, registry, event_log,
+                    shape, context, row, path, registry, event_log,
                 );
             });
             let mut locator = SourceLocator::for_text_fragment(source, row);
@@ -3683,10 +3723,21 @@ fn validate_top_level_item_types(
     base_context.set_justifications(build_justification_map(
         &top_level_item_justification(item).cloned(),
     ));
+    let item_aliases = top_level_item_aliases(item);
+    let item_heading_commands = collect_item_defined_commands(item);
+    base_context.set_local_expression_aliases(
+        local_expression_aliases(item_aliases)
+            .into_iter()
+            .filter(|alias| {
+                !local_alias_command_signature_of(&alias.lhs)
+                    .is_some_and(|sig| item_heading_commands.contains(&sig))
+            })
+            .collect(),
+    );
 
     match item {
         TopLevelItem::Disambiguates(group) => {
-            validate_disambiguates(group, path, locator, registry, event_log);
+            validate_disambiguates(group, &base_context, path, locator, registry, event_log);
             check_proto_group_scoped_text(
                 proto_group,
                 &base_context,
@@ -4334,6 +4385,7 @@ fn validate_top_level_item_types(
             event_log,
         ),
     }
+    validate_top_level_item_aliases(item, item_aliases, path, locator, event_log);
 }
 
 /// Enforces the one-definition-or-specification rule within every local list:
@@ -5796,13 +5848,14 @@ fn validate_refined_spec_infix_header(
 
 fn validate_disambiguates(
     group: &DisambiguatesGroup,
+    base_context: &TypeContext,
     path: &Path,
     locator: &mut SourceLocator<'_>,
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
     for branch in &group.branches {
-        let mut context = TypeContext::default();
+        let mut context = base_context.clone();
         context.defer_unresolved_provided_symbols = true;
         declare_form_or_declaration(&group.heading, &mut context);
         for clause in &branch.when.arguments {
@@ -5819,7 +5872,7 @@ fn validate_disambiguates(
     }
 
     if let Some(else_) = &group.else_ {
-        let mut context = TypeContext::default();
+        let mut context = base_context.clone();
         context.defer_unresolved_provided_symbols = true;
         declare_form_or_declaration(&group.heading, &mut context);
         check_expression(
@@ -6058,10 +6111,13 @@ fn validate_theorem_like(
         }
     }
 
-    // The prose inherits the theorem introduction, but not names bound only
-    // inside an existential (or another nested clause) in the conclusion.
+    // The prose inherits the theorem introduction (and item-local aliases from
+    // `base_context`), but not names bound only inside an existential (or
+    // another nested clause) in the conclusion.
     let mut prose_context = context.clone();
-    prose_context.set_local_expression_aliases(local_expression_aliases(sections.aliases));
+    if prose_context.local_expression_aliases.is_empty() {
+        prose_context.set_local_expression_aliases(local_expression_aliases(sections.aliases));
+    }
     check_proto_group_scoped_text(
         sections.proto_group,
         &prose_context,
@@ -7385,6 +7441,14 @@ fn asserted_fact_from_expression(
     expression: &Expression,
     context: &TypeContext,
 ) -> Option<TypeFact> {
+    if !context.local_expression_aliases.is_empty() {
+        let (expanded, _) = expand_local_aliases_in_expression(expression, context);
+        if expanded != *expression {
+            let mut child = context.clone();
+            child.clear_local_expression_aliases();
+            return asserted_fact_from_expression(&expanded, &child);
+        }
+    }
     match &expression.kind {
         ExpressionKind::Grouped { expression, .. }
         | ExpressionKind::Labeled { expression, .. } => {
@@ -12073,7 +12137,7 @@ fn assume_declaration_statement(
     }
     register_declaration_collection_literal(statement, context);
     register_declaration_symbol_binding(statement, context);
-    if let Some((left, right)) = declaration_substitution(statement) {
+    if let Some((left, right)) = declaration_substitution_in_context(statement, context) {
         let right = context.reduce_value_for_in_key(&right);
         context.add_substitution(left, right);
     }
@@ -12216,7 +12280,7 @@ fn complete_introduced_declaration_statement(
     check_declaration_definition(statement, context, path, locator, registry, event_log);
     register_declaration_collection_literal(statement, context);
     register_declaration_symbol_binding(statement, context);
-    if let Some((left, right)) = declaration_substitution(statement) {
+    if let Some((left, right)) = declaration_substitution_in_context(statement, context) {
         let right = context.reduce_value_for_in_key(&right);
         context.add_substitution(left, right);
     }
@@ -12902,6 +12966,26 @@ fn check_expression(
     event_log: &mut EventLog,
 ) {
     record_line_types(expression, context, registry);
+    if !context.local_expression_aliases.is_empty() {
+        if check_local_function_alias_arity_error(expression, context, path, locator, event_log) {
+            if let ExpressionKind::FunctionCall { arguments, .. } = &expression.kind {
+                for argument in arguments {
+                    check_variadic_operand(argument, context, path, locator, registry, event_log);
+                }
+            }
+            return;
+        }
+        let (expanded, dropped) = expand_local_aliases_in_expression(expression, context);
+        if expanded != *expression {
+            let mut child = context.clone();
+            child.clear_local_expression_aliases();
+            for argument in &dropped {
+                check_expression(argument, &child, path, locator, registry, event_log);
+            }
+            check_expression(&expanded, &child, path, locator, registry, event_log);
+            return;
+        }
+    }
     match &expression.kind {
         // An inferred parameter is declared into scope by the assume phase
         // (`declare_inferred_parameters`); by the time the check pass revisits it,
@@ -12926,13 +13010,6 @@ fn check_expression(
             check_matching_variadic_slices(target, value, path, locator, event_log);
         }
         ExpressionKind::FunctionCall { name, arguments } => {
-            if let Some((alias_key, expanded)) =
-                expand_local_function_alias(name, arguments, context)
-                && let Some(child) = context.activate_local_alias(alias_key)
-            {
-                check_expression(&expanded, &child, path, locator, registry, event_log);
-                return;
-            }
             let function_types = function_type_facts_for_subject(name, context, registry);
             let has_disambiguation =
                 has_function_call_disambiguation(name, arguments.len(), registry);
@@ -13326,41 +13403,2431 @@ fn check_expression(
     }
 }
 
-/// Expands a plain function-form alias such as `twice(x_) :=> x_ * x_` at its
-/// use site. Alias bodies are checked after substituting the proof's actual
-/// arguments, so symbols and command requirements are validated in the same
-/// inherited context as the surrounding prose fragment.
-fn expand_local_function_alias(
-    name: &str,
-    arguments: &[Expression],
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum LocalAliasKey {
+    Symbol(String),
+    BinaryOperator(String, NamedOperatorKind),
+    PrefixOperator(String),
+    PostfixOperator(String),
+    Command(String),
+    InfixCommand(String),
+}
+
+fn local_alias_command_signature_of(lhs: &ExpressionAliasLhs) -> Option<String> {
+    match lhs {
+        ExpressionAliasLhs::Command(command) => Some(shape_for_command_header_node(command).signature),
+        ExpressionAliasLhs::InfixCommand(command) => {
+            Some(shape_for_infix_command_header(command).signature)
+        }
+        ExpressionAliasLhs::Form(_) | ExpressionAliasLhs::Member(_) => None,
+    }
+}
+
+fn local_alias_key_and_label(lhs: &ExpressionAliasLhs) -> Option<(LocalAliasKey, String)> {
+    match lhs {
+        ExpressionAliasLhs::Form(form) => match &form.kind {
+            FormOrDeclarationKind::Name(name) => {
+                let unstropped = unstropped_name(name);
+                Some((LocalAliasKey::Symbol(unstropped.clone()), format!("`{unstropped}`")))
+            }
+            FormOrDeclarationKind::FunctionDeclaration { name, form } => {
+                let fn_name = unstropped_name(name.as_ref().unwrap_or(&form.name));
+                Some((LocalAliasKey::Symbol(fn_name.clone()), format!("`{fn_name}`")))
+            }
+            FormOrDeclarationKind::InfixOperator { operator, .. } => Some((
+                LocalAliasKey::BinaryOperator(operator.text.clone(), operator.kind),
+                format!("operator `{}`", operator.text),
+            )),
+            FormOrDeclarationKind::PrefixOperator { operator, .. } => Some((
+                LocalAliasKey::PrefixOperator(operator.text.clone()),
+                format!("prefix operator `{}`", operator.text),
+            )),
+            FormOrDeclarationKind::PostfixOperator { operator, .. } => Some((
+                LocalAliasKey::PostfixOperator(operator.text.clone()),
+                format!("postfix operator `{}`", operator.text),
+            )),
+            FormOrDeclarationKind::MappingParameter { .. }
+            | FormOrDeclarationKind::TupleDeclaration { .. }
+            | FormOrDeclarationKind::SetDeclaration { .. } => None,
+        },
+        ExpressionAliasLhs::Command(command) => {
+            let sig = shape_for_command_header_node(command).signature;
+            Some((LocalAliasKey::Command(sig.clone()), format!("command `{sig}`")))
+        }
+        ExpressionAliasLhs::InfixCommand(command) => {
+            let sig = shape_for_infix_command_header(command).signature;
+            Some((
+                LocalAliasKey::InfixCommand(sig.clone()),
+                format!("command `{sig}`"),
+            ))
+        }
+        ExpressionAliasLhs::Member(_) => None,
+    }
+}
+
+fn local_alias_parameters(lhs: &ExpressionAliasLhs) -> Vec<String> {
+    match lhs {
+        ExpressionAliasLhs::Form(form) => match &form.kind {
+            FormOrDeclarationKind::Name(_) => Vec::new(),
+            FormOrDeclarationKind::FunctionDeclaration { form, .. } => {
+                function_form_parameters(form)
+            }
+            FormOrDeclarationKind::InfixOperator { left, right, .. } => {
+                vec![left.name.clone(), right.name.clone()]
+            }
+            FormOrDeclarationKind::PrefixOperator { placeholder, .. }
+            | FormOrDeclarationKind::PostfixOperator { placeholder, .. } => {
+                vec![placeholder.name.clone()]
+            }
+            FormOrDeclarationKind::MappingParameter { .. }
+            | FormOrDeclarationKind::TupleDeclaration { .. }
+            | FormOrDeclarationKind::SetDeclaration { .. } => Vec::new(),
+        },
+        ExpressionAliasLhs::Command(command) => command_header_forms(command)
+            .into_iter()
+            .filter_map(simple_alias_form_parameter_name)
+            .collect(),
+        ExpressionAliasLhs::InfixCommand(command) => infix_header_forms(command)
+            .into_iter()
+            .filter_map(simple_alias_form_parameter_name)
+            .collect(),
+        ExpressionAliasLhs::Member(member) => member
+            .arguments
+            .iter()
+            .map(|argument| argument.name.clone())
+            .collect(),
+    }
+}
+
+fn simple_alias_form_parameter_name(form: &FormOrDeclaration) -> Option<String> {
+    match &form.kind {
+        FormOrDeclarationKind::Name(name) => Some(unstropped_name(name)),
+        _ => None,
+    }
+}
+
+fn collect_item_defined_commands(item: &TopLevelItem) -> HashSet<String> {
+    let mut commands = HashSet::new();
+    if let Some(definition) = super::check::definition_item(item) {
+        for shape in shapes_for_header(definition.heading()) {
+            commands.insert(shape.shape.signature);
+        }
+    }
+    commands
+}
+
+fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
+    let mut symbols = HashSet::new();
+    match item {
+        TopLevelItem::Disambiguates(group) => {
+            collect_defined_symbols_from_form(&group.heading, &mut symbols);
+            for branch in &group.branches {
+                for clause in &branch.when.arguments {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
+                collect_defined_symbols_from_expression(&branch.to.argument, &mut symbols);
+            }
+            if let Some(else_) = &group.else_ {
+                collect_defined_symbols_from_expression(&else_.argument, &mut symbols);
+            }
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Declares(group) => {
+            collect_defined_symbols_from_header(&group.heading, &mut symbols);
+            match &group.declares.argument {
+                DeclaresTarget::Form(form) => collect_defined_symbols_from_form(form, &mut symbols),
+                DeclaresTarget::Declaration(statement) => {
+                    collect_defined_symbols_from_declaration(statement, &mut symbols)
+                }
+            }
+            if let Some(via) = &group.declares.via {
+                collect_defined_symbols_from_form(via, &mut symbols);
+            }
+            collect_defined_symbols_from_using(&group.using, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            if let Some(extends) = &group.extends {
+                for entry in &extends.arguments {
+                    collect_defined_symbols_from_declaration(&entry.statement, &mut symbols);
+                    if let Some(via) = &entry.via {
+                        collect_defined_symbols_from_form(via, &mut symbols);
+                    }
+                }
+            }
+            if let Some(specifies) = &group.specifies {
+                for entry in &specifies.arguments {
+                    collect_defined_symbols_from_is_or_via_item(entry, &mut symbols);
+                }
+            }
+            collect_defined_symbols_from_optional_clauses(&group.satisfies, &mut symbols);
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Defines(group) => {
+            collect_defined_symbols_from_header(&group.heading, &mut symbols);
+            collect_defined_symbols_from_declaration(&group.defines.argument, &mut symbols);
+            collect_defined_symbols_from_using(&group.using, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            if let Some(specifies) = &group.specifies {
+                for entry in &specifies.arguments {
+                    collect_defined_symbols_from_is_or_via_item(entry, &mut symbols);
+                }
+            }
+            if let Some(expresses) = &group.expresses {
+                for clause in &expresses.arguments {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
+            }
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Realizes(group) => {
+            collect_defined_symbols_from_header(&group.heading, &mut symbols);
+            collect_defined_symbols_from_declaration(&group.realizes.argument, &mut symbols);
+            collect_defined_symbols_from_using(&group.using, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            if let Some(specifies) = &group.specifies {
+                for entry in &specifies.arguments {
+                    collect_defined_symbols_from_is_or_via_item(entry, &mut symbols);
+                }
+            }
+            if let Some(expresses) = &group.expresses {
+                for clause in &expresses.arguments {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
+            }
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Refines(group) => {
+            collect_defined_symbols_from_header(&group.heading, &mut symbols);
+            collect_defined_symbols_from_declaration(&group.refines.argument, &mut symbols);
+            collect_defined_symbols_from_using(&group.using, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            if let Some(specifies) = &group.specifies {
+                collect_defined_symbols_from_declaration(&specifies.argument, &mut symbols);
+            }
+            collect_defined_symbols_from_optional_clauses(&group.satisfies, &mut symbols);
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::States(group) => {
+            collect_defined_symbols_from_header(&group.heading, &mut symbols);
+            collect_defined_symbols_from_using(&group.using, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            for clause in &group.that.arguments {
+                collect_defined_symbols_from_clause(clause, &mut symbols);
+            }
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Axiom(group) => {
+            if let Some(heading) = &group.heading {
+                collect_defined_symbols_from_header(heading, &mut symbols);
+            }
+            collect_defined_symbols_from_given(&group.given, &mut symbols);
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
+            }
+            for clause in &group.then.arguments {
+                collect_defined_symbols_from_clause(clause, &mut symbols);
+            }
+            if let Some(iff) = &group.iff {
+                for clause in &iff.arguments {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
+            }
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Theorem(group) => {
+            if let Some(heading) = &group.heading {
+                collect_defined_symbols_from_header(heading, &mut symbols);
+            }
+            collect_defined_symbols_from_given(&group.given, &mut symbols);
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
+            }
+            for clause in &group.then.arguments {
+                collect_defined_symbols_from_clause(clause, &mut symbols);
+            }
+            if let Some(iff) = &group.iff {
+                for clause in &iff.arguments {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
+            }
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Conjecture(group) => {
+            if let Some(heading) = &group.heading {
+                collect_defined_symbols_from_header(heading, &mut symbols);
+            }
+            collect_defined_symbols_from_given(&group.given, &mut symbols);
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
+            }
+            for clause in &group.then.arguments {
+                collect_defined_symbols_from_clause(clause, &mut symbols);
+            }
+            if let Some(iff) = &group.iff {
+                for clause in &iff.arguments {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
+            }
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Example(group) => {
+            if let Some(heading) = &group.heading {
+                collect_defined_symbols_from_header(heading, &mut symbols);
+            }
+            for entry in &group.example.arguments {
+                if let ExampleItem::Clause(clause) = entry {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
+            }
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Relation(group) => {
+            collect_defined_symbols_from_using(&group.using, &mut symbols);
+            let (first, second) = group.endpoints.subjects();
+            for subject in [first, second] {
+                if let RelationSubject::Declaration(statement) = subject {
+                    collect_defined_symbols_from_declaration(statement, &mut symbols);
+                }
+            }
+            collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            if let Some(RelationSpecifies::Statement(clause)) =
+                group.specifies.as_ref().map(|specifies| &specifies.argument)
+            {
+                collect_defined_symbols_from_clause(clause, &mut symbols);
+            }
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Equivalent(_)
+        | TopLevelItem::Specify(_)
+        | TopLevelItem::Title(_)
+        | TopLevelItem::SectionTitle(_)
+        | TopLevelItem::SubsectionTitle(_)
+        | TopLevelItem::Text(_)
+        | TopLevelItem::Writing(_)
+        | TopLevelItem::Person(_)
+        | TopLevelItem::Resource(_)
+        | TopLevelItem::Topic(_) => {}
+    }
+    symbols
+}
+
+fn insert_defined_symbol(name: &str, symbols: &mut HashSet<String>) {
+    symbols.insert(unstropped_name(name));
+}
+
+fn collect_defined_symbols_from_header(heading: &CommandHeader, symbols: &mut HashSet<String>) {
+    match heading {
+        CommandHeader::Command(command) => {
+            for form in command_header_forms(command) {
+                collect_defined_symbols_from_form(form, symbols);
+            }
+        }
+        CommandHeader::Infix(command) => {
+            for form in infix_header_forms(command) {
+                collect_defined_symbols_from_form(form, symbols);
+            }
+        }
+        CommandHeader::InfixSpec(command) => {
+            for form in infix_spec_header_forms(command) {
+                collect_defined_symbols_from_form(form, symbols);
+            }
+        }
+        CommandHeader::Refined(command) => {
+            for form in refined_header_forms(command) {
+                collect_defined_symbols_from_form(form, symbols);
+            }
+        }
+    }
+    for variadic in header_variadic_parameters(heading) {
+        collect_defined_symbols_from_variadic(variadic, symbols);
+    }
+}
+
+fn collect_defined_symbols_from_variadic(
+    variadic: &VariadicParameter,
+    symbols: &mut HashSet<String>,
+) {
+    insert_defined_symbol(&variadic.name, symbols);
+    if let Some(length) = &variadic.length {
+        insert_defined_symbol(length, symbols);
+    }
+    if let Some(index) = &variadic.index {
+        insert_defined_symbol(index, symbols);
+    }
+    if let Some(dimensions) = &variadic.dimensions {
+        insert_defined_symbol(&dimensions.row_index, symbols);
+        insert_defined_symbol(&dimensions.column_index, symbols);
+        if let Some(row_length) = &dimensions.row_length {
+            insert_defined_symbol(row_length, symbols);
+        }
+        if let Some(column_length) = &dimensions.column_length {
+            insert_defined_symbol(column_length, symbols);
+        }
+    }
+}
+
+fn collect_defined_symbols_from_form(form: &FormOrDeclaration, symbols: &mut HashSet<String>) {
+    match &form.kind {
+        FormOrDeclarationKind::Name(name) => insert_defined_symbol(name, symbols),
+        FormOrDeclarationKind::MappingParameter { selector, .. } => {
+            insert_defined_symbol(selector.name(), symbols);
+        }
+        FormOrDeclarationKind::FunctionDeclaration { name, form } => {
+            if let Some(name) = name {
+                insert_defined_symbol(name, symbols);
+            }
+            insert_defined_symbol(&form.name, symbols);
+            if let Some(placeholder) = &form.magnetic_placeholder {
+                insert_defined_symbol(&placeholder.name, symbols);
+            }
+            for placeholder in &form.placeholders {
+                insert_defined_symbol(&placeholder.name, symbols);
+            }
+            if let Some(parameter) = &form.variadic_parameter {
+                insert_defined_symbol(&parameter.name, symbols);
+                if let Some(range) = &parameter.range {
+                    insert_defined_symbol(&range.index, symbols);
+                    insert_defined_symbol(&range.length, symbols);
+                }
+            }
+        }
+        FormOrDeclarationKind::TupleDeclaration { name, form } => {
+            if let Some(name) = name {
+                insert_defined_symbol(name, symbols);
+            }
+            for element in &form.elements {
+                match element {
+                    TupleFormElement::Form(form) => collect_defined_symbols_from_form(form, symbols),
+                    TupleFormElement::Operator(operator) => {
+                        insert_defined_symbol(&operator.text, symbols)
+                    }
+                }
+            }
+        }
+        FormOrDeclarationKind::SetDeclaration { name, form } => {
+            if let Some(name) = name {
+                insert_defined_symbol(name, symbols);
+            }
+            collect_defined_symbols_from_set_target(&form.target, symbols);
+        }
+        FormOrDeclarationKind::InfixOperator {
+            left,
+            operator,
+            right,
+        } => {
+            insert_defined_symbol(&left.name, symbols);
+            insert_defined_symbol(&operator.text, symbols);
+            insert_defined_symbol(&right.name, symbols);
+        }
+        FormOrDeclarationKind::PrefixOperator {
+            operator,
+            placeholder,
+        }
+        | FormOrDeclarationKind::PostfixOperator {
+            placeholder,
+            operator,
+        } => {
+            insert_defined_symbol(&operator.text, symbols);
+            insert_defined_symbol(&placeholder.name, symbols);
+        }
+    }
+}
+
+fn collect_defined_symbols_from_set_target(target: &SetTarget, symbols: &mut HashSet<String>) {
+    match &target.kind {
+        SetTargetKind::Name(name) => insert_defined_symbol(name, symbols),
+        SetTargetKind::PlaceholderForm(form) => match &form.kind {
+            PlaceholderFormKind::Placeholder(placeholder) => {
+                insert_defined_symbol(&placeholder.name, symbols);
+            }
+            PlaceholderFormKind::Variadic(parameter) => {
+                insert_defined_symbol(&parameter.name, symbols);
+                if let Some(range) = &parameter.range {
+                    insert_defined_symbol(&range.index, symbols);
+                    insert_defined_symbol(&range.length, symbols);
+                }
+            }
+            PlaceholderFormKind::Function {
+                placeholder,
+                arguments,
+            } => {
+                insert_defined_symbol(&placeholder.name, symbols);
+                for arg in arguments {
+                    insert_defined_symbol(&arg.name, symbols);
+                }
+            }
+        },
+        SetTargetKind::Expression {
+            expression,
+            placeholders,
+        } => {
+            for placeholder in placeholders {
+                insert_defined_symbol(placeholder, symbols);
+            }
+            collect_defined_symbols_from_expression(expression, symbols);
+        }
+        SetTargetKind::Alias { name, target } | SetTargetKind::Introduction { name, target } => {
+            insert_defined_symbol(name, symbols);
+            collect_defined_symbols_from_set_target(target, symbols);
+        }
+        SetTargetKind::Function { name, arguments } => {
+            insert_defined_symbol(name, symbols);
+            for arg in arguments {
+                collect_defined_symbols_from_set_target(arg, symbols);
+            }
+        }
+        SetTargetKind::Tuple(elements) => {
+            for element in elements {
+                match element {
+                    SetTargetElement::Target(target) => {
+                        collect_defined_symbols_from_set_target(target, symbols)
+                    }
+                    SetTargetElement::Operator(operator) => {
+                        insert_defined_symbol(&operator.text, symbols)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_defined_symbols_from_is_subject(subject: &IsSubject, symbols: &mut HashSet<String>) {
+    match &subject.kind {
+        IsSubjectKind::Forms(forms) => {
+            for form in forms {
+                match form {
+                    IsSubjectForm::Form(form) => collect_defined_symbols_from_form(form, symbols),
+                    IsSubjectForm::PlaceholderForm(form) => match &form.kind {
+                        PlaceholderFormKind::Placeholder(placeholder) => {
+                            insert_defined_symbol(&placeholder.name, symbols);
+                        }
+                        PlaceholderFormKind::Variadic(parameter) => {
+                            insert_defined_symbol(&parameter.name, symbols);
+                            if let Some(range) = &parameter.range {
+                                insert_defined_symbol(&range.index, symbols);
+                                insert_defined_symbol(&range.length, symbols);
+                            }
+                        }
+                        PlaceholderFormKind::Function {
+                            placeholder,
+                            arguments,
+                        } => {
+                            insert_defined_symbol(&placeholder.name, symbols);
+                            for arg in arguments {
+                                insert_defined_symbol(&arg.name, symbols);
+                            }
+                        }
+                    },
+                    IsSubjectForm::Variadic(variadic) => {
+                        collect_defined_symbols_from_variadic(variadic, symbols);
+                    }
+                }
+            }
+        }
+        IsSubjectKind::Operator(operator) => insert_defined_symbol(&operator.text, symbols),
+    }
+}
+
+fn collect_defined_symbols_from_declaration(
+    statement: &DeclarationStatement,
+    symbols: &mut HashSet<String>,
+) {
+    collect_defined_symbols_from_is_subject(&statement.subject, symbols);
+    if let Some(expansion) = &statement.expansion {
+        collect_defined_symbols_from_is_subject(expansion, symbols);
+    }
+    if let Some(definition) = &statement.definition {
+        collect_defined_symbols_from_expression(definition, symbols);
+    }
+    if let Some(relation) = &statement.relation {
+        match relation {
+            DeclarationRelation::Is(ty) => collect_defined_symbols_from_type(ty, symbols),
+            DeclarationRelation::Spec { target, .. } => {
+                collect_defined_symbols_from_expression(target, symbols);
+            }
+            DeclarationRelation::InfixSpec { spec, target } => {
+                for expr in infix_spec_arguments(spec) {
+                    collect_defined_symbols_from_expression(expr, symbols);
+                }
+                collect_defined_symbols_from_expression(target, symbols);
+            }
+        }
+    }
+}
+
+fn collect_defined_symbols_from_type(ty: &TypeExpression, symbols: &mut HashSet<String>) {
+    match ty {
+        TypeExpression::Command(command) => {
+            for expr in command_expression_arguments(command) {
+                collect_defined_symbols_from_expression(expr, symbols);
+            }
+            collect_defined_symbols_from_command_context(command.context.as_ref(), symbols);
+        }
+        TypeExpression::RefinedCommand(command) => {
+            for expr in refined_command_expression_arguments(command) {
+                collect_defined_symbols_from_expression(expr, symbols);
+            }
+        }
+        TypeExpression::Tuple(tuple) => {
+            for spec in &tuple.elements {
+                match &spec.kind {
+                    FunctionTypeSpecKind::Is(ty) => collect_defined_symbols_from_type(ty, symbols),
+                    FunctionTypeSpecKind::Spec { target, .. } => {
+                        collect_defined_symbols_from_expression(target, symbols);
+                    }
+                }
+            }
+        }
+        TypeExpression::Set(set) => match &set.element {
+            SetTypeElement::Spec(spec) => match &spec.kind {
+                FunctionTypeSpecKind::Is(ty) => collect_defined_symbols_from_type(ty, symbols),
+                FunctionTypeSpecKind::Spec { target, .. } => {
+                    collect_defined_symbols_from_expression(target, symbols);
+                }
+            },
+            SetTypeElement::Tuple(tuple) => {
+                for spec in &tuple.elements {
+                    match &spec.kind {
+                        FunctionTypeSpecKind::Is(ty) => {
+                            collect_defined_symbols_from_type(ty, symbols)
+                        }
+                        FunctionTypeSpecKind::Spec { target, .. } => {
+                            collect_defined_symbols_from_expression(target, symbols);
+                        }
+                    }
+                }
+            }
+        },
+        TypeExpression::Function(function) => {
+            for spec in &function.inputs {
+                match &spec.kind {
+                    FunctionTypeSpecKind::Is(ty) => collect_defined_symbols_from_type(ty, symbols),
+                    FunctionTypeSpecKind::Spec { target, .. } => {
+                        collect_defined_symbols_from_expression(target, symbols);
+                    }
+                }
+            }
+            match &function.output.kind {
+                FunctionTypeSpecKind::Is(ty) => collect_defined_symbols_from_type(ty, symbols),
+                FunctionTypeSpecKind::Spec { target, .. } => {
+                    collect_defined_symbols_from_expression(target, symbols);
+                }
+            }
+        }
+        TypeExpression::Builtin { .. } | TypeExpression::Parameter { .. } => {}
+    }
+}
+
+fn collect_defined_symbols_from_command_context(
+    context: Option<&CommandContext>,
+    symbols: &mut HashSet<String>,
+) {
+    let Some(context) = context else {
+        return;
+    };
+    for arg in &context.arguments {
+        match arg {
+            CommandContextArgument::Assignment { value, .. }
+            | CommandContextArgument::Expression(value) => {
+                collect_defined_symbols_from_expression(value, symbols);
+            }
+            CommandContextArgument::Declaration(statement) => {
+                collect_defined_symbols_from_declaration(statement, symbols);
+            }
+            CommandContextArgument::Text(_) => {}
+        }
+    }
+}
+
+fn collect_defined_symbols_from_using(using: &Option<UsingSection>, symbols: &mut HashSet<String>) {
+    if let Some(using) = using {
+        for statement in &using.arguments {
+            collect_defined_symbols_from_declaration(statement, symbols);
+        }
+    }
+}
+
+fn collect_defined_symbols_from_given(given: &Option<GivenSection>, symbols: &mut HashSet<String>) {
+    if let Some(given) = given {
+        for statement in &given.arguments {
+            collect_defined_symbols_from_declaration(statement, symbols);
+        }
+    }
+}
+
+fn collect_defined_symbols_from_optional_clauses<T: ClauseSection>(
+    section: &Option<T>,
+    symbols: &mut HashSet<String>,
+) {
+    if let Some(section) = section {
+        for clause in section.clauses() {
+            collect_defined_symbols_from_clause(clause, symbols);
+        }
+    }
+}
+
+fn collect_defined_symbols_from_is_or_via_item(
+    item: &IsOrViaItem,
+    symbols: &mut HashSet<String>,
+) {
+    match item {
+        IsOrViaItem::Declaration(statement) => {
+            collect_defined_symbols_from_declaration(statement, symbols);
+        }
+        IsOrViaItem::IsVia(statement) => {
+            collect_defined_symbols_from_is_subject(&statement.is_statement.subject, symbols);
+            collect_defined_symbols_from_type(&statement.is_statement.ty, symbols);
+            collect_defined_symbols_from_form(&statement.via, symbols);
+        }
+        IsOrViaItem::Have(group) => {
+            collect_defined_symbols_from_have_group(group, symbols);
+        }
+        IsOrViaItem::Labeled { item, .. } => {
+            collect_defined_symbols_from_is_or_via_item(item, symbols);
+        }
+    }
+}
+
+fn collect_defined_symbols_from_binding_or_spec(
+    item: &BindingOrSpec,
+    symbols: &mut HashSet<String>,
+) {
+    match item {
+        BindingOrSpec::Declaration(statement) => {
+            collect_defined_symbols_from_declaration(statement, symbols);
+        }
+    }
+}
+
+fn collect_defined_symbols_from_justification(
+    justification: &Option<JustificationSection>,
+    symbols: &mut HashSet<String>,
+) {
+    let Some(justification) = justification else {
+        return;
+    };
+    for group in &justification.arguments {
+        collect_defined_symbols_from_have_group(group, symbols);
+    }
+}
+
+fn collect_defined_symbols_from_have_group(group: &HaveGroup, symbols: &mut HashSet<String>) {
+    for clause in &group.have.arguments {
+        collect_defined_symbols_from_clause(clause, symbols);
+    }
+    if let Some(asserting) = &group.asserting {
+        for clause in &asserting.arguments {
+            collect_defined_symbols_from_clause(clause, symbols);
+        }
+    }
+    if let Some(by) = &group.by {
+        for expr in &by.arguments {
+            collect_defined_symbols_from_expression(expr, symbols);
+        }
+    }
+    if let Some(because) = &group.because {
+        for item in &because.arguments {
+            if let BecauseItem::Clause(clause) = item {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+        }
+    }
+}
+
+fn collect_defined_symbols_from_clause(clause: &Clause, symbols: &mut HashSet<String>) {
+    match clause {
+        Clause::Declaration(statement) => {
+            collect_defined_symbols_from_declaration(statement, symbols);
+        }
+        Clause::Expression(expression) => {
+            collect_defined_symbols_from_expression(expression, symbols);
+        }
+        Clause::Not(group) => collect_defined_symbols_from_clause(&group.not.argument, symbols),
+        Clause::AllOf(group) => {
+            for clause in &group.all_of.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+        }
+        Clause::Equivalently(group) => {
+            for clause in &group.equivalently.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+        }
+        Clause::AnyOf(group) => {
+            for clause in &group.any_of.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+        }
+        Clause::OneOf(group) => {
+            for clause in &group.one_of.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+        }
+        Clause::Exists(group) => {
+            for item in &group.exists.arguments {
+                collect_defined_symbols_from_binding_or_spec(item, symbols);
+            }
+            if let Some(such_that) = &group.such_that {
+                for clause in &such_that.arguments {
+                    collect_defined_symbols_from_clause(clause, symbols);
+                }
+            }
+        }
+        Clause::ExistsUnique(group) => {
+            for item in &group.exists_unique.arguments {
+                collect_defined_symbols_from_binding_or_spec(item, symbols);
+            }
+            if let Some(such_that) = &group.such_that {
+                for clause in &such_that.arguments {
+                    collect_defined_symbols_from_clause(clause, symbols);
+                }
+            }
+        }
+        Clause::ForAll(group) => {
+            for item in &group.for_all.arguments {
+                collect_defined_symbols_from_binding_or_spec(item, symbols);
+            }
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
+                    collect_defined_symbols_from_clause(clause, symbols);
+                }
+            }
+            for clause in &group.then.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+        }
+        Clause::Let(group) => {
+            for item in &group.let_.arguments {
+                collect_defined_symbols_from_binding_or_spec(item, symbols);
+            }
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
+                    collect_defined_symbols_from_clause(clause, symbols);
+                }
+            }
+            for clause in &group.then.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+        }
+        Clause::If(group) => {
+            for clause in &group.if_.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+            for clause in &group.then.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+        }
+        Clause::Iff(group) => {
+            for clause in &group.iff.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+            for clause in &group.then.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+        }
+        Clause::Piecewise(group) => {
+            for clause in &group.if_.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+            for clause in &group.then.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+            for branch in &group.else_if {
+                for clause in &branch.else_if.arguments {
+                    collect_defined_symbols_from_clause(clause, symbols);
+                }
+                for clause in &branch.then.arguments {
+                    collect_defined_symbols_from_clause(clause, symbols);
+                }
+            }
+            if let Some(else_) = &group.else_ {
+                for clause in &else_.arguments {
+                    collect_defined_symbols_from_clause(clause, symbols);
+                }
+            }
+        }
+        Clause::Have(group) => collect_defined_symbols_from_have_group(group, symbols),
+    }
+}
+
+fn collect_defined_symbols_from_expression(
+    expression: &Expression,
+    symbols: &mut HashSet<String>,
+) {
+    match &expression.kind {
+        ExpressionKind::InferredName(name) => insert_defined_symbol(name, symbols),
+        ExpressionKind::VariadicAssignment { value, .. } => {
+            collect_defined_symbols_from_expression(value, symbols);
+        }
+        ExpressionKind::FunctionCall { arguments, .. } => {
+            for arg in arguments {
+                collect_defined_symbols_from_expression(arg, symbols);
+            }
+        }
+        ExpressionKind::FunctionNamedCall { elements, .. } => {
+            for element in elements {
+                collect_defined_symbols_from_expression(&element.expression, symbols);
+            }
+        }
+        ExpressionKind::MemberCall {
+            owner, arguments, ..
+        } => {
+            collect_defined_symbols_from_expression(owner, symbols);
+            for arg in arguments {
+                collect_defined_symbols_from_expression(arg, symbols);
+            }
+        }
+        ExpressionKind::MemberAccess { owner, .. } => {
+            collect_defined_symbols_from_expression(owner, symbols);
+        }
+        ExpressionKind::Tuple(elements) => {
+            for element in elements {
+                if let TupleExpressionElement::Expression(expr) = element {
+                    collect_defined_symbols_from_expression(expr, symbols);
+                }
+            }
+        }
+        ExpressionKind::Set(set) => {
+            collect_defined_symbols_from_set_target(&set.target, symbols);
+            for spec in &set.specs {
+                collect_defined_symbols_from_expression(spec, symbols);
+            }
+            if let Some(predicate) = &set.predicate {
+                match predicate {
+                    SetPredicate::Expression(expr) => {
+                        collect_defined_symbols_from_expression(expr, symbols);
+                    }
+                    SetPredicate::Definition { target, value, .. } => {
+                        collect_defined_symbols_from_set_target(target, symbols);
+                        collect_defined_symbols_from_expression(value, symbols);
+                    }
+                }
+            }
+        }
+        ExpressionKind::Grouped { expression, .. }
+        | ExpressionKind::Labeled { expression, .. }
+        | ExpressionKind::Prefix { expression, .. }
+        | ExpressionKind::Postfix { expression, .. } => {
+            collect_defined_symbols_from_expression(expression, symbols);
+        }
+        ExpressionKind::IndexedCall(call) => {
+            for index in &call.indices {
+                collect_defined_symbols_from_expression(index, symbols);
+            }
+        }
+        ExpressionKind::Command(command) => {
+            for expr in command_expression_arguments(command) {
+                collect_defined_symbols_from_expression(expr, symbols);
+            }
+            collect_defined_symbols_from_command_context(command.context.as_ref(), symbols);
+        }
+        ExpressionKind::BuiltinCommand(command) => {
+            let name = format_chain(&command.chain);
+            let is_quantifier = matches!(
+                name.as_str(),
+                "forAll" | "exists" | "existsUnique" | "let"
+            );
+            for group in &command.head_args {
+                for arg in &group.arguments {
+                    match arg {
+                        BuiltinCommandArgument::Declaration(stmt) => {
+                            collect_defined_symbols_from_declaration(stmt, symbols);
+                        }
+                        BuiltinCommandArgument::Expression(expr) => {
+                            collect_defined_symbols_from_expression(expr, symbols);
+                        }
+                        BuiltinCommandArgument::Text(text) => {
+                            if is_quantifier {
+                                if let Ok(stmt) = parse_declaration_statement(text, false) {
+                                    collect_defined_symbols_from_declaration(&stmt, symbols);
+                                } else if let Ok(form) = parse_form_or_declaration(text) {
+                                    collect_defined_symbols_from_form(&form, symbols);
+                                }
+                            } else if let Ok(expr) = parse_expression(text) {
+                                collect_defined_symbols_from_expression(&expr, symbols);
+                            }
+                        }
+                        BuiltinCommandArgument::LabelRef(_) => {}
+                    }
+                }
+            }
+            for part in &command.tail {
+                for group in &part.args {
+                    for arg in &group.arguments {
+                        match arg {
+                            BuiltinCommandArgument::Declaration(stmt) => {
+                                collect_defined_symbols_from_declaration(stmt, symbols);
+                            }
+                            BuiltinCommandArgument::Expression(expr) => {
+                                collect_defined_symbols_from_expression(expr, symbols);
+                            }
+                            BuiltinCommandArgument::Text(text) => {
+                                if let Ok(expr) = parse_expression(text) {
+                                    collect_defined_symbols_from_expression(&expr, symbols);
+                                } else if let Ok(stmt) = parse_declaration_statement(text, false) {
+                                    collect_defined_symbols_from_declaration(&stmt, symbols);
+                                }
+                            }
+                            BuiltinCommandArgument::LabelRef(_) => {}
+                        }
+                    }
+                }
+            }
+        }
+        ExpressionKind::InfixCommand {
+            left,
+            command,
+            right,
+        } => {
+            collect_defined_symbols_from_expression(left, symbols);
+            for expr in infix_command_arguments(command) {
+                collect_defined_symbols_from_expression(expr, symbols);
+            }
+            collect_defined_symbols_from_expression(right, symbols);
+        }
+        ExpressionKind::InfixSpecStatement { left, spec, right } => {
+            collect_defined_symbols_from_expression(left, symbols);
+            for expr in infix_spec_arguments(spec) {
+                collect_defined_symbols_from_expression(expr, symbols);
+            }
+            collect_defined_symbols_from_expression(right, symbols);
+        }
+        ExpressionKind::Binary { left, right, .. } => {
+            collect_defined_symbols_from_expression(left, symbols);
+            collect_defined_symbols_from_expression(right, symbols);
+        }
+        ExpressionKind::SpecStatement(stmt) | ExpressionKind::SpecPredicate(stmt) => {
+            collect_defined_symbols_from_expression(&stmt.subject, symbols);
+        }
+        ExpressionKind::SpecStatementExpr {
+            subject, target, ..
+        } => {
+            collect_defined_symbols_from_expression(subject, symbols);
+            collect_defined_symbols_from_expression(target, symbols);
+        }
+        ExpressionKind::SpecLiteral(literal) => match &literal.form {
+            SpecLiteralForm::Is(ty) => collect_defined_symbols_from_type(ty, symbols),
+            SpecLiteralForm::Spec { target, .. } => {
+                collect_defined_symbols_from_expression(target, symbols);
+            }
+        },
+        ExpressionKind::Satisfies { subject, spec } => {
+            collect_defined_symbols_from_expression(subject, symbols);
+            collect_defined_symbols_from_expression(spec, symbols);
+        }
+        ExpressionKind::Mapping { lhs, rhs } => {
+            if let Some(params) = mapping_pattern_names(lhs) {
+                for param in params {
+                    insert_defined_symbol(&param, symbols);
+                }
+            }
+            collect_defined_symbols_from_expression(lhs, symbols);
+            collect_defined_symbols_from_expression(rhs, symbols);
+        }
+        ExpressionKind::IsPredicate { subject, command }
+        | ExpressionKind::IsNotPredicate { subject, command } => {
+            collect_defined_symbols_from_expression(subject, symbols);
+            for expr in command_expression_arguments(command) {
+                collect_defined_symbols_from_expression(expr, symbols);
+            }
+        }
+        ExpressionKind::IsBuiltinPredicate { subject, ty }
+        | ExpressionKind::IsNotBuiltinPredicate { subject, ty }
+        | ExpressionKind::IsType { subject, ty } => {
+            collect_defined_symbols_from_expression(subject, symbols);
+            collect_defined_symbols_from_type(ty, symbols);
+        }
+        ExpressionKind::IsRefinedPredicate { subject, command }
+        | ExpressionKind::IsNotRefinedPredicate { subject, command } => {
+            collect_defined_symbols_from_expression(subject, symbols);
+            for expr in refined_command_expression_arguments(command) {
+                collect_defined_symbols_from_expression(expr, symbols);
+            }
+        }
+        ExpressionKind::Coercion { ty, value } => {
+            collect_defined_symbols_from_type(ty, symbols);
+            collect_defined_symbols_from_expression(value, symbols);
+        }
+        ExpressionKind::MemberOf {
+            subject,
+            collection,
+        } => {
+            collect_defined_symbols_from_expression(subject, symbols);
+            collect_defined_symbols_from_expression(collection, symbols);
+        }
+        ExpressionKind::FreshFor { symbol, target } => {
+            collect_defined_symbols_from_expression(symbol, symbols);
+            collect_defined_symbols_from_expression(target, symbols);
+        }
+        ExpressionKind::Name(_)
+        | ExpressionKind::VariadicSlice(_)
+        | ExpressionKind::SubsetCall(_) => {}
+    }
+}
+
+fn validate_top_level_item_aliases(
+    item: &TopLevelItem,
+    aliases: Option<&AliasesSection>,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    event_log: &mut EventLog,
+) {
+    let Some(aliases) = aliases else {
+        return;
+    };
+    let defined_symbols = collect_item_defined_symbols(item);
+    let defined_commands = collect_item_defined_commands(item);
+    let mut seen_keys = HashSet::new();
+
+    for alias_item in &aliases.arguments {
+        let AliasItem::Alias(group) = alias_item;
+        let AliasKind::Expression(alias) = &group.alias.argument else {
+            continue;
+        };
+
+        let mut seen_params = HashSet::new();
+        for param in local_alias_parameters(&alias.lhs) {
+            if !seen_params.insert(param.clone()) {
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(&param),
+                    format!("Duplicate parameter `{param}` in alias"),
+                );
+            }
+        }
+
+        let Some((key, label)) = local_alias_key_and_label(&alias.lhs) else {
+            continue;
+        };
+        if !seen_keys.insert(key.clone()) {
+            let needle = match &key {
+                LocalAliasKey::Symbol(s)
+                | LocalAliasKey::BinaryOperator(s, _)
+                | LocalAliasKey::PrefixOperator(s)
+                | LocalAliasKey::PostfixOperator(s)
+                | LocalAliasKey::Command(s)
+                | LocalAliasKey::InfixCommand(s) => s.as_str(),
+            };
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(needle),
+                format!("Duplicate alias for {label} in `aliases:`"),
+            );
+            continue;
+        }
+
+        match &key {
+            LocalAliasKey::Symbol(name) => {
+                if defined_symbols.contains(name) {
+                    emit_error(
+                        event_log,
+                        path,
+                        locator.locate_symbol(name),
+                        format!("Alias `{name}` conflicts with `{name}` defined in this item"),
+                    );
+                }
+            }
+            LocalAliasKey::BinaryOperator(op, _)
+            | LocalAliasKey::PrefixOperator(op)
+            | LocalAliasKey::PostfixOperator(op) => {
+                if defined_symbols.contains(op) {
+                    emit_error(
+                        event_log,
+                        path,
+                        locator.locate_symbol(op),
+                        format!("Alias operator `{op}` conflicts with `{op}` defined in this item"),
+                    );
+                }
+            }
+            LocalAliasKey::Command(sig) | LocalAliasKey::InfixCommand(sig) => {
+                if defined_commands.contains(sig) {
+                    emit_error(
+                        event_log,
+                        path,
+                        locator.locate_symbol(sig),
+                        format!("Alias command `{sig}` conflicts with this item's heading `{sig}`"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn validate_prose_declaration_against_local_aliases(
+    statement: &DeclarationStatement,
     context: &TypeContext,
-) -> Option<(String, Expression)> {
+    path: &Path,
+    row: usize,
+    event_log: &mut EventLog,
+) {
+    if context.local_expression_aliases.is_empty() {
+        return;
+    }
+    let mut introduced = HashSet::new();
+    collect_defined_symbols_from_declaration(statement, &mut introduced);
+    for alias in context.local_expression_aliases.iter() {
+        let Some((key, _)) = local_alias_key_and_label(&alias.lhs) else {
+            continue;
+        };
+        match key {
+            LocalAliasKey::Symbol(name) if introduced.contains(&name) => {
+                scoped_text_error(
+                    path,
+                    row,
+                    event_log,
+                    format!("Alias `{name}` conflicts with `{name}` defined in this item"),
+                );
+            }
+            LocalAliasKey::BinaryOperator(op, _)
+            | LocalAliasKey::PrefixOperator(op)
+            | LocalAliasKey::PostfixOperator(op)
+                if introduced.contains(&op) =>
+            {
+                scoped_text_error(
+                    path,
+                    row,
+                    event_log,
+                    format!("Alias operator `{op}` conflicts with `{op}` defined in this item"),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+fn has_local_command_alias(signature: &str, context: &TypeContext) -> bool {
+    context
+        .local_expression_aliases
+        .iter()
+        .any(|alias| local_alias_command_signature_of(&alias.lhs).as_deref() == Some(signature))
+}
+
+fn check_local_function_alias_arity_error(
+    expression: &Expression,
+    context: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    event_log: &mut EventLog,
+) -> bool {
+    let ExpressionKind::FunctionCall { name, arguments } = &expression.kind else {
+        return false;
+    };
+    if context.has_name(name) {
+        return false;
+    }
+    let unstropped = unstropped_name(name);
     for alias in context.local_expression_aliases.iter() {
         let ExpressionAliasLhs::Form(form) = &alias.lhs else {
             continue;
         };
-        let FormOrDeclarationKind::FunctionDeclaration { form, .. } = &form.kind else {
+        let FormOrDeclarationKind::FunctionDeclaration {
+            name: alias_opt_name,
+            form,
+        } = &form.kind
+        else {
             continue;
         };
-        if form.name != name
+        let fn_name = unstropped_name(alias_opt_name.as_ref().unwrap_or(&form.name));
+        if fn_name != unstropped
             || form.magnetic_placeholder.is_some()
             || form.variadic_parameter.is_some()
         {
             continue;
         }
-        let parameters = function_form_parameters(form);
-        if parameters.len() != arguments.len() {
+        let expected = function_form_parameters(form).len();
+        if expected != arguments.len() {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(name),
+                format!(
+                    "Alias `{name}` expects {expected} argument(s), found {}",
+                    arguments.len()
+                ),
+            );
+            return true;
+        }
+    }
+    false
+}
+
+/// Expands all item-local expression aliases throughout `expression`.
+///
+/// Arguments are expanded before substitution with the outer `active` set, and
+/// the substituted body is expanded with the invoked alias added to `active`.
+/// This allows nested uses of the same alias (e.g. `(A - B) - C` and `f(f(x))`)
+/// and composed aliases while guaranteeing termination on self- or mutually-
+/// recursive aliases. Returns `(expanded_expression, unused_argument_expressions)`.
+fn expand_local_aliases_in_expression(
+    expression: &Expression,
+    context: &TypeContext,
+) -> (Expression, Vec<Expression>) {
+    if context.local_expression_aliases.is_empty() {
+        return (expression.clone(), Vec::new());
+    }
+    let mut active = Vec::new();
+    let mut dropped = Vec::new();
+    let expanded = expand_local_aliases_inner(expression, context, &mut active, &mut dropped);
+    (expanded, dropped)
+}
+
+fn expand_local_aliases_inner(
+    expression: &Expression,
+    context: &TypeContext,
+    active: &mut Vec<LocalAliasKey>,
+    dropped: &mut Vec<Expression>,
+) -> Expression {
+    match &expression.kind {
+        ExpressionKind::Name(name) => {
+            if !context.has_name(name)
+                && let Some((key, alias)) = find_local_name_alias(name, context)
+                && !active.contains(&key)
+            {
+                active.push(key);
+                let expanded =
+                    expand_local_aliases_inner(&alias.expression, context, active, dropped);
+                active.pop();
+                return expanded;
+            }
+            expression.clone()
+        }
+        ExpressionKind::FunctionCall { name, arguments } => {
+            let expanded_args = arguments
+                .iter()
+                .map(|arg| expand_local_aliases_inner(arg, context, active, dropped))
+                .collect::<Vec<_>>();
+            if !context.has_name(name) {
+                if let Some((key, params, alias)) =
+                    find_local_function_alias(name, expanded_args.len(), context)
+                    && !active.contains(&key)
+                {
+                    let substituted = substitute_alias_body(
+                        &alias.expression,
+                        &params,
+                        &expanded_args,
+                        dropped,
+                    );
+                    active.push(key);
+                    let expanded =
+                        expand_local_aliases_inner(&substituted, context, active, dropped);
+                    active.pop();
+                    return expanded;
+                }
+                if let Some((key, alias)) = find_local_name_alias(name, context)
+                    && !active.contains(&key)
+                {
+                    active.push(key);
+                    let target =
+                        expand_local_aliases_inner(&alias.expression, context, active, dropped);
+                    active.pop();
+                    match target.kind {
+                        ExpressionKind::MemberAccess { owner, name: member } => {
+                            return Expression::new(
+                                expression.span,
+                                ExpressionKind::MemberCall {
+                                    owner,
+                                    name: member,
+                                    arguments: expanded_args,
+                                },
+                            );
+                        }
+                        ExpressionKind::Name(target_name) => {
+                            return Expression::new(
+                                expression.span,
+                                ExpressionKind::FunctionCall {
+                                    name: target_name,
+                                    arguments: expanded_args,
+                                },
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Expression::new(
+                expression.span,
+                ExpressionKind::FunctionCall {
+                    name: name.clone(),
+                    arguments: expanded_args,
+                },
+            )
+        }
+        ExpressionKind::Binary {
+            left,
+            operator,
+            right,
+        } => {
+            let expanded_left = expand_local_aliases_inner(left, context, active, dropped);
+            let expanded_right = expand_local_aliases_inner(right, context, active, dropped);
+            let (symbol, kind) = binary_operator_symbol_and_kind(operator);
+            if !context.has_name(&symbol)
+                && let Some((key, params, alias)) =
+                    find_local_binary_operator_alias(&symbol, kind, context)
+                && !active.contains(&key)
+            {
+                let substituted = substitute_alias_body(
+                    &alias.expression,
+                    &params,
+                    &[expanded_left, expanded_right],
+                    dropped,
+                );
+                active.push(key);
+                let expanded = expand_local_aliases_inner(&substituted, context, active, dropped);
+                active.pop();
+                return expanded;
+            }
+            Expression::new(
+                expression.span,
+                ExpressionKind::Binary {
+                    left: Box::new(expanded_left),
+                    operator: operator.clone(),
+                    right: Box::new(expanded_right),
+                },
+            )
+        }
+        ExpressionKind::Prefix {
+            operator,
+            expression: inner,
+        } => {
+            let expanded_inner = expand_local_aliases_inner(inner, context, active, dropped);
+            let symbol = key_for_unary_operator(operator);
+            if !context.has_name(&symbol)
+                && let Some((key, param, alias)) = find_local_prefix_operator_alias(&symbol, context)
+                && !active.contains(&key)
+            {
+                let substituted = substitute_alias_body(
+                    &alias.expression,
+                    &[param],
+                    &[expanded_inner],
+                    dropped,
+                );
+                active.push(key);
+                let expanded = expand_local_aliases_inner(&substituted, context, active, dropped);
+                active.pop();
+                return expanded;
+            }
+            Expression::new(
+                expression.span,
+                ExpressionKind::Prefix {
+                    operator: operator.clone(),
+                    expression: Box::new(expanded_inner),
+                },
+            )
+        }
+        ExpressionKind::Postfix {
+            expression: inner,
+            operator,
+        } => {
+            let expanded_inner = expand_local_aliases_inner(inner, context, active, dropped);
+            if !context.has_name(&operator.text)
+                && let Some((key, param, alias)) =
+                    find_local_postfix_operator_alias(&operator.text, context)
+                && !active.contains(&key)
+            {
+                let substituted = substitute_alias_body(
+                    &alias.expression,
+                    &[param],
+                    &[expanded_inner],
+                    dropped,
+                );
+                active.push(key);
+                let expanded = expand_local_aliases_inner(&substituted, context, active, dropped);
+                active.pop();
+                return expanded;
+            }
+            Expression::new(
+                expression.span,
+                ExpressionKind::Postfix {
+                    expression: Box::new(expanded_inner),
+                    operator: operator.clone(),
+                },
+            )
+        }
+        ExpressionKind::Command(command) => {
+            let expanded_command =
+                expand_local_aliases_in_command_expression(command, context, active, dropped);
+            if let Some((key, params, actuals, alias)) =
+                find_local_command_alias(&expanded_command, context)
+                && !active.contains(&key)
+            {
+                let substituted =
+                    substitute_alias_body(&alias.expression, &params, &actuals, dropped);
+                active.push(key);
+                let expanded = expand_local_aliases_inner(&substituted, context, active, dropped);
+                active.pop();
+                return expanded;
+            }
+            Expression::new(expression.span, ExpressionKind::Command(expanded_command))
+        }
+        ExpressionKind::InfixCommand {
+            left,
+            command,
+            right,
+        } => {
+            let expanded_left = expand_local_aliases_inner(left, context, active, dropped);
+            let expanded_command =
+                expand_local_aliases_in_infix_command(command, context, active, dropped);
+            let expanded_right = expand_local_aliases_inner(right, context, active, dropped);
+            if let Some((key, params, actuals, alias)) = find_local_infix_command_alias(
+                &expanded_left,
+                &expanded_command,
+                &expanded_right,
+                context,
+            ) && !active.contains(&key)
+            {
+                let substituted =
+                    substitute_alias_body(&alias.expression, &params, &actuals, dropped);
+                active.push(key);
+                let expanded = expand_local_aliases_inner(&substituted, context, active, dropped);
+                active.pop();
+                return expanded;
+            }
+            Expression::new(
+                expression.span,
+                ExpressionKind::InfixCommand {
+                    left: Box::new(expanded_left),
+                    command: expanded_command,
+                    right: Box::new(expanded_right),
+                },
+            )
+        }
+        ExpressionKind::Grouped {
+            expression: inner,
+            dot_delimited,
+        } => Expression::new(
+            expression.span,
+            ExpressionKind::Grouped {
+                expression: Box::new(expand_local_aliases_inner(inner, context, active, dropped)),
+                dot_delimited: *dot_delimited,
+            },
+        ),
+        ExpressionKind::Labeled {
+            expression: inner,
+            label,
+        } => Expression::new(
+            expression.span,
+            ExpressionKind::Labeled {
+                expression: Box::new(expand_local_aliases_inner(inner, context, active, dropped)),
+                label: label.clone(),
+            },
+        ),
+        ExpressionKind::MemberCall {
+            owner,
+            name,
+            arguments,
+        } => Expression::new(
+            expression.span,
+            ExpressionKind::MemberCall {
+                owner: Box::new(expand_local_aliases_inner(owner, context, active, dropped)),
+                name: name.clone(),
+                arguments: arguments
+                    .iter()
+                    .map(|arg| expand_local_aliases_inner(arg, context, active, dropped))
+                    .collect(),
+            },
+        ),
+        ExpressionKind::MemberAccess { owner, name } => Expression::new(
+            expression.span,
+            ExpressionKind::MemberAccess {
+                owner: Box::new(expand_local_aliases_inner(owner, context, active, dropped)),
+                name: name.clone(),
+            },
+        ),
+        ExpressionKind::Tuple(elements) => Expression::new(
+            expression.span,
+            ExpressionKind::Tuple(
+                elements
+                    .iter()
+                    .map(|element| match element {
+                        TupleExpressionElement::Expression(expr) => {
+                            TupleExpressionElement::Expression(expand_local_aliases_inner(
+                                expr, context, active, dropped,
+                            ))
+                        }
+                        other => other.clone(),
+                    })
+                    .collect(),
+            ),
+        ),
+        ExpressionKind::Set(set) => {
+            let mut child = context.clone();
+            declare_set_target(&set.target, &mut child);
+            let target = match &set.target.kind {
+                SetTargetKind::Expression {
+                    expression: inner,
+                    placeholders,
+                } => SetTarget::new(
+                    set.target.span,
+                    SetTargetKind::Expression {
+                        expression: Box::new(expand_local_aliases_inner(
+                            inner, &child, active, dropped,
+                        )),
+                        placeholders: placeholders.clone(),
+                    },
+                ),
+                _ => set.target.clone(),
+            };
+            let specs = set
+                .specs
+                .iter()
+                .map(|spec| expand_local_aliases_inner(spec, &child, active, dropped))
+                .collect();
+            let predicate = set.predicate.as_ref().map(|pred| match pred {
+                SetPredicate::Expression(expr) => SetPredicate::Expression(Box::new(
+                    expand_local_aliases_inner(expr, &child, active, dropped),
+                )),
+                SetPredicate::Definition {
+                    span,
+                    target,
+                    value,
+                } => SetPredicate::Definition {
+                    span: *span,
+                    target: target.clone(),
+                    value: Box::new(expand_local_aliases_inner(value, &child, active, dropped)),
+                },
+            });
+            Expression::new(
+                expression.span,
+                ExpressionKind::Set(SetExpression {
+                    span: set.span,
+                    target,
+                    specs,
+                    predicate,
+                }),
+            )
+        }
+        ExpressionKind::FunctionNamedCall { name, elements } => Expression::new(
+            expression.span,
+            ExpressionKind::FunctionNamedCall {
+                name: name.clone(),
+                elements: elements
+                    .iter()
+                    .map(|el| FunctionNamedExpressionElement {
+                        span: el.span,
+                        lhs: el.lhs.clone(),
+                        expression: expand_local_aliases_inner(
+                            &el.expression,
+                            context,
+                            active,
+                            dropped,
+                        ),
+                    })
+                    .collect(),
+            },
+        ),
+        ExpressionKind::VariadicAssignment { target, value } => Expression::new(
+            expression.span,
+            ExpressionKind::VariadicAssignment {
+                target: target.clone(),
+                value: Box::new(expand_local_aliases_inner(value, context, active, dropped)),
+            },
+        ),
+        ExpressionKind::IndexedCall(call) => Expression::new(
+            expression.span,
+            ExpressionKind::IndexedCall(IndexedCall {
+                span: call.span,
+                target: call.target.clone(),
+                indices: call
+                    .indices
+                    .iter()
+                    .map(|idx| expand_local_aliases_inner(idx, context, active, dropped))
+                    .collect(),
+            }),
+        ),
+        ExpressionKind::SpecStatement(stmt) => {
+            let subject = Box::new(expand_local_aliases_inner(
+                &stmt.subject,
+                context,
+                active,
+                dropped,
+            ));
+            if !context.has_name(&stmt.name)
+                && let Some((key, alias)) = find_local_name_alias(&stmt.name, context)
+                && !active.contains(&key)
+            {
+                active.push(key);
+                let target =
+                    expand_local_aliases_inner(&alias.expression, context, active, dropped);
+                active.pop();
+                if let ExpressionKind::Name(target_name) = target.kind {
+                    return Expression::new(
+                        expression.span,
+                        ExpressionKind::SpecStatement(SpecStatement {
+                            span: stmt.span,
+                            subject,
+                            operator: stmt.operator.clone(),
+                            name: target_name,
+                        }),
+                    );
+                }
+                return Expression::new(
+                    expression.span,
+                    ExpressionKind::SpecStatementExpr {
+                        subject,
+                        operator: stmt.operator.clone(),
+                        target: Box::new(target),
+                    },
+                );
+            }
+            Expression::new(
+                expression.span,
+                ExpressionKind::SpecStatement(SpecStatement {
+                    span: stmt.span,
+                    subject,
+                    operator: stmt.operator.clone(),
+                    name: stmt.name.clone(),
+                }),
+            )
+        }
+        ExpressionKind::SpecPredicate(stmt) => {
+            let subject = Box::new(expand_local_aliases_inner(
+                &stmt.subject,
+                context,
+                active,
+                dropped,
+            ));
+            let name = if !context.has_name(&stmt.name)
+                && let Some((key, alias)) = find_local_name_alias(&stmt.name, context)
+                && !active.contains(&key)
+            {
+                active.push(key);
+                let target =
+                    expand_local_aliases_inner(&alias.expression, context, active, dropped);
+                active.pop();
+                match target.kind {
+                    ExpressionKind::Name(target_name) => target_name,
+                    _ => stmt.name.clone(),
+                }
+            } else {
+                stmt.name.clone()
+            };
+            Expression::new(
+                expression.span,
+                ExpressionKind::SpecPredicate(SpecStatement {
+                    span: stmt.span,
+                    subject,
+                    operator: stmt.operator.clone(),
+                    name,
+                }),
+            )
+        }
+        ExpressionKind::SpecStatementExpr {
+            subject,
+            operator,
+            target,
+        } => Expression::new(
+            expression.span,
+            ExpressionKind::SpecStatementExpr {
+                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
+                operator: operator.clone(),
+                target: Box::new(expand_local_aliases_inner(target, context, active, dropped)),
+            },
+        ),
+        ExpressionKind::InfixSpecStatement { left, spec, right } => {
+            let mut expanded_spec = spec.clone();
+            for group in &mut expanded_spec.head_args {
+                for expr in &mut group.expressions {
+                    *expr = expand_local_aliases_inner(expr, context, active, dropped);
+                }
+            }
+            for part in &mut expanded_spec.tail {
+                for group in &mut part.args {
+                    for expr in &mut group.expressions {
+                        *expr = expand_local_aliases_inner(expr, context, active, dropped);
+                    }
+                }
+            }
+            Expression::new(
+                expression.span,
+                ExpressionKind::InfixSpecStatement {
+                    left: Box::new(expand_local_aliases_inner(left, context, active, dropped)),
+                    spec: expanded_spec,
+                    right: Box::new(expand_local_aliases_inner(right, context, active, dropped)),
+                },
+            )
+        }
+        ExpressionKind::SpecLiteral(literal) => Expression::new(
+            expression.span,
+            ExpressionKind::SpecLiteral(SpecLiteral {
+                span: literal.span,
+                form: match &literal.form {
+                    SpecLiteralForm::Is(ty) => SpecLiteralForm::Is(
+                        expand_local_aliases_in_type_inner(ty, context, active, dropped),
+                    ),
+                    SpecLiteralForm::Spec { operator, target } => SpecLiteralForm::Spec {
+                        operator: operator.clone(),
+                        target: Box::new(expand_local_aliases_inner(
+                            target, context, active, dropped,
+                        )),
+                    },
+                },
+            }),
+        ),
+        ExpressionKind::Satisfies { subject, spec } => Expression::new(
+            expression.span,
+            ExpressionKind::Satisfies {
+                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
+                spec: Box::new(expand_local_aliases_inner(spec, context, active, dropped)),
+            },
+        ),
+        ExpressionKind::Mapping { lhs, rhs } => {
+            let mut child = context.clone();
+            if let Some(params) = mapping_pattern_names(lhs) {
+                for param in params {
+                    child.declare_name(param);
+                }
+            }
+            Expression::new(
+                expression.span,
+                ExpressionKind::Mapping {
+                    lhs: Box::new(expand_local_aliases_inner(lhs, &child, active, dropped)),
+                    rhs: Box::new(expand_local_aliases_inner(rhs, &child, active, dropped)),
+                },
+            )
+        }
+        ExpressionKind::IsPredicate { subject, command } => {
+            let expanded_subject =
+                Box::new(expand_local_aliases_inner(subject, context, active, dropped));
+            let expanded_command =
+                expand_local_aliases_in_command_expression(command, context, active, dropped);
+            if let Some((key, params, actuals, alias)) =
+                find_local_command_alias(&expanded_command, context)
+                && !active.contains(&key)
+            {
+                let substituted =
+                    substitute_alias_body(&alias.expression, &params, &actuals, dropped);
+                active.push(key);
+                let expanded = expand_local_aliases_inner(&substituted, context, active, dropped);
+                active.pop();
+                if let ExpressionKind::Command(target_cmd) = expanded.kind {
+                    return Expression::new(
+                        expression.span,
+                        ExpressionKind::IsPredicate {
+                            subject: expanded_subject,
+                            command: target_cmd,
+                        },
+                    );
+                }
+            }
+            Expression::new(
+                expression.span,
+                ExpressionKind::IsPredicate {
+                    subject: expanded_subject,
+                    command: expanded_command,
+                },
+            )
+        }
+        ExpressionKind::IsNotPredicate { subject, command } => {
+            let expanded_subject =
+                Box::new(expand_local_aliases_inner(subject, context, active, dropped));
+            let expanded_command =
+                expand_local_aliases_in_command_expression(command, context, active, dropped);
+            if let Some((key, params, actuals, alias)) =
+                find_local_command_alias(&expanded_command, context)
+                && !active.contains(&key)
+            {
+                let substituted =
+                    substitute_alias_body(&alias.expression, &params, &actuals, dropped);
+                active.push(key);
+                let expanded = expand_local_aliases_inner(&substituted, context, active, dropped);
+                active.pop();
+                if let ExpressionKind::Command(target_cmd) = expanded.kind {
+                    return Expression::new(
+                        expression.span,
+                        ExpressionKind::IsNotPredicate {
+                            subject: expanded_subject,
+                            command: target_cmd,
+                        },
+                    );
+                }
+            }
+            Expression::new(
+                expression.span,
+                ExpressionKind::IsNotPredicate {
+                    subject: expanded_subject,
+                    command: expanded_command,
+                },
+            )
+        }
+        ExpressionKind::IsBuiltinPredicate { subject, ty } => Expression::new(
+            expression.span,
+            ExpressionKind::IsBuiltinPredicate {
+                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
+                ty: expand_local_aliases_in_type_inner(ty, context, active, dropped),
+            },
+        ),
+        ExpressionKind::IsNotBuiltinPredicate { subject, ty } => Expression::new(
+            expression.span,
+            ExpressionKind::IsNotBuiltinPredicate {
+                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
+                ty: expand_local_aliases_in_type_inner(ty, context, active, dropped),
+            },
+        ),
+        ExpressionKind::IsRefinedPredicate { subject, command } => Expression::new(
+            expression.span,
+            ExpressionKind::IsRefinedPredicate {
+                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
+                command: expand_local_aliases_in_refined_command(command, context, active, dropped),
+            },
+        ),
+        ExpressionKind::IsNotRefinedPredicate { subject, command } => Expression::new(
+            expression.span,
+            ExpressionKind::IsNotRefinedPredicate {
+                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
+                command: expand_local_aliases_in_refined_command(command, context, active, dropped),
+            },
+        ),
+        ExpressionKind::IsType { subject, ty } => Expression::new(
+            expression.span,
+            ExpressionKind::IsType {
+                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
+                ty: expand_local_aliases_in_type_inner(ty, context, active, dropped),
+            },
+        ),
+        ExpressionKind::Coercion { ty, value } => Expression::new(
+            expression.span,
+            ExpressionKind::Coercion {
+                ty: expand_local_aliases_in_type_inner(ty, context, active, dropped),
+                value: Box::new(expand_local_aliases_inner(value, context, active, dropped)),
+            },
+        ),
+        ExpressionKind::MemberOf {
+            subject,
+            collection,
+        } => Expression::new(
+            expression.span,
+            ExpressionKind::MemberOf {
+                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
+                collection: Box::new(expand_local_aliases_inner(
+                    collection, context, active, dropped,
+                )),
+            },
+        ),
+        ExpressionKind::FreshFor { symbol, target } => Expression::new(
+            expression.span,
+            ExpressionKind::FreshFor {
+                symbol: Box::new(expand_local_aliases_inner(symbol, context, active, dropped)),
+                target: Box::new(expand_local_aliases_inner(target, context, active, dropped)),
+            },
+        ),
+        ExpressionKind::BuiltinCommand(command) => {
+            let mut result = command.clone();
+            for group in &mut result.head_args {
+                for arg in &mut group.arguments {
+                    if let BuiltinCommandArgument::Expression(expr) = arg {
+                        *expr = expand_local_aliases_inner(expr, context, active, dropped);
+                    }
+                }
+            }
+            for part in &mut result.tail {
+                for group in &mut part.args {
+                    for arg in &mut group.arguments {
+                        if let BuiltinCommandArgument::Expression(expr) = arg {
+                            *expr = expand_local_aliases_inner(expr, context, active, dropped);
+                        }
+                    }
+                }
+            }
+            Expression::new(expression.span, ExpressionKind::BuiltinCommand(result))
+        }
+        ExpressionKind::InferredName(_)
+        | ExpressionKind::VariadicSlice(_)
+        | ExpressionKind::SubsetCall(_) => expression.clone(),
+    }
+}
+
+fn expand_local_aliases_in_command_expression(
+    command: &CommandExpression,
+    context: &TypeContext,
+    active: &mut Vec<LocalAliasKey>,
+    dropped: &mut Vec<Expression>,
+) -> CommandExpression {
+    let mut result = command.clone();
+    for group in &mut result.head_args {
+        for expr in &mut group.expressions {
+            *expr = expand_local_aliases_inner(expr, context, active, dropped);
+        }
+    }
+    for part in &mut result.tail {
+        for group in &mut part.args {
+            for expr in &mut group.expressions {
+                *expr = expand_local_aliases_inner(expr, context, active, dropped);
+            }
+        }
+    }
+    for group in &mut result.paren_args {
+        for expr in &mut group.expressions {
+            *expr = expand_local_aliases_inner(expr, context, active, dropped);
+        }
+    }
+    if let Some(cmd_ctx) = &mut result.context {
+        for arg in &mut cmd_ctx.arguments {
+            match arg {
+                CommandContextArgument::Assignment { value, .. }
+                | CommandContextArgument::Expression(value) => {
+                    *value = expand_local_aliases_inner(value, context, active, dropped);
+                }
+                CommandContextArgument::Declaration(stmt) => {
+                    *stmt = expand_local_aliases_in_declaration_statement(stmt, context);
+                }
+                CommandContextArgument::Text(_) => {}
+            }
+        }
+    }
+    result
+}
+
+fn expand_local_aliases_in_infix_command(
+    command: &InfixCommand,
+    context: &TypeContext,
+    active: &mut Vec<LocalAliasKey>,
+    dropped: &mut Vec<Expression>,
+) -> InfixCommand {
+    let mut result = command.clone();
+    for group in &mut result.head_args {
+        for expr in &mut group.expressions {
+            *expr = expand_local_aliases_inner(expr, context, active, dropped);
+        }
+    }
+    for part in &mut result.tail {
+        for group in &mut part.args {
+            for expr in &mut group.expressions {
+                *expr = expand_local_aliases_inner(expr, context, active, dropped);
+            }
+        }
+    }
+    result
+}
+
+fn expand_local_aliases_in_refined_command(
+    command: &RefinedCommandExpression,
+    context: &TypeContext,
+    active: &mut Vec<LocalAliasKey>,
+    dropped: &mut Vec<Expression>,
+) -> RefinedCommandExpression {
+    let mut result = command.clone();
+    for part in &mut result.parts {
+        for tail_part in &mut part.tail {
+            for group in &mut tail_part.args {
+                for expr in &mut group.expressions {
+                    *expr = expand_local_aliases_inner(expr, context, active, dropped);
+                }
+            }
+        }
+    }
+    for group in &mut result.head_args {
+        for expr in &mut group.expressions {
+            *expr = expand_local_aliases_inner(expr, context, active, dropped);
+        }
+    }
+    for part in &mut result.tail {
+        for group in &mut part.args {
+            for expr in &mut group.expressions {
+                *expr = expand_local_aliases_inner(expr, context, active, dropped);
+            }
+        }
+    }
+    for group in &mut result.paren_args {
+        for expr in &mut group.expressions {
+            *expr = expand_local_aliases_inner(expr, context, active, dropped);
+        }
+    }
+    result
+}
+
+fn expand_local_aliases_in_type_expression(
+    ty: &TypeExpression,
+    context: &TypeContext,
+) -> TypeExpression {
+    if context.local_expression_aliases.is_empty() {
+        return ty.clone();
+    }
+    let mut active = Vec::new();
+    let mut dropped = Vec::new();
+    expand_local_aliases_in_type_inner(ty, context, &mut active, &mut dropped)
+}
+
+fn expand_local_aliases_in_type_inner(
+    ty: &TypeExpression,
+    context: &TypeContext,
+    active: &mut Vec<LocalAliasKey>,
+    dropped: &mut Vec<Expression>,
+) -> TypeExpression {
+    match ty {
+        TypeExpression::Command(command) => {
+            let expanded_command =
+                expand_local_aliases_in_command_expression(command, context, active, dropped);
+            if let Some((key, params, actuals, alias)) =
+                find_local_command_alias(&expanded_command, context)
+                && !active.contains(&key)
+            {
+                let substituted =
+                    substitute_alias_body(&alias.expression, &params, &actuals, dropped);
+                active.push(key);
+                let expanded = expand_local_aliases_inner(&substituted, context, active, dropped);
+                active.pop();
+                if let Some(target_ty) = expression_as_type_expression(&expanded) {
+                    return target_ty;
+                }
+            }
+            TypeExpression::Command(expanded_command)
+        }
+        TypeExpression::RefinedCommand(command) => TypeExpression::RefinedCommand(
+            expand_local_aliases_in_refined_command(command, context, active, dropped),
+        ),
+        TypeExpression::Tuple(tuple) => TypeExpression::Tuple(TupleType {
+            span: tuple.span,
+            elements: tuple
+                .elements
+                .iter()
+                .map(|spec| expand_local_aliases_in_fn_type_spec(spec, context, active, dropped))
+                .collect(),
+        }),
+        TypeExpression::Set(set) => TypeExpression::Set(SetType {
+            span: set.span,
+            element: match &set.element {
+                SetTypeElement::Spec(spec) => SetTypeElement::Spec(
+                    expand_local_aliases_in_fn_type_spec(spec, context, active, dropped),
+                ),
+                SetTypeElement::Tuple(tuple) => SetTypeElement::Tuple(TupleType {
+                    span: tuple.span,
+                    elements: tuple
+                        .elements
+                        .iter()
+                        .map(|spec| {
+                            expand_local_aliases_in_fn_type_spec(spec, context, active, dropped)
+                        })
+                        .collect(),
+                }),
+            },
+        }),
+        TypeExpression::Function(function) => TypeExpression::Function(FunctionType {
+            span: function.span,
+            inputs: function
+                .inputs
+                .iter()
+                .map(|spec| expand_local_aliases_in_fn_type_spec(spec, context, active, dropped))
+                .collect(),
+            output: expand_local_aliases_in_fn_type_spec(
+                &function.output,
+                context,
+                active,
+                dropped,
+            ),
+        }),
+        TypeExpression::Builtin { .. } | TypeExpression::Parameter { .. } => ty.clone(),
+    }
+}
+
+fn expand_local_aliases_in_fn_type_spec(
+    spec: &FunctionTypeSpec,
+    context: &TypeContext,
+    active: &mut Vec<LocalAliasKey>,
+    dropped: &mut Vec<Expression>,
+) -> FunctionTypeSpec {
+    FunctionTypeSpec {
+        span: spec.span,
+        subject: spec.subject.clone(),
+        kind: match &spec.kind {
+            FunctionTypeSpecKind::Is(ty) => FunctionTypeSpecKind::Is(Box::new(
+                expand_local_aliases_in_type_inner(ty, context, active, dropped),
+            )),
+            FunctionTypeSpecKind::Spec { operator, target } => FunctionTypeSpecKind::Spec {
+                operator: operator.clone(),
+                target: Box::new(expand_local_aliases_inner(target, context, active, dropped)),
+            },
+        },
+    }
+}
+
+fn expand_local_aliases_in_declaration_statement(
+    statement: &DeclarationStatement,
+    context: &TypeContext,
+) -> DeclarationStatement {
+    if context.local_expression_aliases.is_empty() {
+        return statement.clone();
+    }
+    let mut result = statement.clone();
+    if let Some(definition) = &result.definition {
+        result.definition = Some(expand_local_aliases_in_expression(definition, context).0);
+    }
+    if let Some(relation) = &mut result.relation {
+        match relation {
+            DeclarationRelation::Is(ty) => {
+                *ty = expand_local_aliases_in_type_expression(ty, context);
+            }
+            DeclarationRelation::Spec { target, .. } => {
+                *target = Box::new(expand_local_aliases_in_expression(target, context).0);
+            }
+            DeclarationRelation::InfixSpec { spec, target } => {
+                for group in &mut spec.head_args {
+                    for expr in &mut group.expressions {
+                        *expr = expand_local_aliases_in_expression(expr, context).0;
+                    }
+                }
+                for part in &mut spec.tail {
+                    for group in &mut part.args {
+                        for expr in &mut group.expressions {
+                            *expr = expand_local_aliases_in_expression(expr, context).0;
+                        }
+                    }
+                }
+                *target = Box::new(expand_local_aliases_in_expression(target, context).0);
+            }
+        }
+    }
+    result
+}
+
+fn substitute_alias_body(
+    body: &Expression,
+    params: &[String],
+    actuals: &[Expression],
+    dropped: &mut Vec<Expression>,
+) -> Expression {
+    let mut substitutions = HashMap::new();
+    let body_key = key_for_expression(body);
+    for (param, actual) in params.iter().zip(actuals.iter()) {
+        if !key_mentions_name(&body_key, param) {
+            dropped.push(actual.clone());
+        }
+        substitutions.insert(param.clone(), actual.clone());
+    }
+    substitute_expression(body, &substitutions)
+}
+
+fn find_local_name_alias<'a>(
+    name: &str,
+    context: &'a TypeContext,
+) -> Option<(LocalAliasKey, &'a ExpressionAlias)> {
+    let target = unstropped_name(name);
+    for alias in context.local_expression_aliases.iter() {
+        let ExpressionAliasLhs::Form(FormOrDeclaration {
+            kind: FormOrDeclarationKind::Name(lhs_name),
+            ..
+        }) = &alias.lhs
+        else {
+            continue;
+        };
+        if unstropped_name(lhs_name) == target {
+            return Some((LocalAliasKey::Symbol(target), alias));
+        }
+    }
+    None
+}
+
+fn find_local_function_alias<'a>(
+    name: &str,
+    arity: usize,
+    context: &'a TypeContext,
+) -> Option<(LocalAliasKey, Vec<String>, &'a ExpressionAlias)> {
+    let target = unstropped_name(name);
+    for alias in context.local_expression_aliases.iter() {
+        let ExpressionAliasLhs::Form(form) = &alias.lhs else {
+            continue;
+        };
+        let FormOrDeclarationKind::FunctionDeclaration {
+            name: alias_opt_name,
+            form,
+        } = &form.kind
+        else {
+            continue;
+        };
+        let fn_name = unstropped_name(alias_opt_name.as_ref().unwrap_or(&form.name));
+        if fn_name != target
+            || form.magnetic_placeholder.is_some()
+            || form.variadic_parameter.is_some()
+        {
             continue;
         }
-        let substitutions = parameters
+        let params = function_form_parameters(form);
+        if params.len() == arity {
+            return Some((LocalAliasKey::Symbol(target), params, alias));
+        }
+    }
+    None
+}
+
+fn find_local_binary_operator_alias<'a>(
+    symbol: &str,
+    kind: NamedOperatorKind,
+    context: &'a TypeContext,
+) -> Option<(LocalAliasKey, Vec<String>, &'a ExpressionAlias)> {
+    for alias in context.local_expression_aliases.iter() {
+        let ExpressionAliasLhs::Form(FormOrDeclaration {
+            kind:
+                FormOrDeclarationKind::InfixOperator {
+                    left,
+                    operator,
+                    right,
+                },
+            ..
+        }) = &alias.lhs
+        else {
+            continue;
+        };
+        if operator.text == symbol && operator.kind == kind {
+            return Some((
+                LocalAliasKey::BinaryOperator(symbol.to_owned(), kind),
+                vec![left.name.clone(), right.name.clone()],
+                alias,
+            ));
+        }
+    }
+    None
+}
+
+fn find_local_prefix_operator_alias<'a>(
+    symbol: &str,
+    context: &'a TypeContext,
+) -> Option<(LocalAliasKey, String, &'a ExpressionAlias)> {
+    for alias in context.local_expression_aliases.iter() {
+        let ExpressionAliasLhs::Form(FormOrDeclaration {
+            kind:
+                FormOrDeclarationKind::PrefixOperator {
+                    operator,
+                    placeholder,
+                },
+            ..
+        }) = &alias.lhs
+        else {
+            continue;
+        };
+        if operator.text == symbol {
+            return Some((
+                LocalAliasKey::PrefixOperator(symbol.to_owned()),
+                placeholder.name.clone(),
+                alias,
+            ));
+        }
+    }
+    None
+}
+
+fn find_local_postfix_operator_alias<'a>(
+    symbol: &str,
+    context: &'a TypeContext,
+) -> Option<(LocalAliasKey, String, &'a ExpressionAlias)> {
+    for alias in context.local_expression_aliases.iter() {
+        let ExpressionAliasLhs::Form(FormOrDeclaration {
+            kind:
+                FormOrDeclarationKind::PostfixOperator {
+                    placeholder,
+                    operator,
+                },
+            ..
+        }) = &alias.lhs
+        else {
+            continue;
+        };
+        if operator.text == symbol {
+            return Some((
+                LocalAliasKey::PostfixOperator(symbol.to_owned()),
+                placeholder.name.clone(),
+                alias,
+            ));
+        }
+    }
+    None
+}
+
+fn find_local_command_alias<'a>(
+    command: &CommandExpression,
+    context: &'a TypeContext,
+) -> Option<(LocalAliasKey, Vec<String>, Vec<Expression>, &'a ExpressionAlias)> {
+    let active_command = active_command_expression(command, context);
+    let use_shape = shape_for_command_expression(&active_command);
+    for alias in context.local_expression_aliases.iter() {
+        let ExpressionAliasLhs::Command(header) = &alias.lhs else {
+            continue;
+        };
+        let alias_shape = shape_for_command_header_node(header);
+        if alias_shape.signature != use_shape.signature
+            || !argument_groups_match(&alias_shape.arg_groups, &use_shape.arg_groups)
+        {
+            continue;
+        }
+        let params: Option<Vec<String>> = command_header_forms(header)
             .into_iter()
-            .zip(arguments.iter().cloned())
-            .collect::<HashMap<_, _>>();
-        let key = format!("{name}/{}", arguments.len());
-        return Some((
-            key,
-            substitute_expression(&alias.expression, &substitutions),
-        ));
+            .map(simple_alias_form_parameter_name)
+            .collect();
+        let Some(params) = params else {
+            continue;
+        };
+        let actuals: Vec<Expression> = command_expression_arguments(&active_command)
+            .into_iter()
+            .cloned()
+            .collect();
+        if params.len() == actuals.len() {
+            return Some((
+                LocalAliasKey::Command(use_shape.signature),
+                params,
+                actuals,
+                alias,
+            ));
+        }
+    }
+    None
+}
+
+fn find_local_infix_command_alias<'a>(
+    left: &Expression,
+    command: &InfixCommand,
+    right: &Expression,
+    context: &'a TypeContext,
+) -> Option<(LocalAliasKey, Vec<String>, Vec<Expression>, &'a ExpressionAlias)> {
+    let active_command = active_infix_command(command, context);
+    let use_shape = shape_for_infix_command(&active_command);
+    for alias in context.local_expression_aliases.iter() {
+        let ExpressionAliasLhs::InfixCommand(header) = &alias.lhs else {
+            continue;
+        };
+        let alias_shape = shape_for_infix_command_header(header);
+        if alias_shape.signature != use_shape.signature
+            || !argument_groups_match(&alias_shape.arg_groups, &use_shape.arg_groups)
+        {
+            continue;
+        }
+        let params: Option<Vec<String>> = infix_header_forms(header)
+            .into_iter()
+            .map(simple_alias_form_parameter_name)
+            .collect();
+        let Some(params) = params else {
+            continue;
+        };
+        let mut actuals = Vec::new();
+        if header.left.is_some() {
+            actuals.push(left.clone());
+        }
+        actuals.extend(
+            infix_command_arguments(&active_command)
+                .into_iter()
+                .cloned(),
+        );
+        if header.right.is_some() {
+            actuals.push(right.clone());
+        }
+        if params.len() == actuals.len() {
+            return Some((
+                LocalAliasKey::InfixCommand(use_shape.signature),
+                params,
+                actuals,
+                alias,
+            ));
+        }
     }
     None
 }
@@ -13842,6 +16309,15 @@ fn check_type_expression(
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
+    if !context.local_expression_aliases.is_empty() {
+        let expanded = expand_local_aliases_in_type_expression(ty, context);
+        if expanded != *ty {
+            let mut child = context.clone();
+            child.clear_local_expression_aliases();
+            check_type_expression(&expanded, &child, path, locator, registry, event_log);
+            return;
+        }
+    }
     match ty {
         TypeExpression::Builtin { .. } => {}
         // A bare name used as a type (`x is T`) is only valid when `T` is a known
@@ -14857,6 +17333,14 @@ fn expression_result_facts(
     registry: &SignatureRegistry,
     resolving: &mut HashSet<String>,
 ) -> Vec<TypeFact> {
+    if !context.local_expression_aliases.is_empty() {
+        let (expanded, _) = expand_local_aliases_in_expression(expression, context);
+        if expanded != *expression {
+            let mut child = context.clone();
+            child.clear_local_expression_aliases();
+            return expression_result_facts(&expanded, result_subject, &child, registry, resolving);
+        }
+    }
     if let ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } =
         &expression.kind
     {
@@ -15530,6 +18014,14 @@ fn effective_key_for_expression_inner(
     registry: &SignatureRegistry,
     resolving: &mut HashSet<String>,
 ) -> String {
+    if !context.local_expression_aliases.is_empty() {
+        let (expanded, _) = expand_local_aliases_in_expression(expression, context);
+        if expanded != *expression {
+            let mut child = context.clone();
+            child.clear_local_expression_aliases();
+            return effective_key_for_expression_inner(&expanded, &child, registry, resolving);
+        }
+    }
     if let ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } =
         &expression.kind
     {
@@ -24319,7 +26811,7 @@ fn declare_subset_call_names(subset: &SubsetCall, context: &mut TypeContext) {
 /// bare-name type `TypeExpression::Parameter`) whose name is a key of
 /// `substitutions` with the mapped expression. Used to instantiate a command's
 /// set-definition body with its actual arguments at a membership use site.
-fn substitute_expression(
+pub(super) fn substitute_expression(
     expression: &Expression,
     substitutions: &HashMap<String, Expression>,
 ) -> Expression {
@@ -24393,9 +26885,16 @@ fn substitute_expression(
             right,
         } => ExpressionKind::InfixCommand {
             left: boxed(left),
-            command: command.clone(),
+            command: substitute_infix_command(command, substitutions),
             right: boxed(right),
         },
+        ExpressionKind::InfixSpecStatement { left, spec, right } => {
+            ExpressionKind::InfixSpecStatement {
+                left: boxed(left),
+                spec: substitute_infix_spec(spec, substitutions),
+                right: boxed(right),
+            }
+        }
         ExpressionKind::Prefix {
             operator,
             expression,
@@ -24437,6 +26936,21 @@ fn substitute_expression(
                 })
             }
         }
+        ExpressionKind::SpecPredicate(statement) => {
+            let name = match substitutions.get(&statement.name) {
+                Some(Expression {
+                    kind: ExpressionKind::Name(new_name),
+                    ..
+                }) => new_name.clone(),
+                _ => statement.name.clone(),
+            };
+            ExpressionKind::SpecPredicate(SpecStatement {
+                span: statement.span,
+                subject: boxed(&statement.subject),
+                operator: statement.operator.clone(),
+                name,
+            })
+        }
         ExpressionKind::SpecStatementExpr {
             subject,
             operator,
@@ -24462,10 +26976,38 @@ fn substitute_expression(
             subject: boxed(subject),
             spec: boxed(spec),
         },
-        ExpressionKind::Mapping { lhs, rhs } => ExpressionKind::Mapping {
-            lhs: boxed(lhs),
-            rhs: boxed(rhs),
+        ExpressionKind::Mapping { lhs, rhs } => {
+            let mut rhs_substitutions = substitutions.clone();
+            if let Some(params) = mapping_pattern_names(lhs) {
+                for param in params {
+                    rhs_substitutions.remove(&param);
+                }
+            }
+            ExpressionKind::Mapping {
+                lhs: boxed(lhs),
+                rhs: Box::new(substitute_expression(rhs, &rhs_substitutions)),
+            }
+        }
+        ExpressionKind::IsPredicate { subject, command } => ExpressionKind::IsPredicate {
+            subject: boxed(subject),
+            command: substitute_command_expression(command, substitutions),
         },
+        ExpressionKind::IsNotPredicate { subject, command } => ExpressionKind::IsNotPredicate {
+            subject: boxed(subject),
+            command: substitute_command_expression(command, substitutions),
+        },
+        ExpressionKind::IsRefinedPredicate { subject, command } => {
+            ExpressionKind::IsRefinedPredicate {
+                subject: boxed(subject),
+                command: substitute_refined_command_expression(command, substitutions),
+            }
+        }
+        ExpressionKind::IsNotRefinedPredicate { subject, command } => {
+            ExpressionKind::IsNotRefinedPredicate {
+                subject: boxed(subject),
+                command: substitute_refined_command_expression(command, substitutions),
+            }
+        }
         ExpressionKind::IsType { subject, ty } => ExpressionKind::IsType {
             subject: boxed(subject),
             ty: substitute_type_expression(ty, substitutions),
@@ -24495,17 +27037,145 @@ fn substitute_expression(
             symbol: boxed(symbol),
             target: boxed(target),
         },
-        // Predicate/command-heavy and leaf nodes not expected to carry substitutable
-        // parameters inside a set-definition body are left unchanged.
+        ExpressionKind::IndexedCall(call) => {
+            let target = match substitutions.get(&call.target) {
+                Some(Expression {
+                    kind: ExpressionKind::Name(new_name),
+                    ..
+                }) => new_name.clone(),
+                _ => call.target.clone(),
+            };
+            ExpressionKind::IndexedCall(IndexedCall {
+                span: call.span,
+                target,
+                indices: call.indices.iter().map(sub).collect(),
+            })
+        }
+        ExpressionKind::FunctionNamedCall { name, elements } => {
+            let name = match substitutions.get(name) {
+                Some(Expression {
+                    kind: ExpressionKind::Name(new_name),
+                    ..
+                }) => new_name.clone(),
+                _ => name.clone(),
+            };
+            ExpressionKind::FunctionNamedCall {
+                name,
+                elements: elements
+                    .iter()
+                    .map(|element| FunctionNamedExpressionElement {
+                        span: element.span,
+                        lhs: element.lhs.clone(),
+                        expression: sub(&element.expression),
+                    })
+                    .collect(),
+            }
+        }
+        ExpressionKind::VariadicAssignment { target, value } => ExpressionKind::VariadicAssignment {
+            target: target.clone(),
+            value: boxed(value),
+        },
+        // Leaf nodes not expected to carry substitutable parameters are left unchanged.
         other => other.clone(),
     };
     Expression::new(expression.span, kind)
+}
+
+fn substitute_infix_command(
+    command: &InfixCommand,
+    substitutions: &HashMap<String, Expression>,
+) -> InfixCommand {
+    let mut result = command.clone();
+    for group in &mut result.head_args {
+        for expr in &mut group.expressions {
+            *expr = substitute_expression(expr, substitutions);
+        }
+    }
+    for part in &mut result.tail {
+        for group in &mut part.args {
+            for expr in &mut group.expressions {
+                *expr = substitute_expression(expr, substitutions);
+            }
+        }
+    }
+    result
+}
+
+fn substitute_infix_spec(
+    spec: &InfixSpec,
+    substitutions: &HashMap<String, Expression>,
+) -> InfixSpec {
+    let mut result = spec.clone();
+    if let Some(refinement) = &mut result.refinement {
+        for part in &mut refinement.parts {
+            for tail_part in &mut part.tail {
+                for group in &mut tail_part.args {
+                    for expr in &mut group.expressions {
+                        *expr = substitute_expression(expr, substitutions);
+                    }
+                }
+            }
+        }
+    }
+    for group in &mut result.head_args {
+        for expr in &mut group.expressions {
+            *expr = substitute_expression(expr, substitutions);
+        }
+    }
+    for part in &mut result.tail {
+        for group in &mut part.args {
+            for expr in &mut group.expressions {
+                *expr = substitute_expression(expr, substitutions);
+            }
+        }
+    }
+    result
+}
+
+fn substitute_refined_command_expression(
+    command: &RefinedCommandExpression,
+    substitutions: &HashMap<String, Expression>,
+) -> RefinedCommandExpression {
+    let mut result = command.clone();
+    for part in &mut result.parts {
+        for tail_part in &mut part.tail {
+            for group in &mut tail_part.args {
+                for expr in &mut group.expressions {
+                    *expr = substitute_expression(expr, substitutions);
+                }
+            }
+        }
+    }
+    for group in &mut result.head_args {
+        for expr in &mut group.expressions {
+            *expr = substitute_expression(expr, substitutions);
+        }
+    }
+    for part in &mut result.tail {
+        for group in &mut part.args {
+            for expr in &mut group.expressions {
+                *expr = substitute_expression(expr, substitutions);
+            }
+        }
+    }
+    for group in &mut result.paren_args {
+        for expr in &mut group.expressions {
+            *expr = substitute_expression(expr, substitutions);
+        }
+    }
+    result
 }
 
 fn substitute_set_expression(
     set: &SetExpression,
     substitutions: &HashMap<String, Expression>,
 ) -> SetExpression {
+    let mut bound = HashSet::new();
+    collect_defined_symbols_from_set_target(&set.target, &mut bound);
+    let mut body_substitutions = substitutions.clone();
+    for name in &bound {
+        body_substitutions.remove(name);
+    }
     let target = match &set.target.kind {
         SetTargetKind::Expression {
             expression,
@@ -24531,11 +27201,11 @@ fn substitute_set_expression(
         specs: set
             .specs
             .iter()
-            .map(|spec| substitute_expression(spec, substitutions))
+            .map(|spec| substitute_expression(spec, &body_substitutions))
             .collect(),
         predicate: set.predicate.as_ref().map(|predicate| match predicate {
             SetPredicate::Expression(expr) => {
-                SetPredicate::Expression(Box::new(substitute_expression(expr, substitutions)))
+                SetPredicate::Expression(Box::new(substitute_expression(expr, &body_substitutions)))
             }
             other => other.clone(),
         }),
@@ -25096,6 +27766,14 @@ fn facts_from_declaration_statement_in_context(
     statement: &DeclarationStatement,
     context: &TypeContext,
 ) -> Vec<TypeFact> {
+    if !context.local_expression_aliases.is_empty() {
+        let expanded = expand_local_aliases_in_declaration_statement(statement, context);
+        if expanded != *statement {
+            let mut child = context.clone();
+            child.clear_local_expression_aliases();
+            return facts_from_declaration_statement_in_context(&expanded, &child);
+        }
+    }
     let Some(relation) = &statement.relation else {
         return facts_from_declaration_cast_definition_in_context(statement, context);
     };
@@ -25360,6 +28038,17 @@ fn facts_from_declaration_is_in_context(
             signature: signature.clone(),
         })
         .collect()
+}
+
+fn declaration_substitution_in_context(
+    statement: &DeclarationStatement,
+    context: &TypeContext,
+) -> Option<(String, String)> {
+    if !context.local_expression_aliases.is_empty() {
+        let expanded = expand_local_aliases_in_declaration_statement(statement, context);
+        return declaration_substitution(&expanded);
+    }
+    declaration_substitution(statement)
 }
 
 fn declaration_substitution(statement: &DeclarationStatement) -> Option<(String, String)> {
@@ -25631,6 +28320,14 @@ fn fact_from_expression_in_context(
     expression: &Expression,
     context: &TypeContext,
 ) -> Option<TypeFact> {
+    if !context.local_expression_aliases.is_empty() {
+        let (expanded, _) = expand_local_aliases_in_expression(expression, context);
+        if expanded != *expression {
+            let mut child = context.clone();
+            child.clear_local_expression_aliases();
+            return fact_from_expression_in_context(&expanded, &child);
+        }
+    }
     match &expression.kind {
         ExpressionKind::IsType { subject, ty } => {
             fact_from_type_assertion_in_context(subject, ty, context)

@@ -59,6 +59,15 @@ pub(crate) fn mapping_parameter_invocation_signatures(
     })
 }
 
+/// Substitutes bare parameter names in an expression AST with replacement
+/// expressions, respecting local binders inside `Mapping` and `Set`.
+pub(crate) fn substitute_expression_ast(
+    expression: &Expression,
+    substitutions: &HashMap<String, Expression>,
+) -> Expression {
+    typecheck::substitute_expression(expression, substitutions)
+}
+
 // =============================================================================
 
 const ORIGIN: &str = "semantic_check";

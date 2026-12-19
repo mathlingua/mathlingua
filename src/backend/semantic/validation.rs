@@ -8,16 +8,103 @@ pub(super) fn validate_document_references(
 ) {
     let mut locator = SourceLocator::new(&file.source);
     for item in &file.document.items {
-        walk_top_level_item(item, &mut |shape| {
-            validate_reference_shape(
+        locator.begin_item();
+        let local_aliases = collect_local_command_alias_shapes(top_level_item_aliases(item));
+        walk_top_level_item_body(item, &mut |shape| {
+            validate_reference_shape_with_local_aliases(
                 file.path.as_path(),
                 locator.locate_reference(shape),
                 shape,
+                &local_aliases,
+                None,
                 registry,
                 event_log,
             );
         });
+        if let Some(aliases) = top_level_item_aliases(item) {
+            for alias_item in &aliases.arguments {
+                let AliasItem::Alias(group) = alias_item;
+                let own_signature = local_alias_command_signature(&group.alias.argument);
+                walk_local_alias_rhs(&group.alias.argument, &mut |shape| {
+                    validate_reference_shape_with_local_aliases(
+                        file.path.as_path(),
+                        locator.locate_reference(shape),
+                        shape,
+                        &local_aliases,
+                        own_signature.as_deref(),
+                        registry,
+                        event_log,
+                    );
+                });
+            }
+        }
     }
+}
+
+fn collect_local_command_alias_shapes(
+    aliases: Option<&AliasesSection>,
+) -> HashMap<String, SignatureShape> {
+    let mut shapes = HashMap::new();
+    let Some(aliases) = aliases else {
+        return shapes;
+    };
+    for alias_item in &aliases.arguments {
+        let AliasItem::Alias(group) = alias_item;
+        let AliasKind::Expression(alias) = &group.alias.argument else {
+            continue;
+        };
+        let shape = match &alias.lhs {
+            ExpressionAliasLhs::Command(command) => shape_for_command_header_node(command),
+            ExpressionAliasLhs::InfixCommand(command) => shape_for_infix_command_header(command),
+            ExpressionAliasLhs::Form(_) | ExpressionAliasLhs::Member(_) => continue,
+        };
+        shapes.entry(shape.signature.clone()).or_insert(shape);
+    }
+    shapes
+}
+
+fn local_alias_command_signature(kind: &AliasKind) -> Option<String> {
+    let AliasKind::Expression(alias) = kind else {
+        return None;
+    };
+    match &alias.lhs {
+        ExpressionAliasLhs::Command(command) => Some(shape_for_command_header_node(command).signature),
+        ExpressionAliasLhs::InfixCommand(command) => {
+            Some(shape_for_infix_command_header(command).signature)
+        }
+        ExpressionAliasLhs::Form(_) | ExpressionAliasLhs::Member(_) => None,
+    }
+}
+
+fn validate_reference_shape_with_local_aliases(
+    path: &Path,
+    position: Option<SourcePosition>,
+    shape: &SignatureShape,
+    local_aliases: &HashMap<String, SignatureShape>,
+    exclude_signature: Option<&str>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    if exclude_signature != Some(shape.signature.as_str())
+        && let Some(local_shape) = local_aliases.get(&shape.signature)
+    {
+        if !argument_groups_match(&local_shape.arg_groups, &shape.arg_groups) {
+            emit_error(
+                event_log,
+                path,
+                position,
+                format!(
+                    "Command signature `{}` expects argument shape `{}` but found `{}`",
+                    shape.signature,
+                    format_arg_groups(&local_shape.arg_groups),
+                    format_arg_groups(&shape.arg_groups)
+                ),
+            );
+        }
+        return;
+    }
+
+    validate_reference_shape(path, position, shape, registry, event_log);
 }
 
 pub(super) fn validate_reference_shape(

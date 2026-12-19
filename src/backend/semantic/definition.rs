@@ -36,8 +36,21 @@ pub fn find_definition(
     // `called:`/`written:` prose stay visible. Offsets stay aligned with
     // `target_source`.
     let masked = mask_mlg_fences(target_source);
-    let signature = signature_at_offset(&masked, offset, &registry)
+    let target_path = files
+        .iter()
+        .find(|file| file.source == target_source)
+        .map(|file| file.path.clone())
+        .unwrap_or_default();
+    let local_defs = active_local_alias_definitions(target_source, offset);
+    let signature = signature_at_offset(&masked, offset, &registry, &local_defs)
         .or_else(|| inherited_refined_signature_at_offset(&masked, offset, &registry))?;
+    if let Some(local) = local_defs.iter().find(|def| def.signature == signature) {
+        return Some(DefinitionSite {
+            path: target_path,
+            row: local.row,
+            column: local.column,
+        });
+    }
     let entry = registry.definitions.get(&signature)?;
     let position = entry.position?;
     Some(DefinitionSite {
@@ -49,6 +62,134 @@ pub fn find_definition(
 
 // =============================================================================
 
+struct LocalAliasDefinition {
+    signature: String,
+    row: usize,
+    column: usize,
+}
+
+/// Collects command and infix-command aliases defined in the `Appendix: . aliases:`
+/// section of the top-level item covering `offset`. An alias entry whose own RHS
+/// (after `:=>`) contains `offset` is excluded so that go-to-definition on a
+/// self-overriding RHS resolves to the outer/global definition.
+fn active_local_alias_definitions(source: &str, offset: usize) -> Vec<LocalAliasDefinition> {
+    let mut line_starts = vec![0usize];
+    for (idx, byte) in source.bytes().enumerate() {
+        if byte == b'\n' {
+            line_starts.push(idx + 1);
+        }
+    }
+    let clamped = offset.min(source.len());
+    let offset_row = match line_starts.binary_search(&clamped) {
+        Ok(row) => row,
+        Err(next) => next.saturating_sub(1),
+    };
+
+    let mut sink = EventLog::new();
+    let groups = ProtoParser::new(source, &mut sink).parse();
+    let Some(group) = groups
+        .iter()
+        .rev()
+        .find(|group| group.metadata.row <= offset_row)
+    else {
+        return Vec::new();
+    };
+
+    let Some(appendix) = group
+        .sections
+        .iter()
+        .find(|section| section.label == "Appendix")
+    else {
+        return Vec::new();
+    };
+    let Some(aliases_section) = appendix.arguments.iter().find_map(|arg| match arg {
+        ProtoArgument::Group(sub) => sub.sections.iter().find(|sec| sec.label == "aliases"),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+
+    let mut defs = Vec::new();
+    for arg in &aliases_section.arguments {
+        let ProtoArgument::Group(alias_group) = arg else {
+            continue;
+        };
+        let Some(alias_sec) = alias_group
+            .sections
+            .iter()
+            .find(|sec| sec.label == "alias")
+        else {
+            continue;
+        };
+        let Some((raw_text, alias_row)) = alias_sec
+            .inline_argument
+            .as_deref()
+            .map(|text| (text, alias_sec.metadata.row))
+            .or_else(|| {
+                alias_sec.arguments.iter().find_map(|inner| match inner {
+                    ProtoArgument::Formulation(f) => Some((f.text.as_str(), f.metadata.row)),
+                    _ => None,
+                })
+            })
+        else {
+            continue;
+        };
+        let Ok(alias) = crate::frontend::formulation::parse_expression_alias(raw_text) else {
+            continue;
+        };
+        let signatures: Vec<String> = match &alias.lhs {
+            ExpressionAliasLhs::Command(header) => shapes_for_command_header_node(header)
+                .into_iter()
+                .map(|shape| shape.shape.signature)
+                .collect(),
+            ExpressionAliasLhs::InfixCommand(header) => shapes_for_infix_command_header(header)
+                .into_iter()
+                .map(|shape| shape.shape.signature)
+                .collect(),
+            _ => continue,
+        };
+
+        let line_start = line_starts.get(alias_row).copied().unwrap_or(0);
+        let entry_start = source[line_start..]
+            .find(raw_text)
+            .map(|rel| line_start + rel)
+            .or_else(|| {
+                let first_line = raw_text.lines().next().unwrap_or(raw_text);
+                source[line_start..]
+                    .find(first_line)
+                    .map(|rel| line_start + rel)
+            })
+            .unwrap_or(line_start);
+
+        if let Some(arrow_rel) = raw_text.find(":=>") {
+            let rhs_start = entry_start + arrow_rel + 3;
+            let rhs_end = entry_start + raw_text.len();
+            if offset >= rhs_start && offset <= rhs_end {
+                continue;
+            }
+            let lhs_slice = &raw_text[..arrow_rel];
+            let slash_abs = lhs_slice
+                .find('\\')
+                .map(|rel| entry_start + rel)
+                .unwrap_or(entry_start);
+            let row = match line_starts.binary_search(&slash_abs) {
+                Ok(r) => r,
+                Err(next) => next.saturating_sub(1),
+            };
+            let column = slash_abs.saturating_sub(line_starts[row]);
+            for signature in signatures {
+                defs.push(LocalAliasDefinition {
+                    signature,
+                    row,
+                    column,
+                });
+            }
+        }
+    }
+
+    defs
+}
+
 /// The signature of the command occurrence covering `offset`. Every `\` in
 /// `source` is a candidate command start; a candidate wins when its matched
 /// extent `[start, end)` contains the cursor. Ties prefer the start closest to
@@ -58,13 +199,19 @@ fn signature_at_offset(
     source: &str,
     offset: usize,
     registry: &SignatureRegistry,
+    local_defs: &[LocalAliasDefinition],
 ) -> Option<String> {
     let mut best: Option<(usize, &str)> = None;
     for (start, _) in source.match_indices('\\') {
         if start > offset {
             break;
         }
-        for signature in registry.definitions.keys() {
+        let candidates = registry
+            .definitions
+            .keys()
+            .map(String::as_str)
+            .chain(local_defs.iter().map(|def| def.signature.as_str()));
+        for signature in candidates {
             let Some(end) = signature_match_end(source, start, signature) else {
                 continue;
             };
@@ -580,5 +727,97 @@ mod tests {
             .expect("resolves inherited infix spec base");
         assert_eq!(base_site.path, PathBuf::from("defs.mlg"));
         assert_eq!(base_site.row, 8);
+    }
+
+    #[test]
+    fn resolves_local_command_and_infix_aliases_and_overrides_global_definitions() {
+        let source = concat!(
+            "[\\set]\nDeclares: S\nId: \"11111111-1111-4111-8111-111111111111\"\n\n",
+            "[A \\.set.union./ B]\nDefines: C\nwhen: A, B is \\set\nId: \"22222222-2222-4222-8222-222222222222\"\n\n",
+            "[A \\.set.intersect./ B]\nDefines: C\nwhen: A, B is \\set\nId: \"33333333-3333-4333-8333-333333333333\"\n\n",
+            "[A \\.cap./ B]\nEquivalent:\nwhen: A, B is \\set\nto:\n. A \\.set.intersect./ B\nId: \"44444444-4444-4444-8444-444444444444\"\n\n",
+            "[\\de.morgans.laws]\n",
+            "Theorem:\n",
+            "given: A, B, C is \\set\n",
+            "then:\n",
+            ". (B \\.cup./ C) = B \\.cap./ C\n",
+            "Appendix:\n",
+            ". aliases:\n",
+            "  . alias: A \\.cup./ B :=> A \\.set.union./ B\n",
+            "  . alias: A \\.cap./ B :=> A \\.set.intersect./ B\n",
+            "Id: \"55555555-5555-4555-8555-555555555555\"\n\n",
+            "Theorem:\n",
+            "given: A, B is \\set\n",
+            "then: A \\.cap./ B = A \\.cap./ B\n",
+            "Id: \"66666666-6666-4666-8666-666666666666\"\n",
+        );
+        let files = vec![parsed("sets.mlg", source)];
+
+        // In de.morgans.laws, `\.cup./` resolves to its local alias line.
+        let cup_use = offset_of(source, "(B \\.cup./ C)", 5);
+        let cup_site = find_definition(&files, source, cup_use).expect("resolves local cup");
+        let cup_alias_row = source
+            .lines()
+            .position(|line| line.contains(". alias: A \\.cup./ B"))
+            .unwrap();
+        assert_eq!(cup_site.path, PathBuf::from("sets.mlg"));
+        assert_eq!(cup_site.row, cup_alias_row);
+
+        // In de.morgans.laws, `\.cap./` overrides global `[A \.cap./ B]` and resolves to the local alias line.
+        let cap_use = offset_of(source, "= B \\.cap./ C", 6);
+        let cap_site = find_definition(&files, source, cap_use).expect("resolves local cap");
+        let cap_alias_row = source
+            .lines()
+            .position(|line| line.contains(". alias: A \\.cap./ B"))
+            .unwrap();
+        assert_eq!(cap_site.row, cap_alias_row);
+
+        // On the RHS of `. alias: A \.cap./ B :=> A \.set.intersect./ B`, `\.set.intersect./` resolves globally.
+        let rhs_use = source.rfind("\\.set.intersect./").unwrap() + 3;
+        let rhs_site = find_definition(&files, source, rhs_use).expect("resolves alias RHS");
+        let global_intersect_row = source
+            .lines()
+            .position(|line| line == "[A \\.set.intersect./ B]")
+            .unwrap();
+        assert_eq!(rhs_site.row, global_intersect_row);
+
+        // In the second theorem (without local aliases), `\.cap./` resolves to the global `[A \.cap./ B]`.
+        let other_cap_use = offset_of(source, "then: A \\.cap./ B", 10);
+        let other_cap_site =
+            find_definition(&files, source, other_cap_use).expect("resolves global cap");
+        let global_cap_row = source
+            .lines()
+            .position(|line| line == "[A \\.cap./ B]")
+            .unwrap();
+        assert_eq!(other_cap_site.row, global_cap_row);
+    }
+
+    #[test]
+    fn resolves_self_overriding_alias_rhs_to_global_command() {
+        let source = concat!(
+            "[\\foo{x, y}]\nDefines: z\nId: \"11111111-1111-4111-8111-111111111111\"\n\n",
+            "Theorem:\n",
+            "given: a, b is \\\\expression\n",
+            "then: \\foo{a} = \\foo{a}\n",
+            "Appendix:\n",
+            ". aliases:\n",
+            "  . alias: \\foo{x} :=> \\foo{x, b}\n",
+            "Id: \"22222222-2222-4222-8222-222222222222\"\n",
+        );
+        let files = vec![parsed("a.mlg", source)];
+
+        // In the body, `\foo{a}` jumps to the local `. alias:` line.
+        let body_use = offset_of(source, "then: \\foo{a}", 8);
+        let body_site = find_definition(&files, source, body_use).expect("resolves local foo");
+        let alias_row = source
+            .lines()
+            .position(|line| line.contains(". alias: \\foo{x}"))
+            .unwrap();
+        assert_eq!(body_site.row, alias_row);
+
+        // On the alias RHS, `\foo{x, b}` skips the self-alias and jumps to global `[\foo{x, y}]`.
+        let rhs_use = offset_of(source, "\\foo{x, b}", 2);
+        let rhs_site = find_definition(&files, source, rhs_use).expect("resolves global foo");
+        assert_eq!(rhs_site.row, 0);
     }
 }

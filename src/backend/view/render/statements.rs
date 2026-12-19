@@ -34,7 +34,25 @@ pub(super) fn type_expression_reference_signatures(
     registry: &RenderRegistry,
 ) -> Vec<String> {
     match ty {
-        TypeExpression::Command(command) => vec![command_expression_signature(command)],
+        TypeExpression::Command(command) => {
+            if let Some(local) = resolve_local_command_alias_for_type(command, registry) {
+                return match local {
+                    LocalTypeAliasRender::Written(_) => Vec::new(),
+                    LocalTypeAliasRender::Expanded(
+                        Expression {
+                            kind: ExpressionKind::Command(expanded_cmd),
+                            ..
+                        },
+                        next_registry,
+                    ) => type_expression_reference_signatures(
+                        &TypeExpression::Command(expanded_cmd),
+                        &next_registry,
+                    ),
+                    LocalTypeAliasRender::Expanded(_, _) => Vec::new(),
+                };
+            }
+            vec![command_expression_signature(command)]
+        }
         TypeExpression::RefinedCommand(command) => {
             resolved_refined_command_reference_signatures(command, registry)
         }
@@ -278,6 +296,29 @@ pub(super) fn render_is_command_with_subject_latex(
     command: &CommandExpression,
     registry: &RenderRegistry,
 ) -> String {
+    if let Some(local) = resolve_local_command_alias_for_type(command, registry) {
+        return match local {
+            LocalTypeAliasRender::Written(latex) => {
+                format!(
+                    "{} \\textrm{{ is }} {}",
+                    subject_latex,
+                    append_command_context_suffix(latex, command.context.as_ref(), registry)
+                )
+            }
+            LocalTypeAliasRender::Expanded(
+                Expression {
+                    kind: ExpressionKind::Command(expanded_cmd),
+                    ..
+                },
+                next_registry,
+            ) => render_is_command_with_subject_latex(subject_latex, &expanded_cmd, &next_registry),
+            LocalTypeAliasRender::Expanded(expanded, next_registry) => format!(
+                "{} \\textrm{{ is }} {}",
+                subject_latex,
+                render_expression(&expanded, &next_registry)
+            ),
+        };
+    }
     let signature = command_expression_signature(command);
     let unlinked = registry.with_link_references(false);
     let Some(render) = registry.commands.get(&signature) else {

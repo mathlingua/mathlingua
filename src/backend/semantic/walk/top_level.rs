@@ -1,6 +1,34 @@
 use super::*;
 
-pub(in crate::backend::semantic) fn walk_top_level_item(
+pub(in crate::backend::semantic) fn top_level_item_aliases(
+    item: &TopLevelItem,
+) -> Option<&AliasesSection> {
+    match item {
+        TopLevelItem::Disambiguates(group) => group.aliases.as_ref(),
+        TopLevelItem::Declares(group) => group.aliases.as_ref(),
+        TopLevelItem::Defines(group) => group.aliases.as_ref(),
+        TopLevelItem::Realizes(group) => group.aliases.as_ref(),
+        TopLevelItem::Refines(group) => group.aliases.as_ref(),
+        TopLevelItem::States(group) => group.aliases.as_ref(),
+        TopLevelItem::Axiom(group) => group.aliases.as_ref(),
+        TopLevelItem::Theorem(group) => group.aliases.as_ref(),
+        TopLevelItem::Conjecture(group) => group.aliases.as_ref(),
+        TopLevelItem::Example(group) => group.aliases.as_ref(),
+        TopLevelItem::Relation(group) => group.aliases.as_ref(),
+        TopLevelItem::Equivalent(_)
+        | TopLevelItem::Specify(_)
+        | TopLevelItem::Title(_)
+        | TopLevelItem::SectionTitle(_)
+        | TopLevelItem::SubsectionTitle(_)
+        | TopLevelItem::Text(_)
+        | TopLevelItem::Writing(_)
+        | TopLevelItem::Person(_)
+        | TopLevelItem::Resource(_)
+        | TopLevelItem::Topic(_) => None,
+    }
+}
+
+pub(in crate::backend::semantic) fn walk_top_level_item_body(
     item: &TopLevelItem,
     visit: &mut impl FnMut(&SignatureShape),
 ) {
@@ -15,7 +43,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
             if let Some(else_) = &group.else_ {
                 walk_expression(&else_.argument, visit);
             }
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::Declares(group) => {
@@ -42,7 +69,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
             walk_optional_clauses(&group.satisfies, visit);
             walk_optional_requires(&group.requires, visit);
             walk_optional_enables(&group.enables, visit);
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::Defines(group) => {
@@ -58,7 +84,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
             }
             walk_optional_requires(&group.requires, visit);
             walk_optional_enables(&group.enables, visit);
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::Realizes(group) => {
@@ -74,7 +99,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
             }
             walk_optional_requires(&group.requires, visit);
             walk_optional_enables(&group.enables, visit);
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::Refines(group) => {
@@ -88,7 +112,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
             walk_optional_clauses(&group.satisfies, visit);
             walk_optional_requires(&group.requires, visit);
             walk_optional_enables(&group.enables, visit);
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::States(group) => {
@@ -100,7 +123,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
             }
             walk_optional_requires(&group.requires, visit);
             walk_optional_enables(&group.enables, visit);
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::Axiom(group) => {
@@ -111,7 +133,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
                 group.iff.as_ref(),
                 visit,
             );
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::Theorem(group) => {
@@ -122,7 +143,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
                 group.iff.as_ref(),
                 visit,
             );
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::Conjecture(group) => {
@@ -133,7 +153,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
                 group.iff.as_ref(),
                 visit,
             );
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::Example(group) => {
@@ -142,7 +161,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
                     walk_clause(clause, visit);
                 }
             }
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::Specify(group) => {
@@ -162,7 +180,6 @@ pub(in crate::backend::semantic) fn walk_top_level_item(
             {
                 walk_clause(clause, visit);
             }
-            walk_optional_aliases(&group.aliases, visit);
             walk_optional_justification(&group.justification, visit);
         }
         TopLevelItem::Equivalent(group) => {

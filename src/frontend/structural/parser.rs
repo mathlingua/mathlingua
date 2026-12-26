@@ -2947,7 +2947,7 @@ pub(in crate::frontend::structural::parser) fn parse_declares(
             "Declares",
             "using?",
             "when?",
-            "assuming?",
+            "where?",
             "extends?",
             "specifies?",
             "satisfies?",
@@ -2996,9 +2996,9 @@ pub(in crate::frontend::structural::parser) fn parse_declares(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        assuming: sections.get("assuming").copied().and_then(|section| {
-            parse_required_clauses(section, "assuming", tracker)
-                .map(|arguments| AssumingSection { arguments })
+        where_: sections.get("where").copied().and_then(|section| {
+            parse_required_clauses(section, "where", tracker)
+                .map(|arguments| WhereSection { arguments })
         }),
         specifies: sections.get("specifies").copied().and_then(|section| {
             parse_required_specify_items(section, tracker)
@@ -3044,7 +3044,7 @@ pub(in crate::frontend::structural::parser) fn parse_defines(
             "abstractly?",
             "using?",
             "when?",
-            "assuming?",
+            "where?",
             "specifies?",
             "expresses?",
             "Requires?",
@@ -3078,9 +3078,9 @@ pub(in crate::frontend::structural::parser) fn parse_defines(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        assuming: sections.get("assuming").copied().and_then(|section| {
-            parse_required_clauses(section, "assuming", tracker)
-                .map(|arguments| AssumingSection { arguments })
+        where_: sections.get("where").copied().and_then(|section| {
+            parse_required_clauses(section, "where", tracker)
+                .map(|arguments| WhereSection { arguments })
         }),
         specifies: sections.get("specifies").copied().and_then(|section| {
             parse_required_specify_items(section, tracker)
@@ -3126,7 +3126,7 @@ pub(in crate::frontend::structural::parser) fn parse_realizes(
             "Realizes",
             "using?",
             "when?",
-            "assuming?",
+            "where?",
             "specifies?",
             "expresses?",
             "Requires?",
@@ -3159,9 +3159,9 @@ pub(in crate::frontend::structural::parser) fn parse_realizes(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        assuming: sections.get("assuming").copied().and_then(|section| {
-            parse_required_clauses(section, "assuming", tracker)
-                .map(|arguments| AssumingSection { arguments })
+        where_: sections.get("where").copied().and_then(|section| {
+            parse_required_clauses(section, "where", tracker)
+                .map(|arguments| WhereSection { arguments })
         }),
         specifies: sections.get("specifies").copied().and_then(|section| {
             parse_required_specify_items(section, tracker)
@@ -3208,7 +3208,7 @@ pub(in crate::frontend::structural::parser) fn parse_refines(
             "explicitly?",
             "using?",
             "when?",
-            "assuming?",
+            "where?",
             "specifies?",
             "satisfies?",
             "Requires?",
@@ -3244,9 +3244,9 @@ pub(in crate::frontend::structural::parser) fn parse_refines(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        assuming: sections.get("assuming").copied().and_then(|section| {
-            parse_required_clauses(section, "assuming", tracker)
-                .map(|arguments| AssumingSection { arguments })
+        where_: sections.get("where").copied().and_then(|section| {
+            parse_required_clauses(section, "where", tracker)
+                .map(|arguments| WhereSection { arguments })
         }),
         specifies: sections.get("specifies").copied().and_then(|section| {
             parse_required_formulation(
@@ -3295,7 +3295,7 @@ pub(in crate::frontend::structural::parser) fn parse_states(
             "States",
             "using?",
             "when?",
-            "assuming?",
+            "where?",
             "that",
             "Requires?",
             "Enables?",
@@ -3321,9 +3321,9 @@ pub(in crate::frontend::structural::parser) fn parse_states(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        assuming: sections.get("assuming").copied().and_then(|section| {
-            parse_required_clauses(section, "assuming", tracker)
-                .map(|arguments| AssumingSection { arguments })
+        where_: sections.get("where").copied().and_then(|section| {
+            parse_required_clauses(section, "where", tracker)
+                .map(|arguments| WhereSection { arguments })
         }),
         that: ThatSection {
             arguments: parse_required_clauses(section(&sections, "that")?, "that", tracker)?,
@@ -3363,7 +3363,7 @@ pub(in crate::frontend::structural::parser) fn parse_equivalent(
             "Equivalent",
             "using?",
             "when?",
-            "assuming?",
+            "where?",
             "to",
             "Appendix?",
             "Id?",
@@ -3387,9 +3387,9 @@ pub(in crate::frontend::structural::parser) fn parse_equivalent(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        assuming: sections.get("assuming").copied().and_then(|section| {
-            parse_required_clauses(section, "assuming", tracker)
-                .map(|arguments| AssumingSection { arguments })
+        where_: sections.get("where").copied().and_then(|section| {
+            parse_required_clauses(section, "where", tracker)
+                .map(|arguments| WhereSection { arguments })
         }),
         to: EquivalentToSection {
             arguments: parse_required_formulations(
@@ -3426,7 +3426,7 @@ pub(in crate::frontend::structural::parser) fn parse_relation(
             "from",
             "to",
             "when?",
-            "assuming?",
+            "where?",
             "specifies?",
             "Appendix?",
             "Id?",
@@ -3438,7 +3438,7 @@ pub(in crate::frontend::structural::parser) fn parse_relation(
             "between",
             "and",
             "when?",
-            "assuming?",
+            "where?",
             "specifies?",
             "Appendix?",
             "Id?",
@@ -3500,9 +3500,9 @@ pub(in crate::frontend::structural::parser) fn parse_relation(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        assuming: sections.get("assuming").copied().and_then(|section| {
-            parse_required_clauses(section, "assuming", tracker)
-                .map(|arguments| AssumingSection { arguments })
+        where_: sections.get("where").copied().and_then(|section| {
+            parse_required_clauses(section, "where", tracker)
+                .map(|arguments| WhereSection { arguments })
         }),
         specifies: sections.get("specifies").copied().and_then(|section| {
             parse_required_relation_specifies(section, tracker)

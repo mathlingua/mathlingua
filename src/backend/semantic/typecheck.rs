@@ -2670,7 +2670,7 @@ fn validate_equivalent_item(
         event_log,
     );
     assume_optional_asserted_clauses(
-        &group.assuming,
+        &group.where_,
         &mut context,
         path,
         locator,
@@ -3793,7 +3793,7 @@ fn validate_top_level_item_types(
             );
             assume_destructured_parameter_components(&group.heading, &mut context, registry);
             assume_optional_asserted_clauses(
-                &group.assuming,
+                &group.where_,
                 &mut context,
                 path,
                 locator,
@@ -3917,7 +3917,7 @@ fn validate_top_level_item_types(
             );
             assume_destructured_parameter_components(&group.heading, &mut context, registry);
             assume_optional_asserted_clauses(
-                &group.assuming,
+                &group.where_,
                 &mut context,
                 path,
                 locator,
@@ -4022,7 +4022,7 @@ fn validate_top_level_item_types(
             );
             assume_destructured_parameter_components(&group.heading, &mut context, registry);
             assume_optional_asserted_clauses(
-                &group.assuming,
+                &group.where_,
                 &mut context,
                 path,
                 locator,
@@ -4128,7 +4128,7 @@ fn validate_top_level_item_types(
                 registry,
             );
             assume_optional_asserted_clauses(
-                &group.assuming,
+                &group.where_,
                 &mut context,
                 path,
                 locator,
@@ -4214,7 +4214,7 @@ fn validate_top_level_item_types(
                 event_log,
             );
             assume_optional_asserted_clauses(
-                &group.assuming,
+                &group.where_,
                 &mut context,
                 path,
                 locator,
@@ -4352,7 +4352,7 @@ fn validate_top_level_item_types(
                 event_log,
             );
             assume_optional_asserted_clauses(
-                &group.assuming,
+                &group.where_,
                 &mut context,
                 path,
                 locator,
@@ -4420,8 +4420,8 @@ fn validate_local_specification_scopes(
                 event_log,
             );
             validate_optional_clause_scope(
-                group.assuming.as_ref().map(|section| &section.arguments[..]),
-                "assuming:",
+                group.where_.as_ref().map(|section| &section.arguments[..]),
+                "where:",
                 path,
                 locator,
                 event_log,
@@ -4470,8 +4470,8 @@ fn validate_local_specification_scopes(
                 event_log,
             );
             validate_optional_clause_scope(
-                group.assuming.as_ref().map(|section| &section.arguments[..]),
-                "assuming:",
+                group.where_.as_ref().map(|section| &section.arguments[..]),
+                "where:",
                 path,
                 locator,
                 event_log,
@@ -4517,8 +4517,8 @@ fn validate_local_specification_scopes(
                 event_log,
             );
             validate_optional_clause_scope(
-                group.assuming.as_ref().map(|section| &section.arguments[..]),
-                "assuming:",
+                group.where_.as_ref().map(|section| &section.arguments[..]),
+                "where:",
                 path,
                 locator,
                 event_log,
@@ -4564,8 +4564,8 @@ fn validate_local_specification_scopes(
                 event_log,
             );
             validate_optional_clause_scope(
-                group.assuming.as_ref().map(|section| &section.arguments[..]),
-                "assuming:",
+                group.where_.as_ref().map(|section| &section.arguments[..]),
+                "where:",
                 path,
                 locator,
                 event_log,
@@ -4606,8 +4606,8 @@ fn validate_local_specification_scopes(
                 event_log,
             );
             validate_optional_clause_scope(
-                group.assuming.as_ref().map(|section| &section.arguments[..]),
-                "assuming:",
+                group.where_.as_ref().map(|section| &section.arguments[..]),
+                "where:",
                 path,
                 locator,
                 event_log,
@@ -4669,8 +4669,8 @@ fn validate_local_specification_scopes(
                 event_log,
             );
             validate_optional_clause_scope(
-                group.assuming.as_ref().map(|section| &section.arguments[..]),
-                "assuming:",
+                group.where_.as_ref().map(|section| &section.arguments[..]),
+                "where:",
                 path,
                 locator,
                 event_log,
@@ -4692,8 +4692,8 @@ fn validate_local_specification_scopes(
                 event_log,
             );
             validate_optional_clause_scope(
-                group.assuming.as_ref().map(|section| &section.arguments[..]),
-                "assuming:",
+                group.where_.as_ref().map(|section| &section.arguments[..]),
+                "where:",
                 path,
                 locator,
                 event_log,
@@ -6996,8 +6996,8 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(assuming) = &group.assuming {
-                for clause in &assuming.arguments {
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
@@ -7019,8 +7019,8 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(assuming) = &group.assuming {
-                for clause in &assuming.arguments {
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
@@ -7047,8 +7047,8 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(assuming) = &group.assuming {
-                for clause in &assuming.arguments {
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
@@ -7075,8 +7075,8 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(assuming) = &group.assuming {
-                for clause in &assuming.arguments {
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
@@ -7100,8 +7100,8 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(assuming) = &group.assuming {
-                for clause in &assuming.arguments {
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
@@ -7197,8 +7197,8 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(assuming) = &group.assuming {
-                for clause in &assuming.arguments {
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
@@ -7217,8 +7217,8 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(assuming) = &group.assuming {
-                for clause in &assuming.arguments {
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
@@ -7272,8 +7272,8 @@ fn validate_declares_justification_usage(
             collect_clause_referenced_labels(clause, &mut referenced);
         }
     }
-    if let Some(assuming) = &group.assuming {
-        for clause in &assuming.arguments {
+    if let Some(where_) = &group.where_ {
+        for clause in &where_.arguments {
             collect_clause_referenced_labels(clause, &mut referenced);
         }
     }
@@ -7323,7 +7323,7 @@ fn validate_declares_justification_usage(
     }
 }
 
-/// Assumes every clause of an optional `assuming:` or `suchThat:` section as true
+/// Assumes every clause of an optional `where:` or `suchThat:` section as true
 /// via [`assume_asserted_clause`].
 fn assume_optional_asserted_clauses<T>(
     section: &Option<T>,
@@ -7342,12 +7342,11 @@ fn assume_optional_asserted_clauses<T>(
     }
 }
 
-/// Assumes an `asserting:`, `assuming:`, `where:` (on propositions and `forAll:`),
-/// or `suchThat:` (on `exists:`/`existsUnique:`) clause as true. Unlike
-/// [`assume_clause`], predicate questions (`A \:subset?:/ B`, `x "in"? X`,
-/// `A is? \set`, `P is? \\statement`, `f is? \function.injective`) are validated
-/// and taken as their underlying facts so downstream type checks can rely on them
-/// without repeating them in `asserting:`.
+/// Assumes an `asserting:`, `where:`, or `suchThat:` (on `exists:`/`existsUnique:`)
+/// clause as true. Unlike [`assume_clause`], predicate questions (`A \:subset?:/ B`,
+/// `x "in"? X`, `A is? \set`, `P is? \\statement`, `f is? \function.injective`) are
+/// validated and taken as their underlying facts so downstream type checks can rely
+/// on them without repeating them in `asserting:`.
 fn assume_asserted_clause(
     clause: &Clause,
     context: &mut TypeContext,
@@ -7433,7 +7432,7 @@ fn check_asserted_predicate_expression(
     }
 }
 
-/// The fact an `asserting:`, `assuming:`, or `suchThat:` item states. Like
+/// The fact an `asserting:`, `where:`, or `suchThat:` item states. Like
 /// [`fact_from_expression_in_context`], but predicate questions (`A \:subset?:/ B`,
 /// `x "in"? X`, `A is? \set`, `P is? \\statement`, `f is? \function.injective`)
 /// yield their underlying facts rather than being ignored as mere predicates.
@@ -10148,7 +10147,7 @@ fn check_clause(
             }
             if let Some(where_) = &group.where_ {
                 for clause in &where_.arguments {
-                    assume_clause(clause, &mut child, path, locator, registry, event_log);
+                    assume_asserted_clause(clause, &mut child, path, locator, registry, event_log);
                 }
             }
             reject_specification_clauses(&group.then.arguments, path, locator, event_log);
@@ -10406,7 +10405,7 @@ fn check_builtin_command_expression(
                 locator,
                 event_log,
             ) {
-                assume_clause(clause, &mut child, path, locator, registry, event_log);
+                assume_asserted_clause(clause, &mut child, path, locator, registry, event_log);
             }
             let then_clauses = parse_builtin_clause_arguments(
                 command,
@@ -13545,7 +13544,7 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
             }
             collect_defined_symbols_from_using(&group.using, &mut symbols);
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             if let Some(extends) = &group.extends {
                 for entry in &extends.arguments {
                     collect_defined_symbols_from_declaration(&entry.statement, &mut symbols);
@@ -13567,7 +13566,7 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
             collect_defined_symbols_from_declaration(&group.defines.argument, &mut symbols);
             collect_defined_symbols_from_using(&group.using, &mut symbols);
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             if let Some(specifies) = &group.specifies {
                 for entry in &specifies.arguments {
                     collect_defined_symbols_from_is_or_via_item(entry, &mut symbols);
@@ -13585,7 +13584,7 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
             collect_defined_symbols_from_declaration(&group.realizes.argument, &mut symbols);
             collect_defined_symbols_from_using(&group.using, &mut symbols);
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             if let Some(specifies) = &group.specifies {
                 for entry in &specifies.arguments {
                     collect_defined_symbols_from_is_or_via_item(entry, &mut symbols);
@@ -13603,7 +13602,7 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
             collect_defined_symbols_from_declaration(&group.refines.argument, &mut symbols);
             collect_defined_symbols_from_using(&group.using, &mut symbols);
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             if let Some(specifies) = &group.specifies {
                 collect_defined_symbols_from_declaration(&specifies.argument, &mut symbols);
             }
@@ -13614,7 +13613,7 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
             collect_defined_symbols_from_header(&group.heading, &mut symbols);
             collect_defined_symbols_from_using(&group.using, &mut symbols);
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             for clause in &group.that.arguments {
                 collect_defined_symbols_from_clause(clause, &mut symbols);
             }
@@ -13700,7 +13699,7 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
                 }
             }
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.assuming, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             if let Some(RelationSpecifies::Statement(clause)) =
                 group.specifies.as_ref().map(|specifies| &specifies.argument)
             {

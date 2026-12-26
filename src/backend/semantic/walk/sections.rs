@@ -12,8 +12,8 @@ impl ClauseSection for WhenSection {
     }
 }
 
-impl ClauseSection for AssumingSection {
-    /// Returns the clauses in an `assuming:` section.
+impl ClauseSection for WhereSection {
+    /// Returns the clauses in a `where:` section.
     fn clauses(&self) -> &[Clause] {
         &self.arguments
     }

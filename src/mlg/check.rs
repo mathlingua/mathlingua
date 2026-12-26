@@ -15826,9 +15826,9 @@ Appendix:
     }
 
     #[test]
-    fn check_assuming_on_definitions_satisfies_when_requirements_without_asserting() {
+    fn check_where_on_definitions_satisfies_when_requirements_without_asserting() {
         let temp_dir = TestDir::new();
-        let file = temp_dir.path().join("assuming-definitions.mlg");
+        let file = temp_dir.path().join("where-definitions.mlg");
 
         write_mlg_fixture(
             &file,
@@ -15858,7 +15858,7 @@ Appendix:
 Defines: y := \interior:of{A}
 using: U is \set
 when: A is \set
-assuming: A \:subset?:/ U
+where: A \:subset?:/ U
 Appendix:
 . called: "from defines"
 
@@ -15866,7 +15866,7 @@ Appendix:
 Declares: D is \set
 using: U is \set
 when: A is \set
-assuming: A \:subset?:/ U
+where: A \:subset?:/ U
 satisfies:
 . D = \interior:of{A}
 Appendix:
@@ -15876,7 +15876,7 @@ Appendix:
 Refines: X
 using: U is \set
 when: A is \set
-assuming: A \:subset?:/ U
+where: A \:subset?:/ U
 satisfies:
 . X = \interior:of{A}
 Appendix:
@@ -15886,7 +15886,7 @@ Appendix:
 States:
 using: U is \set
 when: A is \set
-assuming: A \:subset?:/ U
+where: A \:subset?:/ U
 that:
 . \interior:of{A} = \interior:of{A}
 Appendix:
@@ -15897,7 +15897,7 @@ using: U is \set
 between: A is \set
 and: B is \set
 when: B is \set
-assuming: A \:subset?:/ U
+where: A \:subset?:/ U
 specifies:
 . \interior:of{A} = B
 "#,
@@ -15907,7 +15907,7 @@ specifies:
         let mut event_log = EventLog::new();
         let result = check_in(
             temp_dir.path(),
-            &[PathBuf::from("assuming-definitions.mlg")],
+            &[PathBuf::from("where-definitions.mlg")],
             &mut event_log,
         );
 
@@ -15920,9 +15920,9 @@ specifies:
     }
 
     #[test]
-    fn check_missing_assuming_still_fails_when_requirement_is_unestablished() {
+    fn check_missing_where_and_legacy_assuming_fail() {
         let temp_dir = TestDir::new();
-        let file = temp_dir.path().join("missing-assuming.mlg");
+        let file = temp_dir.path().join("missing-where.mlg");
 
         write_mlg_fixture(
             &file,
@@ -15963,13 +15963,42 @@ Appendix:
         let mut event_log = EventLog::new();
         check_in(
             temp_dir.path(),
-            &[PathBuf::from("missing-assuming.mlg")],
+            &[PathBuf::from("missing-where.mlg")],
             &mut event_log,
         );
 
         assert!(
             event_log.has_errors(),
-            "expected error when assuming: is omitted"
+            "expected error when where: is omitted"
+        );
+
+        let legacy = temp_dir.path().join("legacy-assuming.mlg");
+        write_mlg_fixture(
+            &legacy,
+            r#"[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\legacy:of{A}]
+Defines: y := A
+when: A is \set
+assuming: A is? \set
+Appendix:
+. called: "legacy"
+"#,
+        )
+        .unwrap();
+
+        let mut legacy_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("legacy-assuming.mlg")],
+            &mut legacy_log,
+        );
+        assert!(
+            legacy_log.has_errors(),
+            "expected legacy assuming: section to be rejected"
         );
     }
 
@@ -16043,6 +16072,13 @@ then:
   then:
   . \interior:of{A} = \interior:of{A}
 . \\forAll{A is \set}:where{A \:subset?:/ U}:then{\interior:of{A} = \interior:of{A}}
+. let: A
+  where:
+  . A is \set
+  . A \:subset?:/ U
+  then:
+  . \interior:of{A} = \interior:of{A}
+. \\let{A is \set}:where{A \:subset?:/ U}:then{\interior:of{A} = \interior:of{A}}
 . exists: A is \set
   suchThat:
   . A \:subset?:/ U
@@ -16073,9 +16109,9 @@ then:
     }
 
     #[test]
-    fn check_assuming_and_such_that_support_predicate_kinds_conjunctions_and_validate_symbols() {
+    fn check_where_and_such_that_support_predicate_kinds_conjunctions_and_validate_symbols() {
         let temp_dir = TestDir::new();
-        let valid = temp_dir.path().join("assuming-predicates.mlg");
+        let valid = temp_dir.path().join("where-predicates.mlg");
 
         write_mlg_fixture(
             &valid,
@@ -16099,7 +16135,7 @@ Defines: y := \pick:from{X}:element{x}
 when:
 . X is \set
 . x is \\object
-assuming:
+where:
 . allOf:
   . X is? \set
   . x "in"? X
@@ -16116,6 +16152,15 @@ where:
   . x "in"? X
 then:
 . \pick:from{X}:element{x} = x
+. let:
+  . Y := X
+  . y := x
+  where:
+  . allOf:
+    . Y is? \set
+    . y "in"? Y
+  then:
+  . \pick:from{Y}:element{y} = y
 "#,
         )
         .unwrap();
@@ -16123,7 +16168,7 @@ then:
         let mut event_log = EventLog::new();
         let result = check_in(
             temp_dir.path(),
-            &[PathBuf::from("assuming-predicates.mlg")],
+            &[PathBuf::from("where-predicates.mlg")],
             &mut event_log,
         );
 
@@ -16134,7 +16179,7 @@ then:
             user_events(&event_log)
         );
 
-        let invalid = temp_dir.path().join("assuming-invalid-symbol.mlg");
+        let invalid = temp_dir.path().join("where-invalid-symbol.mlg");
         write_mlg_fixture(
             &invalid,
             r#"[\set]
@@ -16156,7 +16201,7 @@ then:
         let mut invalid_log = EventLog::new();
         check_in(
             temp_dir.path(),
-            &[PathBuf::from("assuming-invalid-symbol.mlg")],
+            &[PathBuf::from("where-invalid-symbol.mlg")],
             &mut invalid_log,
         );
         assert!(

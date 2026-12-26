@@ -67,7 +67,7 @@ when:
 . x is \set
 . f is \set.theory.formula
 . \\symbol:for{x} freshFor \\symbolicForm:of{f}
-assuming:
+where:
 . \\symbol:for{x} freshFor \\symbolicForm:of{f}
 expresses:
 . y = x

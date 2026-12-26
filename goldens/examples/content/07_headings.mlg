@@ -1,5 +1,5 @@
 -- Command heading shapes: multi-tail headers, optional tails (`:?`), spec-infix
--- headings, `assuming:` implicit assertions, 1D/2D variadic parameters, and
+-- headings, `where:` implicit assertions, 1D/2D variadic parameters, and
 -- mapping-parameter selectors.
 
 
@@ -55,14 +55,14 @@ Appendix:
 Id: "2acb059b-46d8-4cca-a4fc-aaae4bf9b135"
 
 
--- An optional tail on a spec-infix heading, plus `assuming:` demonstrating an
+-- An optional tail on a spec-infix heading, plus `where:` demonstrating an
 -- implicit type-checking assertion after `when:`.
 [A \:contained:?within{U}:/ B]
 Declares: A is \set
 when:
 . U is \set
 . B \:subset:/ U
-assuming: A \:subset?:/ B
+where: A \:subset?:/ B
 satisfies:
 . A \:subset?:/ U
 Appendix:

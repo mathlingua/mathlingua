@@ -4,7 +4,7 @@ Rejects a command reference whose curly and parenthesized argument-group shapes 
 == begin:input ==
 [\foo{A, B}(x)]
 States:
-when: A, B is \\anything
+when: A, B is? \\anything
 that: 1 = 1
 Appendix:
 . called: "foo"

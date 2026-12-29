@@ -1575,20 +1575,20 @@ specifies: "c makes them cofunctions."
             &file,
             r#"[\aaa{a}]
 Declares: S
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "aaa"
 
 [\bbb{a}]
 Declares: T
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "bbb"
 
 [\eq{a}]
 Equivalent:
 when:
-. a is \\expression
+. a is? \\expression
 to:
 . \aaa{a}
 . \bbb{a}
@@ -1620,20 +1620,20 @@ to:
             &file,
             r#"[\aaa{a}]
 Declares: S
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "aaa"
 
 [\bbb{a}]
 Defines: b is \\expression
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "bbb"
 
 [\eq{a}]
 Equivalent:
 when:
-. a is \\expression
+. a is? \\expression
 to:
 . \aaa{a}
 . \bbb{a}
@@ -1666,20 +1666,20 @@ to:
             &file,
             r#"[\aaa{a}]
 Declares: S
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "aaa"
 
 [\bbb{a}]
 Declares: f(x__)
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "bbb"
 
 [\eq{a}]
 Equivalent:
 when:
-. a is \\expression
+. a is? \\expression
 to:
 . \aaa{a}
 . \bbb{a}
@@ -1712,20 +1712,20 @@ to:
             &file,
             r#"[\aaa{a}]
 Defines: b is \\expression
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "aaa"
 
 [\bbb{a}]
 Defines: c is \\statement
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "bbb"
 
 [\eq{a}]
 Equivalent:
 when:
-. a is \\expression
+. a is? \\expression
 to:
 . \aaa{a}
 . \bbb{a}
@@ -1760,20 +1760,20 @@ to:
             &file,
             r#"[\aaa{a}]
 Declares: S
-when: a is \\statement
+when: a is? \\statement
 Appendix:
 . called: "aaa"
 
 [\bbb{a}]
 Declares: T
-when: a is \\statement
+when: a is? \\statement
 Appendix:
 . called: "bbb"
 
 [\eq{a}]
 Equivalent:
 when:
-. a is \\expression
+. a is? \\expression
 to:
 . \aaa{a}
 . \bbb{a}
@@ -1809,20 +1809,20 @@ to:
             &file,
             r#"[\aaa{a}]
 Declares: S
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "aaa"
 
 [\bbb{a}]
 Declares: T
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "bbb"
 
 [\eq{a}]
 Equivalent:
 when:
-. a is \\expression
+. a is? \\expression
 to:
 . \aaa{a}
 . \bbb{z}
@@ -1893,20 +1893,20 @@ then:
             &file,
             r#"[\aaa{a}]
 Declares: S
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "aaa"
 
 [\bbb{a}]
 Declares: T
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "bbb"
 
 [\eq{a}]
 Equivalent:
 when:
-. a is \\expression
+. a is? \\expression
 to:
 . \aaa{a}
 . \bbb{a}
@@ -1914,8 +1914,8 @@ to:
 [\uses{p}{a}]
 Declares: W
 when:
-. a is \\expression
-. p is \aaa{a}
+. a is? \\expression
+. p is? \aaa{a}
 Appendix:
 . called: "uses"
 
@@ -1954,20 +1954,20 @@ then:
             &file,
             r#"[\aaa{a}]
 Declares: S
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "aaa"
 
 [\bbb{a}]
 Declares: T
-when: a is \\expression
+when: a is? \\expression
 Appendix:
 . called: "bbb"
 
 [\eq{a}]
 Equivalent:
 when:
-. a is \\expression
+. a is? \\expression
 to:
 . \aaa{a}
 . \bbb{a}
@@ -1975,8 +1975,8 @@ to:
 [\uses{p}{a}]
 Declares: W
 when:
-. a is \\expression
-. p is \aaa{a}
+. a is? \\expression
+. p is? \aaa{a}
 Appendix:
 . called: "uses"
 
@@ -2079,13 +2079,13 @@ Appendix:
 
 [\element:of{S}]
 Declares: x
-when: S is \set
+when: S is? \set
 Appendix:
 . called: "element of $S?$"
 
 [\needs.set{S}]
 States:
-when: S is \set
+when: S is? \set
 that: S = S
 Appendix:
 . called: "needs set $S?$"
@@ -2093,15 +2093,15 @@ Appendix:
 [\needs.member{x, S}]
 States:
 when:
-. S is \set
-. x "in" S
+. S is? \set
+. x "in"? S
 that: x = x
 Appendix:
 . called: "$x?$ in $S?$"
 
 [A \.set.intersect./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 expresses:
 . C := {x_ : x_ "in" A | x_ "in" B}
 Appendix:
@@ -2109,20 +2109,20 @@ Appendix:
 
 [A \.set.intersect2./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . written: "A? \cap B?"
 
 [A \.cap./ B]
 Equivalent:
-when: A, B is \set
+when: A, B is? \set
 to:
 . A \.set.intersect./ B
 . A \.set.intersect2./ B
 
 [\cap.alias{A, B}]
 Defines: D := A \.cap./ B
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . written: "A? \cap B?"
 
@@ -2184,32 +2184,32 @@ Appendix:
 
 [\make.set{A, B}]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "make set"
 
 [A \.set.intersect./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . written: "A? \cap B?"
 
 [A \.set.intersect2./ B]
 Defines: C := \make.set{A, B}
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . written: "A? \cap B?"
 
 [\intersect{A, B}]
 Equivalent:
-when: A, B is \set
+when: A, B is? \set
 to:
 . A \.set.intersect./ B
 . A \.set.intersect2./ B
 
 [\needs.set{S}]
 States:
-when: S is \set
+when: S is? \set
 that: S = S
 Appendix:
 . called: "needs set"
@@ -2250,19 +2250,19 @@ Appendix:
 
 [A \.set.intersect./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . written: "A? \cap B?"
 
 [A \.set.intersect2./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . written: "A? \cap B?"
 
 [A \.cap./ B]
 Equivalent:
-when: A, B is \set
+when: A, B is? \set
 to:
 . A \.set.intersect./ B
 . A \.set.intersect2./ B
@@ -2315,25 +2315,25 @@ Appendix:
 
 [\make.other{A, B}]
 Defines: C is \other
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "make other"
 
 [A \.op1./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . written: "A? \diamond B?"
 
 [A \.op2./ B]
 Defines: C := \make.other{A, B}
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . written: "A? \diamond B?"
 
 [A \.op./ B]
 Equivalent:
-when: A, B is \set
+when: A, B is? \set
 to:
 . A \.op1./ B
 . A \.op2./ B
@@ -2381,14 +2381,14 @@ Appendix:
 
 [\needs.set{S}]
 States:
-when: S is \set
+when: S is? \set
 that: S = S
 Appendix:
 . called: "needs set"
 
 [A \.pair1./ B]
 Defines: P ::= (X, Y) is \pair
-when: A, B is \set
+when: A, B is? \set
 specifies:
 . X is \set
 . Y is \set
@@ -2400,7 +2400,7 @@ Appendix:
 
 [A \.pair2./ B]
 Defines: P ::= (X, Y) is \pair
-when: A, B is \set
+when: A, B is? \set
 specifies:
 . X is \set
 . Y is \set
@@ -2412,14 +2412,14 @@ Appendix:
 
 [A \.mkpair./ B]
 Equivalent:
-when: A, B is \set
+when: A, B is? \set
 to:
 . A \.pair1./ B
 . A \.pair2./ B
 
 [\mkpair{A, B}]
 Equivalent:
-when: A, B is \set
+when: A, B is? \set
 to:
 . A \.pair1./ B
 . A \.pair2./ B
@@ -2518,7 +2518,7 @@ then:
             &file,
             r#"[\function:on{A}:to{B}]
     Defines: A ::= B "defines" B
-    when: A, B is \\anything
+    when: A, B is? \\anything
     Appendix:
     . [docs.called]
       written:
@@ -2602,7 +2602,7 @@ then:
 
     [\foo{A, B}(x)]
     Defines: A "defines" B
-    when: A, B is \thing
+    when: A, B is? \thing
     Appendix:
     . [docs.called]
       written:
@@ -2687,21 +2687,21 @@ then:
             &file,
             r#"[\exact.selector{f(x_, y_)}:d{f.x_}]
     States:
-    when: f is \\anything
+    when: f is? \\anything
     that: f is? \\anything
     Appendix:
     . called: "exact selector"
 
     [\arbitrary.selector{f(x_, y_)}:d{f.u?_}]
     States:
-    when: f is \\anything
+    when: f is? \\anything
     that: f is? \\anything
     Appendix:
     . called: "arbitrary selector"
 
     [\variadic.selector{f(x_[i_:=1...n])}:d{f.x_[i_[j_:=1...m]]}]
     States:
-    when: f is \\anything
+    when: f is? \\anything
     that: f is? \\anything
     Appendix:
     . called: "variadic selector"
@@ -2739,7 +2739,7 @@ then:
 
     [x_ \.natural.+./ y_]
     Defines: z is \natural
-    when: x_, y_ is \natural
+    when: x_, y_ is? \natural
     Appendix:
     . written: "x_? + y_?"
 
@@ -2753,7 +2753,7 @@ then:
 
     [\d{f(x_, y_)}:d{f.x_}]
     Defines: g(x_, y_) is \function
-    when: f is \function
+    when: f is? \function
     Appendix:
     . written: "d"
 
@@ -2803,7 +2803,7 @@ then:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -2812,13 +2812,13 @@ then:
 
     [A \.set.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "cross"
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \function:on{X \.set.cross./ X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . called: "binary operation"
 
@@ -2836,7 +2836,7 @@ then:
 
     [\d{f(x_, y_)}:d{f.x_}]
     Defines: g(x_, y_) is \function:on{\naturals.set}:to{\naturals.set}
-    when: f is \function:on{\naturals.set}:to{\naturals.set}
+    when: f is? \function:on{\naturals.set}:to{\naturals.set}
     Appendix:
     . written: "d"
 
@@ -2888,13 +2888,13 @@ then:
 
     [\take.pair{P}]
     Defines: result is \\anything
-    when: P is \natural.pair
+    when: P is? \natural.pair
     Appendix:
     . called: "take pair"
 
     [\take.set{N}]
     Defines: result is \\anything
-    when: N is \natural.set
+    when: N is? \natural.set
     Appendix:
     . called: "take set"
 
@@ -2961,19 +2961,19 @@ then:
 
     [\take.function{f}]
     Defines: result is \\anything
-    when: f is \natural.function
+    when: f is? \natural.function
     Appendix:
     . called: "take function"
 
     [\take.pair{P}]
     Defines: result is \\anything
-    when: P is \natural.pair
+    when: P is? \natural.pair
     Appendix:
     . called: "take pair"
 
     [\take.set{N}]
     Defines: result is \\anything
-    when: N is \natural.set
+    when: N is? \natural.set
     Appendix:
     . called: "take set"
 
@@ -3050,8 +3050,8 @@ then:
             r#"[\foo{x...n}:bar{y...n}]
     States:
     when:
-    . x[1...n] is \\statement
-    . y[1...n] is \\statement
+    . x[1...n] is? \\statement
+    . y[1...n] is? \\statement
     that:
     . x[1...n] = y[1...n]
     . \\map{x[1...i_...n]}:to{x[i_]}
@@ -3061,8 +3061,8 @@ then:
     [\foo2{x...n}:bar2{y...m}]
     States:
     when:
-    . x[1...n] is \\statement
-    . y[1...m] is \\statement
+    . x[1...n] is? \\statement
+    . y[1...m] is? \\statement
     that: x[1...n] = x[1...n]
     Appendix:
     . called: "foo two"
@@ -3130,28 +3130,28 @@ then:
 
     [\accept.real{x}]
     States:
-    when: x is \real
+    when: x is? \real
     that: x = x
     Appendix:
     . called: "accept real"
 
     [\accept.whole{x}]
     States:
-    when: x is \whole
+    when: x is? \whole
     that: x = x
     Appendix:
     . called: "accept whole"
 
     [\accept.natural{x}]
     States:
-    when: x is \natural
+    when: x is? \natural
     that: x = x
     Appendix:
     . called: "accept natural"
 
     [\accept.integer{x}]
     States:
-    when: x is \integer
+    when: x is? \integer
     that: x = x
     Appendix:
     . called: "accept integer"
@@ -3206,34 +3206,34 @@ then:
 
     [\mul{x, y}]
     Defines: z is \natural
-    when: x, y is \natural
+    when: x, y is? \natural
     Appendix:
     . called: "multiply"
 
     [\accept.whole{x}]
     States:
-    when: x is \whole
+    when: x is? \whole
     that: x = x
     Appendix:
     . called: "accept whole"
 
     [\one.based{x[i_ := 1...n]}]
     States:
-    when: x[1...n] is \\statement
+    when: x[1...n] is? \\statement
     that: x[\mul{i, i}]
     Appendix:
     . called: "one based"
 
     [\zero.based{x[i_ := 0...n]}]
     States:
-    when: x[0...n] is \\statement
+    when: x[0...n] is? \\statement
     that: \accept.whole{i}
     Appendix:
     . called: "zero based"
 
     [\two.dimensional{x[(i_, j_) := (1,1)...(m,n)]}]
     States:
-    when: x[..., ...] is \\statement
+    when: x[..., ...] is? \\statement
     that: x[\mul{i, i}, j]
     Appendix:
     . called: "two dimensional"
@@ -3286,13 +3286,13 @@ then:
 
     [\real.value{x}]
     Defines: z is \real
-    when: x is \natural
+    when: x is? \natural
     Appendix:
     . called: "real value"
 
     [\one.based{x[i_ := 1...n]}]
     States:
-    when: x[1...n] is \\statement
+    when: x[1...n] is? \\statement
     that: x[\real.value{i}]
     Appendix:
     . called: "one based"
@@ -3341,7 +3341,7 @@ then:
 
     [\accept.natural{x}]
     States:
-    when: x is \natural
+    when: x is? \natural
     that: x = x
     Appendix:
     . called: "accept natural"
@@ -3377,7 +3377,7 @@ then:
             &file,
             r#"[\matrix.statement{x[(i_, j_) := (1,1)...(m,n)]}]
     States:
-    when: x[i, j] is \\statement
+    when: x[i, j] is? \\statement
     that: x[i, j] = x[i, j]
     Appendix:
     . called: "matrix statement"
@@ -3418,7 +3418,7 @@ then:
 
     [\matrix:of{x[(i_, j_) := (1,1)...(m,n)]}]
     Defines: X is \matrix
-    when: x[..., ...] is \\statement
+    when: x[..., ...] is? \\statement
     Appendix:
     . written: "\left [ x?{{...\:...}...\\} \right ]"
 
@@ -3468,7 +3468,7 @@ then:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -3477,13 +3477,13 @@ then:
 
     [A \.set.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "cross"
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \function:on{X \.set.cross./ X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . called: "binary operation"
 
@@ -3506,7 +3506,7 @@ then:
 
     [\matrix:of{x[(i_, j_) := (1,1)...(m,n)]}]
     Defines: X is \matrix
-    when: x[..., ...] is \natural
+    when: x[..., ...] is? \natural
     Appendix:
     . written: "matrix"
 
@@ -3540,7 +3540,7 @@ then:
             &file,
             r#"[\matrix.statement{x[(i_, j_) := (1,1)...(m,n)]}]
     States:
-    when: x[i, j] is \\statement
+    when: x[i, j] is? \\statement
     that: x[i, j] = x[i, j]
     Appendix:
     . called: "matrix statement"
@@ -3582,8 +3582,8 @@ then:
             r#"[\foo{x...n}:bar{y...n}]
     States:
     when:
-    . x[1...n] is \\statement
-    . y[1...n] is \\statement
+    . x[1...n] is? \\statement
+    . y[1...n] is? \\statement
     that: x[1...n] = y[1...n]
     Appendix:
     . called: "foo"
@@ -3625,7 +3625,7 @@ then:
             &file,
             r#"[\foo{x...}]
     States:
-    when: x... is \\statement
+    when: x... is? \\statement
     that: x... + 1
     Appendix:
     . called: "foo"
@@ -3667,7 +3667,7 @@ then:
 
     [\some.function{A}(x, y)]
     Defines: A is \thing
-    when: A is \thing
+    when: A is? \thing
     Appendix:
     . [docs.called]
       written:
@@ -3756,13 +3756,13 @@ then:
 
     [A \.set.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "Cartesian product"
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -3776,7 +3776,7 @@ then:
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \function:on{X \.set.cross./ X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . called: "binary operation on $X?$"
 
@@ -3823,20 +3823,20 @@ then:
 
     [\function:on{A}:to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \to B?"
 
     [\(bounded)::function:on{A}:to{B}]
     Refines: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . adjective: "bounded"
     . written: "\operatorname{bounded}"
 
     [\(continuous)::function:on{A}:to{B}]
     Refines: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . adjective: "continuous"
     . written: "\operatorname{continuous}"
@@ -3878,13 +3878,13 @@ then:
 
     [A \:subset:/ B]
     Declares: A
-    when: B is \set
+    when: B is? \set
     Appendix:
     . written: "A? \subset B?"
 
     [A \:(nonempty)::subset:/ B]
     Refines: A
-    when: B is \set
+    when: B is? \set
     satisfies:
     . A \:subset?:/ B
     Appendix:
@@ -3933,7 +3933,7 @@ then:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Appendix:
     . written: "A? \subset B?"
 
@@ -3979,7 +3979,7 @@ then:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Requires:
     . capability: x_ "in" A :-> x_ "in" B
     Appendix:
@@ -4022,7 +4022,7 @@ then:
             write_mlg_fixture(
                 &file,
                 &format!(
-                    "{set}[A \\.set.cross./ B]\nDefines: {defines}\nwhen: A, B is \\set\nAppendix:\n. called: \"cross\"\n"
+                    "{set}[A \\.set.cross./ B]\nDefines: {defines}\nwhen: A, B is? \\set\nAppendix:\n. called: \"cross\"\n"
                 ),
             )
             .unwrap();
@@ -4082,7 +4082,7 @@ Appendix:
 
 [\set:of{X...}]
 Defines: Y is \set
-when: X... is \\anything
+when: X... is? \\anything
 expresses:
 . let: A is \\anything
   then:
@@ -4093,14 +4093,14 @@ Appendix:
 
 [\set.successor:of{X}]
 Defines: Y := \set:of{X, \set:of{X}}
-when: X is \set
+when: X is? \set
 Appendix:
 . called: "set successor of $X?$"
 . written: "X? \cup \{X?\}"
 
 [\pair.of{A}{B}]
 Defines: P := \set.successor:of{A}
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "pair of $A?$ and $B?$"
 
@@ -4223,7 +4223,7 @@ then:
 
     [\function:on{A}:to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \to B?"
 
@@ -4275,13 +4275,13 @@ then:
 
     [\function:on{A}:to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \to B?"
 
     [\needs.group{G}]
     Declares: x
-    when: G is \group
+    when: G is? \group
     Appendix:
     . written: "\operatorname{needsGroup}"
 
@@ -4330,7 +4330,7 @@ then:
 
     [\function:on{A}:to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \to B?"
 
@@ -4380,14 +4380,14 @@ then:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "function"
     . written: "f?"
 
     [\(injective)::function:?on{A}:?to{B}]
     Refines: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     satisfies:
     . forAll: x1, x2 "in" A
       then:
@@ -4399,7 +4399,7 @@ then:
 
     [\(surjective)::function:?on{A}:?to{B}]
     Refines: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . adjective: "surjective"
     . written: "\operatorname{surjective}"
@@ -4441,7 +4441,7 @@ then:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -4451,7 +4451,7 @@ then:
 
     [\ternary.function:?on{A}:?to{B}]
     Declares: g(x_, y_, z_) ::= w_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x_ "in" A
     . y_ "in" A
@@ -4465,8 +4465,8 @@ then:
     Defines: h(x__) := f(g(x__)) is \function:on{A}:to{C}
     using: A, B, C is \set
     when:
-    . g is \function:on{A}:to{B}
-    . f is \function:on{B}:to{C}
+    . g is? \function:on{A}:to{B}
+    . f is? \function:on{B}:to{C}
     Appendix:
     . written: "f? \circ g?"
     . called: "function composition"
@@ -4525,7 +4525,7 @@ then:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A is \set
+    when: A is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -4641,7 +4641,7 @@ then:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "\operatorname{function}"
 
@@ -4653,19 +4653,19 @@ then:
 
     [\(injective)::function:?on{A}:?to{B}]
     Refines: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . adjective: "injective"
 
     [\(surjective)::function:?on{A}:?to{B}]
     Refines: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . adjective: "surjective"
 
     [\(bijective)::function:?on{A}:?to{B}]
     Refines: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     specifies: f is \(injective, surjective)::function:on{A}:to{B}
     Appendix:
     . adjective: "bijective"
@@ -4828,7 +4828,7 @@ then:
 
     [\(bounded:by{M})::set]
     Refines: X
-    when: M is \set
+    when: M is? \set
     Appendix:
     . adjective: "bounded by $M?$"
 
@@ -4844,14 +4844,14 @@ then:
 
     [\needs.nonempty:of{S}]
     Defines: R is \set
-    when: S is \(nonempty)::set
+    when: S is? \(nonempty)::set
     expresses: R = S
     Appendix:
     . called: "needs nonempty"
 
     [\needs.nonempty.family:of{Fc}]
     Defines: R is \set
-    when: Fc is \(nonempty)::set.of.sets
+    when: Fc is? \(nonempty)::set.of.sets
     expresses: R = Fc
     Appendix:
     . called: "needs nonempty family"
@@ -4904,7 +4904,7 @@ then:
 
     [\(bounded:by{M})::set]
     Refines: X
-    when: M is \set
+    when: M is? \set
     Appendix:
     . adjective: "bounded by $M?$"
 
@@ -4995,7 +4995,7 @@ then:
 
     [\card:of{S}]
     Defines: n is \set
-    when: S is \(finite)::set
+    when: S is? \(finite)::set
     expresses: n = S
     Appendix:
     . called: "cardinality"
@@ -5071,7 +5071,7 @@ then:
 
     [\set.intersection:over{Fc}]
     Defines: Ic is \set
-    when: Fc is \(nonempty)::set.of.sets
+    when: Fc is? \(nonempty)::set.of.sets
     expresses:
     . let: A0 is \set
       where: A0 "in"? Fc
@@ -5596,7 +5596,7 @@ then:
            ```mlg
            [\foo:bar{A}]
            Declares: X
-           when: A is \set
+           when: A is? \set
            specifies:
            . X \"in\" A
            ```"
@@ -5688,7 +5688,7 @@ then:
 
     [\pair:on{A}:to{B}]
     Defines: P := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "P"
     "#,
@@ -5749,13 +5749,13 @@ then:
 
     [A \.set.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \times B?"
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -5764,13 +5764,13 @@ then:
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \function:on{X \.set.cross./ X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . written: "\operatorname{binop}"
 
     [\(associative)::binary.operation:on{X}]
     Refines: x_ * y_
-    when: X is \set
+    when: X is? \set
     satisfies:
     . forAll: a, b, c "in" X
       then: (a * b) * c = a * (b * c)
@@ -5871,7 +5871,7 @@ then:
 
     [\function:on{A}:to{B}]
     Declares: f(x__) is (_ "in" A) -> (_ "in" B)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "function"
 
@@ -6244,7 +6244,7 @@ then:
 
     [\function:on{A}:to{B}]
     Declares: f(x__) is (_ "in" A) -> (_ "in" B)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "function"
 
@@ -6548,13 +6548,13 @@ then:
 
     [A \.set.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \times B?"
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -6563,13 +6563,13 @@ then:
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \function:on{X \.set.cross./ X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . written: "\operatorname{binop}"
 
     [\(associative)::binary.operation:on{X}]
     Refines: x_ * y_
-    when: X is \set
+    when: X is? \set
     satisfies:
     . forAll: a, b, c "in" X
       then: (a * b) * c = a * (b * c)
@@ -6618,13 +6618,13 @@ then:
 
     [A \.set.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \times B?"
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -6633,7 +6633,7 @@ then:
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \function:on{X \.set.cross./ X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . written: "\operatorname{binop}"
 
@@ -6645,7 +6645,7 @@ then:
 
     [\(associative)::binary.operation:on{X}]
     Refines: x_ * y_
-    when: X is \set
+    when: X is? \set
     satisfies:
     . forAll: a, b, c "in" X
       then: (a * b) * c = a * (b * c)
@@ -6654,7 +6654,7 @@ then:
 
     [\(commutative)::binary.operation:on{X}]
     Refines: x_ * y_
-    when: X is \set
+    when: X is? \set
     satisfies:
     . forAll: a, b "in" X
       then: a * b = b * a
@@ -6727,20 +6727,18 @@ then:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Appendix:
     . called: "subset"
 
-    [\bad{A}:in{B}]
-    Declares: X
-    when:
+    Theorem:
+    given:
     . B is \set
     . A is \set
     . A "in" B
     . A \:subset:/ B
     . A := B
-    Appendix:
-    . called: "bad"
+    then: A = B
     "#,
         )
         .unwrap();
@@ -6787,13 +6785,11 @@ then:
     Appendix:
     . adjective: "finite"
 
-    [\bad{A}]
-    Declares: X
-    when:
+    Theorem:
+    given:
     . A is \set
     . A is \(finite)::set
-    Appendix:
-    . called: "bad"
+    then: A = A
 
     [\also.bad{A}]
     Declares: A is \set
@@ -6814,7 +6810,7 @@ then:
         assert!(user_events(&event_log).iter().any(|event| {
             event.as_message().is_some_and(|message| {
                 message.message.contains(
-                    "Subject `A` is specified more than once in the same `when:` scope (`is` and `is`)",
+                    "Subject `A` is specified more than once in the same `given:` scope (`is` and `is`)",
                 )
             })
         }));
@@ -6883,7 +6879,7 @@ then:
 
     [\binary.operation:on{X}]
     Declares: x_ * y_
-    when: X is \set
+    when: X is? \set
     Appendix:
     . called: "binary operation"
 
@@ -6943,7 +6939,7 @@ then:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -6952,7 +6948,7 @@ then:
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \function:on{X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . written: "\operatorname{binop}"
 
@@ -7008,7 +7004,7 @@ then:
 
     [\grp:of{G}]
     Declares: Z
-    when: G is \set
+    when: G is? \set
     Enables:
     . capability: x_ "in" Z :-> x_ is \grp.element:of{G}
       written: "x_? \in Z?"
@@ -7056,13 +7052,13 @@ then:
 
     [A \.set.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \times B?"
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -7071,7 +7067,7 @@ then:
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \function:on{X \.set.cross./ X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . written: "\operatorname{binop}"
 
@@ -7084,7 +7080,7 @@ then:
 
     [\magma.element:of{M ::= (X, *)}]
     Declares: x "in" X
-    when: M is \magma
+    when: M is? \magma
     Enables:
     . capability: x_ [*] y_ :=> x_ is \undefined.elt:of{M}
       written: "x_? *? y_?"
@@ -7133,7 +7129,7 @@ then:
 
     [\elt:of{X}]
     Declares: x "in" X
-    when: X is \set
+    when: X is? \set
     Enables:
     . capability: x.self :=> x
       written: "x?"
@@ -7186,13 +7182,13 @@ then:
 
     [A \.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "cross"
 
     [\function:on{A}:to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -7201,7 +7197,7 @@ then:
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \function:on{X \.cross./ X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . called: "binary operation"
 
@@ -7215,7 +7211,7 @@ then:
 
     [\magma.element:of{M ::= (X, *)}]
     Declares: x "in" X
-    when: M is \magma
+    when: M is? \magma
     Enables:
     . capability: x_ [*] y_ :=> x_ |M.*| y_
       written: "x_? *? y_?"
@@ -7232,7 +7228,7 @@ then:
 
     [\group.element:of{G}]
     Declares: x is \magma.element:of{G}
-    when: G is \group
+    when: G is? \group
     Enables:
     . capability: x.inv :=> \group.inverse:of{x}:in{G}
       written: "x+?^{-1}"
@@ -7242,8 +7238,8 @@ then:
     [\group.inverse:of{x}:in{G}]
     Defines: y "in" G
     when:
-    . G is \group
-    . x "in" G
+    . G is? \group
+    . x "in"? G
     Appendix:
     . called: "group inverse"
 
@@ -7295,7 +7291,7 @@ then:
 
     [\element:of{C}]
     Declares: x "in" C
-    when: C is \container
+    when: C is? \container
     Enables:
     . capability: x.copy :=> \copy:of{x}:in{C}
       written: "x?^{\prime}"
@@ -7305,8 +7301,8 @@ then:
     [\copy:of{x}:in{C}]
     Defines: y "in" C
     when:
-    . C is \container
-    . x "in" C
+    . C is? \container
+    . x "in"? C
     Appendix:
     . written: "x+?^{\prime}"
 
@@ -7351,7 +7347,7 @@ then:
 
     [\elt:of{X}]
     Declares: x "in" X
-    when: X is \set
+    when: X is? \set
     Enables:
     . capability: z.self :=> x
       written: "x?"
@@ -7400,7 +7396,7 @@ then:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Requires:
     . capability: x_ "in" A :-> x_ "in" B
     Appendix:
@@ -7413,7 +7409,7 @@ then:
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \op
-    when: X is \set
+    when: X is? \set
     Appendix:
     . called: "binary operation on $X?$"
 
@@ -7427,7 +7423,7 @@ then:
 
     [H ::= (X1, *_1, e1) \:sub:/ G ::= (X, *, e)]
     Declares: H ::= (X1, *_1, e1)
-    when: G is \grp
+    when: G is? \grp
     specifies:
     . X1 \:subset:/ X
     . *_1 is \binary.operation:on{X1}
@@ -7471,7 +7467,7 @@ Appendix:
 
 [\function:on{A}:to{B}]
 Declares: f(x__) ::= y_
-when: A, B is \set
+when: A, B is? \set
 specifies:
 . x__ "in" A
 . y_ "in" B
@@ -7480,13 +7476,13 @@ Appendix:
 
 [A \.cross./ B]
 Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "cross"
 
 [\binary.operation:on{X}]
 Declares: x_ * y_ is \function:on{X \.cross./ X}:to{X}
-when: X is \set
+when: X is? \set
 Appendix:
 . called: "binary operation"
 
@@ -7500,7 +7496,7 @@ Appendix:
 
 [G1 ::= (X1, *_1, e1) \.direct.product./ G2 ::= (X2, *_2, e2)]
 Defines: G3 ::= (X3, *_3, e3) is \group
-when: G1, G2 is \group
+when: G1, G2 is? \group
 expresses:
 . X3 := {(x1, x2) : x1 "in" X1; x2 "in" X2}
 . (a1_, a2_) *_3 (b1_, b2_) := (a1_ *_1 b1_, a2_ *_2 b2_)
@@ -7545,7 +7541,7 @@ Appendix:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Requires:
     . capability: x_ "in" A :-> x_ "in" B
     Appendix:
@@ -7553,21 +7549,21 @@ Appendix:
 
     [\fn:on{A}:to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "f?"
 
     [\op:on{X}]
     Declares: p(x__) ::= y_ is \fn:on{X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . written: "\operatorname{op}"
 
     [\uses:of{g(x__)}:sub{S}]
     Declares: h
     when:
-    . g is \fn:on{A?}:to{B?}
-    . S \:subset:/ A
+    . g is? \fn:on{A?}:to{B?}
+    . S \:subset?:/ A
     Appendix:
     . called: "uses"
 
@@ -7616,7 +7612,7 @@ Appendix:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Requires:
     . capability: x_ "in" A :-> x_ "in" B
     Appendix:
@@ -7625,8 +7621,8 @@ Appendix:
     [\wrap:of{A}:in{B}]
     Defines: w "in" B
     when:
-    . B is \set
-    . A \:subset:/ B
+    . B is? \set
+    . A \:subset?:/ B
     Appendix:
     . called: "wrap"
 
@@ -7638,7 +7634,7 @@ Appendix:
 
     [\thing:on{P}:and{Q}]
     Declares: t
-    when: P, Q is \set
+    when: P, Q is? \set
     specifies:
     . have: t is \wrap:of{P}:in{Q}
       asserting: P \:subset?:/ Q
@@ -7731,7 +7727,7 @@ Appendix:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Requires:
     . capability: x_ "in" A :-> x_ "in" B
     Appendix:
@@ -7740,14 +7736,14 @@ Appendix:
     [\wrap:of{A}:in{B}]
     Defines: w "in" B
     when:
-    . B is \set
-    . A \:subset:/ B
+    . B is? \set
+    . A \:subset?:/ B
     Appendix:
     . called: "wrap"
 
     [\thing:on{P}:and{Q}]
     Declares: t
-    when: P, Q is \set
+    when: P, Q is? \set
     specifies:
     . have: t is \wrap:of{P}:in{Q}
       asserting: P is? \set
@@ -7920,7 +7916,7 @@ Text:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Requires:
     . capability: x_ "in" A :-> x_ "in" B
     Appendix:
@@ -7929,14 +7925,14 @@ Text:
     [\wrap:of{A}:in{B}]
     Defines: w "in" B
     when:
-    . B is \set
-    . A \:subset:/ B
+    . B is? \set
+    . A \:subset?:/ B
     Appendix:
     . called: "wrap"
 
     [\thing:on{P}:and{Q}]
     Declares: t
-    when: P, Q is \set
+    when: P, Q is? \set
     specifies:
     . (.t is \wrap:of{P}:in{Q}.)[:1:]
     Appendix:
@@ -8086,13 +8082,13 @@ Text:
 
     [A \.set.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \times B?"
 
     [\fn:on{A}:to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -8101,7 +8097,7 @@ Text:
 
     [\op:on{X}]
     Declares: x_ * y_ is \fn:on{X \.set.cross./ X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . written: "\operatorname{op}"
 
@@ -8165,15 +8161,15 @@ Text:
 
     [\grp.elt:of{G}]
     Declares: x "in" G
-    when: G is \grp
+    when: G is? \grp
     Appendix:
     . written: "\operatorname{elt}"
 
     [\op:of{x}:in{G}]
     Defines: y is \grp.elt:of{G}
     when:
-    . G is \grp
-    . x "in" G
+    . G is? \grp
+    . x "in"? G
     Appendix:
     . written: "\operatorname{op}"
 
@@ -8230,8 +8226,8 @@ Text:
     [\needs.member{x}:of{X}]
     Declares: y
     when:
-    . X is \foo
-    . x "in" X
+    . X is? \foo
+    . x "in"? X
     Appendix:
     . called: "needs member"
 
@@ -8294,16 +8290,16 @@ Text:
     [\needs.both{x}]
     Declares: y
     when:
-    . x is \foo
-    . x is \bar
+    . x is? \foo
+    . x is? \bar
     Appendix:
     . called: "needs both"
 
     [\needs.member{x}:of{X}]
     Declares: y
     when:
-    . X is \both
-    . x "in" X
+    . X is? \both
+    . x "in"? X
     Appendix:
     . called: "needs member"
 
@@ -8375,14 +8371,14 @@ Text:
     [\needs.member{x}:of{X}]
     Declares: y
     when:
-    . X is \set
-    . x "in" X
+    . X is? \set
+    . x "in"? X
     Appendix:
     . called: "needs member"
 
     [\needs.bar{x}]
     Declares: y
-    when: x is \bar
+    when: x is? \bar
     Appendix:
     . called: "needs bar"
 
@@ -8564,7 +8560,7 @@ Text:
 
     [\tag:?on{A}]
     Declares: x
-    when: A is \set
+    when: A is? \set
     Appendix:
     . called: "tag"
     . written: "\operatorname{tag}"
@@ -8608,13 +8604,13 @@ Text:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "function"
 
     [\(injective)::function:?on{A}:?to{B}]
     Refines: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     satisfies:
     . forAll: x1, x2 "in" A
       then:
@@ -8650,7 +8646,7 @@ Text:
             &file,
             r#"[P \.and./ Q]
     States:
-    when: P, Q is \\statement
+    when: P, Q is? \\statement
     that:
     . allOf:
       . P
@@ -8696,7 +8692,7 @@ Text:
 
     [P \.and./ Q]
     States:
-    when: P, Q is \\statement
+    when: P, Q is? \\statement
     that:
     . allOf:
       . P
@@ -8707,7 +8703,7 @@ Text:
 
     [P \.or./ Q]
     States:
-    when: P, Q is \\statement
+    when: P, Q is? \\statement
     that:
     . anyOf:
       . P
@@ -8743,7 +8739,7 @@ Text:
 
     [P \.or./ Q]
     States:
-    when: P, Q is \\statement
+    when: P, Q is? \\statement
     that:
     . anyOf:
       . P
@@ -8754,7 +8750,7 @@ Text:
 
     [\pair:of{a}:and{b}]
     Defines: P := {x_ : x_ is \set | x = a \.or./ x = b} is \set
-    when: a, b is \set
+    when: a, b is? \set
     Appendix:
     . called: "pair of $a?$ and $b?$"
     . written: "\{a?, b?\}"
@@ -8931,20 +8927,20 @@ Text:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "function"
     . written: "f?"
 
     [\(injective)::function:?on{A}:?to{B}]
     Refines: f(x__) is \function:?on{A}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . adjective: "injective"
 
     [\(surjective)::function:?on{A}:?to{B}]
     Refines: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "surjective"
     . adjective: "surjective"
@@ -8997,13 +8993,13 @@ Text:
 
     [A \.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "cross"
 
     [\function:on{A}:to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -9012,7 +9008,7 @@ Text:
 
     [\binary.operation:on{X}]
     Declares: x_ * y_ is \function:on{X \.cross./ X}:to{X}
-    when: X is \set
+    when: X is? \set
     Appendix:
     . called: "binary operation"
 
@@ -9065,7 +9061,7 @@ Text:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -9074,19 +9070,19 @@ Text:
 
     [\(full)::function:?on{A}:?to{B}]
     Refines: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . adjective: "full"
 
     [\(subject)::function:?on{A}:?to{B}]
     Refines: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . adjective: "subject"
 
     [\(name)::function:?on{A}:?to{B}]
     Refines: f
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . adjective: "name"
     "#,
@@ -9165,7 +9161,7 @@ Text:
 
     [\foo{s}]
     Declares: x
-    when: s is \real
+    when: s is? \real
     Appendix:
     . written: "\operatorname{foo}"
 
@@ -9216,28 +9212,28 @@ Text:
     [a \.complex.+./ b]
     Defines: c is \complex
     when:
-    . a is \real
-    . b is \complex
+    . a is? \real
+    . b is? \complex
     Appendix:
     . written: "a? + b?"
 
     [a \.real.+./ b]
     Defines: c is \real
     when:
-    . a is \real
-    . b is \integer
+    . a is? \real
+    . b is? \integer
     Appendix:
     . written: "a? + b?"
 
     [x_ + y_]
     Disambiguates:
     when:
-    . x_ is \real
-    . y_ is \complex
+    . x_ is? \real
+    . y_ is? \complex
     to: x_ \.complex.+./ y_
     when:
-    . x_ is \real
-    . y_ is \integer
+    . x_ is? \real
+    . y_ is? \integer
     to: x_ \.real.+./ y_
     Appendix:
     . written: "x_? + y_?"
@@ -9245,8 +9241,8 @@ Text:
     [op(x_, y_)]
     Disambiguates:
     when:
-    . x_ is \real
-    . y_ is \integer
+    . x_ is? \real
+    . y_ is? \integer
     to: x_ \.real.+./ y_
     Appendix:
     . written: "op(x_?, y_?)"
@@ -9294,13 +9290,13 @@ Text:
 
             [A \.cross./ B]
             Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-            when: A, B is \set
+            when: A, B is? \set
             Appendix:
             . written: "A? \times B?"
 
             [\fn:on{A}:to{B}]
             Declares: f(x__) ::= y_
-            when: A, B is \set
+            when: A, B is? \set
             specifies:
             . x__ "in" A
             . y_ "in" B
@@ -9309,13 +9305,13 @@ Text:
 
             [\op:on{X}]
             Declares: x_ * y_ is \fn:on{X \.cross./ X}:to{X}
-            when: X is \set
+            when: X is? \set
             Appendix:
             . called: "op"
 
             [\elt:of{M ::= (X, *)}]
             Declares: x "in" X
-            when: M is \structure
+            when: M is? \structure
             Enables:
             . capability: x_ * y_ :=> x_ |M.*| y_
               written: "x_? * y_?"
@@ -9435,7 +9431,7 @@ Text:
 
     [A \.set.+./ B]
     Defines: C is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? + B?"
 
@@ -9486,7 +9482,7 @@ Text:
 
     [A \.set.minus./ B]
     Defines: C := A is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "set difference of $A?$ and $B?$"
     . written: "A? \backslash B?"
@@ -9541,7 +9537,7 @@ Text:
 
     [x_ - y_]
     Disambiguates:
-    when: x_, y_ is \set
+    when: x_, y_ is? \set
     to: x_ \.set.minus./ y_
     else: x_ :-: y_
     Appendix:
@@ -9582,21 +9578,21 @@ Text:
 
     [A \.set.minus./ B]
     Defines: C is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "set difference of $A?$ and $B?$"
     . written: "A? \backslash B?"
 
     [A \.set.union./ B]
     Defines: C is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "union of $A?$ and $B?$"
     . written: "A? \cup B?"
 
     [A \.set.symmetric.difference./ B]
     Defines: C := (A - B) \.set.union./ (B - A) is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "symmetric difference of $A?$ and $B?$"
     . written: "A? \Delta B?"
@@ -9642,21 +9638,21 @@ Text:
 
     [\not{P}]
     Defines: Q is \\statement
-    when: P is \\expression
+    when: P is? \\expression
     Appendix:
     . written: "\neg P?"
 
     [\foo{X, x}]
     Defines: Y is \\expression
     when:
-    . X is \set
-    . x is \\expression
+    . X is? \set
+    . x is? \\expression
     Appendix:
     . written: "\operatorname{foo}(X?, x?)"
 
     [\some.value{X}]
     Defines: Y is \\expression
-    when: X is \set
+    when: X is? \set
     Appendix:
     . written: "\operatorname{someValue}(X?)"
 
@@ -9701,7 +9697,7 @@ Text:
 
     [\relation:from{A}:to{B}]
     Declares: R
-    when: A, B is \set
+    when: A, B is? \set
     Requires:
     . capability: z_ "in" R :-> \\abstract
       written: "z_? \in R?"
@@ -9714,7 +9710,7 @@ Text:
 
     [\needs.specification{P}]
     Declares: x
-    when: P is \\specification
+    when: P is? \\specification
     Appendix:
     . written: "\operatorname{needsSpecification}(P?)"
 
@@ -9767,7 +9763,7 @@ Text:
 
     [X \.set.=./ Y]
     States:
-    when: X, Y is \set
+    when: X, Y is? \set
     that:
     . forAll: Z "in" X
       then: Z "in" Y
@@ -9778,13 +9774,13 @@ Text:
 
     [A \.set.minus./ B]
     Defines: C is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \backslash B?"
 
     [\not{P}]
     Defines: Q is \\statement
-    when: P is \\expression
+    when: P is? \\expression
     Appendix:
     . written: "\neg P?"
 
@@ -9895,7 +9891,7 @@ Text:
 
     [\needs.statement{P}]
     Declares: x
-    when: P is \\statement
+    when: P is? \\statement
     Appendix:
     . written: "\operatorname{needsStatement}(P?)"
 
@@ -9943,21 +9939,21 @@ Text:
 
     [A \.set.=./ B]
     States:
-    when: A, B is \set
+    when: A, B is? \set
     that: A = A
     Appendix:
     . written: "A? = B?"
 
     [\not{P}]
     States:
-    when: P is \\statement
+    when: P is? \\statement
     that: P
     Appendix:
     . written: "\neg P?"
 
     [\needs.statement{P}]
     Declares: x
-    when: P is \\statement
+    when: P is? \\statement
     Appendix:
     . written: "\operatorname{needsStatement}(P?)"
 
@@ -9998,7 +9994,7 @@ Text:
 
     [A \.set.union./ B]
     Defines: C is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "union of $A?$ and $B?$"
     . written: "A? \cup B?"
@@ -10057,33 +10053,33 @@ Text:
 
     [\prefix.real{x}]
     Defines: y is \real
-    when: x is \real
+    when: x is? \real
     Appendix:
     . written: "\operatorname{pre}(x?)"
 
     [\postfix.real{x}]
     Defines: y is \real
-    when: x is \real
+    when: x is? \real
     Appendix:
     . written: "\operatorname{post}(x?)"
 
     [f| x_]
     Disambiguates:
-    when: x_ is \real
+    when: x_ is? \real
     to: \prefix.real{x_}
     Appendix:
     . written: "f| x_?"
 
     [x_ |f]
     Disambiguates:
-    when: x_ is \real
+    when: x_ is? \real
     to: \postfix.real{x_}
     Appendix:
     . written: "x_? |f"
 
     [g(x_)]
     Disambiguates:
-    when: x_ is \real
+    when: x_ is? \real
     to: \prefix.real{x_}
     Appendix:
     . written: "g(x_?)"
@@ -10130,7 +10126,7 @@ Text:
 
     [A \.set.cross./ B]
     Defines: C := {(a_, b_) : a_ "in" A, b_ "in" B} is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "Cartesian product of $A?$ and $B?$"
     . written: "A? \times B?"
@@ -10169,14 +10165,14 @@ Text:
     [\class:of{x}:over{X}]
     Defines: C is \set
     when:
-    . X is \set
-    . x "in" X
+    . X is? \set
+    . x "in"? X
     Appendix:
     . called: "class of $x?$ over $X?$"
 
     [\classes:of{X}]
     Defines: I := \set@{ \class:of{x_}:over{X} : x_ "in" X }
-    when: X is \set
+    when: X is? \set
     Appendix:
     . called: "classes of $X?$"
     "#,
@@ -10215,7 +10211,7 @@ Text:
 
     [\ordered.pair:of{a}:and{b}]
     Defines: P is \set
-    when: a, b is \\anything
+    when: a, b is? \\anything
     Appendix:
     . called: "ordered pair of $a?$ and $b?$"
     . written: "(a?, b?)"
@@ -10223,7 +10219,7 @@ Text:
 
     [\cartesian.product:of{A}:and{B}]
     Defines: P is \set
-    when: A, B is \set
+    when: A, B is? \set
     expresses: P := {z_ ::= (a_, b_) : a_ "in" A; b_ "in" B | z_ := \ordered.pair:of{a_}:and{b_}}
     Appendix:
     . called: "cartesian product of $A?$ and $B?$"
@@ -10261,7 +10257,7 @@ Text:
 
     [\foo{s}]
     Declares: x
-    when: s is \real
+    when: s is? \real
     Appendix:
     . written: "\operatorname{foo}"
 
@@ -10305,7 +10301,7 @@ Text:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     satisfies:
     . forAll: a "in" A
       then:
@@ -10315,7 +10311,7 @@ Text:
 
     [\needs.set{s}]
     Declares: x
-    when: s is \set
+    when: s is? \set
     Appendix:
     . written: "\operatorname{needsSet}"
 
@@ -10365,7 +10361,7 @@ Text:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Appendix:
     . written: "A? \subseteq B?"
 
@@ -10399,13 +10395,13 @@ Text:
 
         assert!(
             messages.contains(
-                &"An infix specification (`\\:...:/`) introduces a symbol and is only allowed in `exists:`, `given:`, `forAll:`, or `let:`; use the predicate form (`\\:...?:/`) here"
+                &"An infix specification (`\\:...:/`) introduces a symbol and is only allowed in `exists:`, `given:`, `forAll:`, `forArbitrary:`, or `let:`; use the predicate form (`\\:...?:/`) here"
             ),
             "expected the infix-specification rejection, got {messages:#?}"
         );
         assert!(
             messages.contains(
-                &"An `is` specification introduces a symbol and is only allowed in `exists:`, `given:`, `forAll:`, or `let:`; use the statement form `is?` here"
+                &"An `is` specification introduces a symbol and is only allowed in `exists:`, `given:`, `forAll:`, `forArbitrary:`, or `let:`; use the statement form `is?` here"
             ),
             "expected the `is`-specification rejection, got {messages:#?}"
         );
@@ -10430,7 +10426,7 @@ Text:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Appendix:
     . written: "A? \subseteq B?"
 
@@ -10478,8 +10474,8 @@ Text:
     [A \:subset:?within{U}:/ B]
     Declares: A is \set
     when:
-    . U is \set
-    . B \:subset:/ U
+    . U is? \set
+    . B \:subset?:/ U
     satisfies:
     . forAll: a "in" A
       then:
@@ -10530,8 +10526,8 @@ Text:
     [A \:subset:?within{U}:/ B]
     Declares: A is \set
     when:
-    . U is \set
-    . B \:subset:/ U
+    . U is? \set
+    . B \:subset?:/ U
     satisfies:
     . forAll: a "in" A
       then:
@@ -10541,7 +10537,7 @@ Text:
 
     [P \.and./ Q]
     States:
-    when: P, Q is \\statement
+    when: P, Q is? \\statement
     that: P
     Appendix:
     . written: "P? \land Q?"
@@ -10549,9 +10545,9 @@ Text:
     [A \.set.intersect:?within{U}./ B]
     Defines: C \:subset:/ U
     when:
-    . U is \set
-    . A \:subset:/ U
-    . B \:subset:/ U
+    . U is? \set
+    . A \:subset?:/ U
+    . B \:subset?:/ U
     expresses: C := {c_ : c_ "in" U | (.c "in"? A.) \.and./ (.c "in"? B.)}
     Appendix:
     . written: "A? \cap@[U]{_{U?}}:{} B?"
@@ -10589,13 +10585,13 @@ Text:
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: B is \set
+    when: B is? \set
     Appendix:
     . written: "A? \subseteq B?"
 
     [A \.same.as./ B]
     States:
-    when: A, B is \set
+    when: A, B is? \set
     that:
     . A is? \set
     Appendix:
@@ -10603,19 +10599,19 @@ Text:
 
     [\needs.expression{x}]
     Declares: y
-    when: x is \\expression
+    when: x is? \\expression
     Appendix:
     . written: "\operatorname{needsExpression}"
 
     [\needs.statement{x}]
     Declares: y
-    when: x is \\statement
+    when: x is? \\statement
     Appendix:
     . written: "\operatorname{needsStatement}"
 
     [\needs.specification{x}]
     Declares: y
-    when: x is \\specification
+    when: x is? \\specification
     Appendix:
     . written: "\operatorname{needsSpecification}"
 
@@ -10665,19 +10661,19 @@ Text:
 
     [\needs.statement{x}]
     Declares: y
-    when: x is \\statement
+    when: x is? \\statement
     Appendix:
     . written: "\operatorname{needsStatement}"
 
     [\needs.specification{x}]
     Declares: y
-    when: x is \\specification
+    when: x is? \\specification
     Appendix:
     . written: "\operatorname{needsSpecification}"
 
     [\wrap{x}]
     Declares: y
-    when: x is \\expression
+    when: x is? \\expression
     Appendix:
     . written: "\operatorname{wrap}"
 
@@ -10730,7 +10726,7 @@ Text:
 
     [A \:wrong:/ B]
     Declares: C
-    when: B is \set
+    when: B is? \set
     Appendix:
     . written: "\operatorname{wrong}"
 
@@ -10781,7 +10777,7 @@ Text:
 
     [\function:on{A}:to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     satisfies:
     . forAll: x "in" A
       then:
@@ -10857,10 +10853,10 @@ Text:
     [\element.of:group{G ::= (X, *, e)}]
     Declares: x "in" X
     when:
-    . G is \group
-    . X is \set
-    . * is \function:on{X}:to{X}
-    . e "in" G
+    . G is? \group
+    . X is? \set
+    . * is? \function:on{X}:to{X}
+    . e "in"? G
     Appendix:
     . written: "x? \in G?"
 
@@ -10876,7 +10872,7 @@ Text:
 
     [\function:on{A}:to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \to B?"
 
@@ -10920,7 +10916,7 @@ Text:
 
     [\function:on{A}:to{B}]
     Declares: f(x__) is (_ "in" A) -> (_ "in" B)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \to B?"
 
@@ -10965,7 +10961,7 @@ Text:
 
     [\sequence:on{A}]
     Declares: X ::= x(i_) is (_ "in" A) -> (_ "in" A)
-    when: A is \set
+    when: A is? \set
     Appendix:
     . writing: x(i)
       as: "x?_{i?}"
@@ -10975,7 +10971,7 @@ Text:
 
     [\pointed.sequence:on{A}]
     Declares: X ::= x(i_) ::= y_
-    when: A is \set
+    when: A is? \set
     specifies:
     . i_ "in" A
     . y_ "in" A
@@ -11033,7 +11029,7 @@ Text:
 
     [\function:on{A}:to{B}]
     Declares: f(x__) is (_ "in" A) -> (_ "in" B)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \to B?"
 
@@ -11353,7 +11349,7 @@ Text:
 
     [\function:on{A}:to{B}]
     Declares: f(x__) is (x "in" A) -> (_ "in" B)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \to B?"
     "#,
@@ -11390,7 +11386,7 @@ Text:
 
     [\function:on{A}:to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \to B?"
 
@@ -11436,7 +11432,7 @@ Text:
 
     [\foo{s}]
     Declares: x
-    when: s is \real
+    when: s is? \real
     Appendix:
     . written: "\operatorname{foo}"
 
@@ -11513,7 +11509,7 @@ Text:
 
     [\function:on{A}:to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ is \\expression
     . y_ is \\anything
@@ -11522,7 +11518,7 @@ Text:
 
     [\identify.function:on{A}]
     Defines: f(x__) := x__ is \function:on{A}:to{B}
-    when: A is \set
+    when: A is? \set
     Appendix:
     . called: "identity function on $A?$"
     "#,
@@ -11556,7 +11552,7 @@ Text:
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ is \\expression
     . y_ is \\anything
@@ -11567,14 +11563,14 @@ Text:
     Defines: h(x__) := f(g(x__)) is \function:on{A}:to{C}
     using: A, B, C is \set
     when:
-    . g is \function:on{A}:to{B}
-    . f is \function:on{B}:to{C}
+    . g is? \function:on{A}:to{B}
+    . f is? \function:on{B}:to{C}
     Appendix:
     . written: "f? \circ g?"
 
     [\identify.function:on{A}]
     Defines: f(x__) := x__ is \function:on{A}:to{B}
-    when: A is \set
+    when: A is? \set
     Appendix:
     . called: "identity function on $A?$"
     "#;
@@ -11711,7 +11707,7 @@ Text:
 
     [\foo{s}]
     Declares: x
-    when: s is \real
+    when: s is? \real
     Appendix:
     . written: "\operatorname{foo}"
 
@@ -11923,7 +11919,7 @@ Text:
 
     [\foo:?baz{A}:?bar{B}]
     Defines: A ::= B "defines" B
-    when: A, B is \thing
+    when: A, B is? \thing
     Appendix:
     . [docs.called]
       written:
@@ -12013,7 +12009,7 @@ Text:
 
     [X \.set.=./ Y]
     States:
-    when: X, Y is \set
+    when: X, Y is? \set
     that:
     . forAll: Z "in" X
       then: Z "in" Y
@@ -12065,7 +12061,7 @@ Text:
 
     [\foo{s}]
     Declares: x
-    when: s is \real
+    when: s is? \real
     Appendix:
     . written: "\operatorname{foo}"
 
@@ -12114,7 +12110,7 @@ Text:
 
     [\needs.real{x}]
     Declares: y
-    when: x is \real
+    when: x is? \real
     Appendix:
     . written: "\operatorname{needsReal}(x?)"
 
@@ -12178,7 +12174,7 @@ Text:
 
     [A \.cross./ B]
     Defines: X := \set@{(a_, b_) : a_ "in" A; b_ "in" B}
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "product"
 
@@ -12196,7 +12192,7 @@ Text:
 
     [a_ \.natural.+./ b_]
     Defines: c is \natural
-    when: a_, b_ is \natural
+    when: a_, b_ is? \natural
     Appendix:
     . written: "a_? + b_?"
 
@@ -12242,13 +12238,13 @@ Text:
 
     [\needs.real{x}]
     Declares: y
-    when: x is \real
+    when: x is? \real
     Appendix:
     . written: "\operatorname{needsReal}(x?)"
 
     [\set:where{spec}]
     Defines: X := {x_ : x_ satisfies spec} is \set
-    when: spec is \\specification
+    when: spec is? \\specification
     Appendix:
     . written: "\operatorname{setWhere}(spec?)"
 
@@ -12295,13 +12291,13 @@ Text:
 
     [\needs.real{x}]
     Declares: y
-    when: x is \real
+    when: x is? \real
     Appendix:
     . written: "\operatorname{needsReal}(x?)"
 
     [\set:of{T}]
     Defines: X := {x_ : x_ is T} is \set
-    when: T is \\type
+    when: T is? \\type
     Appendix:
     . written: "\operatorname{setOf}(T?)"
 
@@ -12497,7 +12493,7 @@ Text:
 
     [\collect{S}]
     Declares: y
-    when: S is \\expression
+    when: S is? \\expression
     Appendix:
     . written: "\operatorname{collect}(S?)"
 
@@ -12548,7 +12544,7 @@ Text:
 
     [\needs.real{x}]
     Declares: y
-    when: x is \real
+    when: x is? \real
     Appendix:
     . written: "\operatorname{needsReal}(x?)"
 
@@ -12598,13 +12594,13 @@ Text:
 
     [\needs.set{x}]
     Declares: y
-    when: x is \set
+    when: x is? \set
     Appendix:
     . written: "\operatorname{needsSet}(x?)"
 
     [\set:where{spec}]
     Defines: X := {x_ : x_ satisfies spec} is \set
-    when: spec is \\specification
+    when: spec is? \\specification
     Appendix:
     . written: "\operatorname{setWhere}(spec?)"
 
@@ -12659,7 +12655,7 @@ Text:
 
     [\set:where{spec}]
     Defines: X := {x_ : x_ satisfies spec} is \set
-    when: spec is \\specification
+    when: spec is? \\specification
     Appendix:
     . written: "\operatorname{setWhere}(spec?)"
 
@@ -12710,7 +12706,7 @@ Text:
 
     [\needs.set{x}]
     Declares: y
-    when: x is \set
+    when: x is? \set
     Appendix:
     . written: "\operatorname{needsSet}(x?)"
 
@@ -12764,7 +12760,7 @@ Text:
 
     [\needs.set{x}]
     Declares: y
-    when: x is \set
+    when: x is? \set
     Appendix:
     . written: "\operatorname{needsSet}(x?)"
 
@@ -12805,7 +12801,7 @@ Text:
 
     [\as.rational{x}]
     Defines: r is \rational
-    when: x is \integer
+    when: x is? \integer
     Appendix:
     . written: "\operatorname{asRational}(x?)"
 
@@ -12821,21 +12817,21 @@ Text:
     [A \.embedded.to./ B]
     States:
     when:
-    . A is \integer
-    . B is \rational
+    . A is? \integer
+    . B is? \rational
     that: A is? \integer
     Appendix:
     . written: "A? \hookrightarrow B?"
 
     [A \.rational.+./ B]
     Defines: C is \rational
-    when: A, B is \rational
+    when: A, B is? \rational
     Appendix:
     . written: "A? + B?"
 
     [\needs.rational{x}]
     Declares: y
-    when: x is \rational
+    when: x is? \rational
     Appendix:
     . written: "\operatorname{needsRational}(x?)"
 
@@ -12887,7 +12883,7 @@ Text:
 
     [H \:subgroup:/ G]
     Declares: H
-    when: G is \group
+    when: G is? \group
     Enables:
     . view:
       as: H' := H is \group
@@ -12897,8 +12893,8 @@ Text:
     [\members:of{H}:in{G}]
     Defines: C := \set@{h_ : h_ "in" H}
     when:
-    . G is \group
-    . H \:subgroup:/ G
+    . G is? \group
+    . H \:subgroup?:/ G
     Appendix:
     . called: "members"
     "#,
@@ -12935,7 +12931,7 @@ Text:
 
     [\function:on{A}:to{B}]
     Declares: f(x__) is (_ "in" A) -> (_ "in" B)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . called: "function"
 
@@ -12990,7 +12986,7 @@ Text:
 
     [\function:on{A}:to{B}]
     Declares: f(x__) ::= y_
-    when: A, B is \set
+    when: A, B is? \set
     specifies:
     . x__ "in" A
     . y_ "in" B
@@ -13011,7 +13007,7 @@ Text:
 
     [\set.successor:of{X}]
     Defines: Y is \set
-    when: X is \set
+    when: X is? \set
     Appendix:
     . called: "set successor"
 
@@ -13137,7 +13133,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\needs.natural{x}]
     Declares: y
-    when: x is \von.neumann.natural
+    when: x is? \von.neumann.natural
     Appendix:
     . called: "needs natural"
 
@@ -13184,7 +13180,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\needs.rational{x}]
     Declares: y
-    when: x is \rational
+    when: x is? \rational
     Appendix:
     . written: "\operatorname{needsRational}(x?)"
 
@@ -13235,7 +13231,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [A \.rational.+./ B]
     Defines: C is \rational
-    when: A, B is \rational
+    when: A, B is? \rational
     Appendix:
     . written: "A? + B?"
 
@@ -13280,7 +13276,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
     Enables:
     . relation:
       to: r is \rational
-      when: n is \integer
+      when: n is? \integer
       represents: \\something.else
     Appendix:
     . written: "\operatorname{integer}"
@@ -13329,13 +13325,13 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [A \.rational.+./ B]
     Defines: C is \rational
-    when: A, B is \rational
+    when: A, B is? \rational
     Appendix:
     . written: "A? + B?"
 
     [x_ + y_]
     Disambiguates:
-    when: x_, y_ is \rational
+    when: x_, y_ is? \rational
     to: x_ \.rational.+./ y_
     Appendix:
     . written: "x_? + y_?"
@@ -13382,7 +13378,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [A \.set.minus./ B]
     Defines: C is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \setminus B?"
 
@@ -13442,7 +13438,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [A \.set.minus./ B]
     Defines: C is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \setminus B?"
 
@@ -13493,7 +13489,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\needs.anything{x}]
     Declares: y
-    when: x is \\anything
+    when: x is? \\anything
     Appendix:
     . written: "\operatorname{needsAnything}(x?)"
 
@@ -13534,7 +13530,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\accepts.anything{X}]
     Declares: Y
-    when: X is \\anything
+    when: X is? \\anything
     Appendix:
     . written: "\operatorname{acceptsAnything}(X?)"
 
@@ -13573,7 +13569,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\accepts.obsolete{X}]
     Declares: Y
-    when: X is \\opaque
+    when: X is? \\opaque
     Appendix:
     . written: "\operatorname{acceptsObsolete}(X?)"
 
@@ -13615,7 +13611,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\requires.set{X}]
     Declares: Y
-    when: X is \set
+    when: X is? \set
     Appendix:
     . written: "\operatorname{requiresSet}(X?)"
 
@@ -13660,8 +13656,8 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
     [\foo{G}:with{x}]
     Declares: y
     when:
-    . G is \group
-    . x "in" G
+    . G is? \group
+    . x "in"? G
     Appendix:
     . written: "\operatorname{foo}"
 
@@ -13704,7 +13700,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "\operatorname{function}"
 
@@ -13753,8 +13749,8 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
     [\group]
     Declares: G ::= (X, *, e)
     when:
-    . X is \set
-    . Y is \set
+    . X is? \set
+    . Y is? \set
     . e := X
     Appendix:
     . written: "\operatorname{group}"
@@ -13806,7 +13802,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
         );
         assert!(
             messages.iter().any(|message| message.contains(
-                "`when:` clauses only support `<subject> is <type>` or `<subject> \"op\" <target>` requirements"
+                "`when:` does not accept declarations; use predicate forms (`is?`, `\"op\"?`, `\\:...?:/`) or statements"
             )),
             "{messages:#?}"
         );
@@ -13829,22 +13825,22 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\function:on{A}:to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "\operatorname{function}"
 
     [\element.of:group{G}]
     Declares: x
-    when: G is \group
+    when: G is? \group
     Appendix:
     . written: "x? \in G?"
 
     [\group]
     Declares: G ::= (X, *, e) is \set via X
     when:
-    . X is \set
-    . * is \function:on{X}:to{X}
-    . e "in" G
+    . X is? \set
+    . * is? \function:on{X}:to{X}
+    . e "in"? G
     Enables:
     . capability: x_ "in" G :-> x_ is \element.of:group{G}
     Appendix:
@@ -13903,7 +13899,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [A \:subset:/ B]
     Declares: A is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \subseteq B?"
     "#,
@@ -13944,14 +13940,14 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
     [A \:subset:?within{U}:/ B]
     Declares: A is \set
     when:
-    . U is \set
-    . B is \set
+    . U is? \set
+    . B is? \set
     Appendix:
     . written: "A? \subset B?"
 
     [A \.combine:?using{U}./ B]
     Defines: C is \set
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "A? \star B?"
     "#,
@@ -14002,7 +13998,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
     [\foo{A}]
     Declares: B is \bar
     using: A is \baz
-    when: A is \foo2
+    when: A is? \foo2
     satisfies:
     . forAll: A is \baz2
       then: A is? \baz2
@@ -14297,7 +14293,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\function:on{A}:to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "\operatorname{function}"
 
@@ -14358,7 +14354,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "\operatorname{function}"
 
@@ -14375,7 +14371,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\element.of:group{G}]
     Declares: x
-    when: G is \group
+    when: G is? \group
     Appendix:
     . called: "element of group $G?$"
     . written: "x? \in G?"
@@ -14418,7 +14414,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\element.of:group{G}]
     Declares: x
-    when: G is \set
+    when: G is? \set
     Appendix:
     . written: "x? \in G?"
 
@@ -14461,7 +14457,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "\operatorname{function}"
 
@@ -14478,7 +14474,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\element.of:group{G}]
     Declares: x
-    when: G is \set
+    when: G is? \set
     Appendix:
     . called: "element of group $G?$"
     . written: "x? \in G?"
@@ -14519,7 +14515,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\function:?on{A}:?to{B}]
     Declares: f(x__)
-    when: A, B is \set
+    when: A, B is? \set
     Appendix:
     . written: "\operatorname{function}"
 
@@ -14536,7 +14532,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\element.of:group{G}]
     Declares: x
-    when: G is \set
+    when: G is? \set
     Appendix:
     . called: "element of group $G?$"
     . written: "x? \in G?"
@@ -14713,7 +14709,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [x \.not.in./ X]
     States:
-    when: x, X is \set
+    when: x, X is? \set
     that:
     . not: x "in"? X
     "#,
@@ -14756,7 +14752,7 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [x \.not.in./ X]
     States:
-    when: x, X is \set
+    when: x, X is? \set
     that:
     . not: x "in"? X
     Appendix:
@@ -14848,7 +14844,7 @@ Id: "c48e8057-c05f-458d-b7ad-09df94d4e9a4"
 
 [\ordered.pair:of{A}:and{B}]
 Defines: p is \ordered.pair#using{A := A; B := B}
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "ordered pair of $A?$ and $B?$"
 Id: "9890d56c-448e-41d1-99cb-9dfbd33f1643"
@@ -14898,13 +14894,13 @@ Appendix:
 [\singleton.set:of{X}]
 Defines: Y is \set
 using: U is \set
-when: X "in" U
+when: X "in"? U
 Appendix:
 . called: "singleton set"
 
 [\set.successor:of{X}]
 Defines: Y is \set
-when: X is \set
+when: X is? \set
 expresses: \singleton.set:of{X}
 Appendix:
 . called: "set successor"
@@ -14947,7 +14943,7 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Appendix:
 . written: "A? \subseteq B?"
 
@@ -14955,8 +14951,8 @@ Appendix:
 Defines: C \:subset:/ U
 using: U is \set
 when:
-. A \:subset:/ U
-. B \:subset:/ U
+. A \:subset?:/ U
+. B \:subset?:/ U
 expresses: \set@{c_ : c_ "in" U | c_ "in"? A}
 Appendix:
 . written: "A? \cup B?"
@@ -15014,7 +15010,7 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Appendix:
 . called: "subset of $B?$"
 
@@ -15022,8 +15018,8 @@ Appendix:
 Defines: C is \set
 using: U is \set
 when:
-. A \:subset:/ U
-. B \:subset:/ U
+. A \:subset?:/ U
+. B \:subset?:/ U
 expresses: \set@{c_ : c_ "in" U | c_ "in"? A}
 Appendix:
 . written: "A? \cup B?"
@@ -15088,7 +15084,7 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Appendix:
 . called: "subset of $B?$"
 
@@ -15096,8 +15092,8 @@ Appendix:
 Defines: C is \set
 using: U is \set
 when:
-. A \:subset:/ U
-. B \:subset:/ U
+. A \:subset?:/ U
+. B \:subset?:/ U
 expresses: \set@{c_ : c_ "in" U | c_ "in"? A}
 Appendix:
 . written: "A? \cup B?"
@@ -15151,7 +15147,7 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Appendix:
 . called: "subset of $B?$"
 
@@ -15159,8 +15155,8 @@ Appendix:
 Defines: C is \set
 using: U is \group
 when:
-. A \:subset:/ U
-. B \:subset:/ U
+. A \:subset?:/ U
+. B \:subset?:/ U
 Appendix:
 . written: "A? \cup_G B?"
 
@@ -15211,16 +15207,16 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Appendix:
 . called: "subset of $B?$"
 
 [A \.combine:?within{U}./ B]
 Defines: C is \set
 when:
-. U is \set
-. A \:subset:/ U
-. B \:subset:/ U
+. U is? \set
+. A \:subset?:/ U
+. B \:subset?:/ U
 Appendix:
 . written: "A? \star B?"
 
@@ -15273,15 +15269,15 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Appendix:
 . called: "subset of $B?$"
 
 [A \.join./ B]
 Defines: C is \set
 when:
-. A \:subset:/ U?
-. B \:subset:/ U
+. A \:subset?:/ U?
+. B \:subset?:/ U
 Appendix:
 . written: "A? \vee B?"
 
@@ -15339,15 +15335,15 @@ Appendix:
 
 [A \:tagged.by:/ N]
 Declares: A is \set
-when: N is \number
+when: N is? \number
 Appendix:
 . written: "A? \triangleleft N?"
 
 [\tag{A}:?with{U}]
 Defines: B is \set
 when:
-. U is \set
-. A \:tagged.by:/ U
+. U is? \set
+. A \:tagged.by?:/ U
 Appendix:
 . called: "tag"
 
@@ -15398,15 +15394,15 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Appendix:
 . written: "A? \subseteq B?"
 
 [\tag{A}:?with{U}]
 Defines: B is \set
 when:
-. U is \group
-. A \:subset:/ U
+. U is? \group
+. A \:subset?:/ U
 Appendix:
 . called: "tag"
 
@@ -15452,14 +15448,14 @@ Id: "7e446cf6-995e-45aa-9b05-e07bf4be82e1"
 
 [\set.theoretic.pair:of{a}:and{b}]
 Defines: P is \set
-when: a, b is \set
+when: a, b is? \set
 Appendix:
 . called: "set-theoretic pair of $a?$ and $b?$"
 Id: "9f79d83e-8423-4343-b547-e391b3305994"
 
 [\pair:on{a}:and{b}]
 Defines: P is \pair
-when: a, b is \set
+when: a, b is? \set
 Enables:
 . view:
   as: p := \set.theoretic.pair:of{a}:and{b} is \set
@@ -15499,14 +15495,14 @@ Id: "b977c5dd-d79e-426c-8cc8-b028a716c47a"
 
 [\foo:of{a}:and{b}]
 Defines: Z ::= (x, y) := (a, b) is \set
-when: a, b is \set
+when: a, b is? \set
 Appendix:
 . called: "foo"
 Id: "5800ef12-bed3-427b-985f-ae871a6080ff"
 
 [\foo2:of{a}:and{b}]
 Defines: Z ::= (x, y) is \set
-when: a, b is \set
+when: a, b is? \set
 expresses:
 . x := a
 . y := b
@@ -15546,7 +15542,7 @@ Id: "b977c5dd-d79e-426c-8cc8-b028a716c47a"
 
 [\foo:of{a}:and{b}]
 Defines: Z ::= (x, y) is \set
-when: a, b is \set
+when: a, b is? \set
 expresses:
 . x := a
 . x := b
@@ -15649,7 +15645,7 @@ Appendix:
 
 [\set.successor:of{X}]
 Defines: Y is \set
-when: X is \set
+when: X is? \set
 Appendix:
 . called: "The set successor of $X?$"
 
@@ -15660,7 +15656,7 @@ Appendix:
 
 [\function:?on{A}:?to{B}]
 Declares: f(x__) ::= y_
-when: A, B is \set
+when: A, B is? \set
 specifies:
 . x__ "in" A
 . y_ "in" B
@@ -15690,7 +15686,7 @@ Appendix:
 
 [\to.von.neumann.natural{n}]
 Defines: m "in" \von.neumann.naturals
-when: n is \natural
+when: n is? \natural
 expresses:
 . piecewise:
   if: n = 0
@@ -15786,7 +15782,7 @@ Appendix:
 
 [\function:?on{A}:?to{B}]
 Declares: f(x__) ::= y_
-when: A, B is \set
+when: A, B is? \set
 specifies:
 . x__ "in" A
 . y_ "in" B
@@ -15841,7 +15837,7 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Requires:
 . capability: x_ "in" A :-> x_ "in" B
 Appendix:
@@ -15850,23 +15846,25 @@ Appendix:
 [\interior:of{A}]
 Defines: I is \set
 using: U is \set
-when: A \:subset:/ U
+when: A \:subset?:/ U
 Appendix:
 . called: "interior"
 
 [\from.defines:of{A}]
 Defines: y := \interior:of{A}
 using: U is \set
-when: A is \set
-where: A \:subset?:/ U
+when:
+. A is? \set
+. A \:subset?:/ U
 Appendix:
 . called: "from defines"
 
 [\from.declares:of{A}]
 Declares: D is \set
 using: U is \set
-when: A is \set
-where: A \:subset?:/ U
+when:
+. A is? \set
+. A \:subset?:/ U
 satisfies:
 . D = \interior:of{A}
 Appendix:
@@ -15875,8 +15873,9 @@ Appendix:
 [\(nice)::set:of{A}]
 Refines: X
 using: U is \set
-when: A is \set
-where: A \:subset?:/ U
+when:
+. A is? \set
+. A \:subset?:/ U
 satisfies:
 . X = \interior:of{A}
 Appendix:
@@ -15885,8 +15884,9 @@ Appendix:
 [\from.states:of{A}]
 States:
 using: U is \set
-when: A is \set
-where: A \:subset?:/ U
+when:
+. A is? \set
+. A \:subset?:/ U
 that:
 . \interior:of{A} = \interior:of{A}
 Appendix:
@@ -15896,8 +15896,9 @@ Relation:
 using: U is \set
 between: A is \set
 and: B is \set
-when: B is \set
-where: A \:subset?:/ U
+when:
+. B is? \set
+. A \:subset?:/ U
 specifies:
 . \interior:of{A} = B
 "#,
@@ -15935,7 +15936,7 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Requires:
 . capability: x_ "in" A :-> x_ "in" B
 Appendix:
@@ -15944,14 +15945,14 @@ Appendix:
 [\interior:of{A}]
 Defines: I is \set
 using: U is \set
-when: A \:subset:/ U
+when: A \:subset?:/ U
 Appendix:
 . called: "interior"
 
 [\from.defines:of{A}]
 Defines: y is \set
 using: U is \set
-when: A is \set
+when: A is? \set
 specifies:
 . y := \interior:of{A}
 Appendix:
@@ -15982,7 +15983,7 @@ Appendix:
 
 [\legacy:of{A}]
 Defines: y := A
-when: A is \set
+when: A is? \set
 assuming: A is? \set
 Appendix:
 . called: "legacy"
@@ -16020,7 +16021,7 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Requires:
 . capability: x_ "in" A :-> x_ "in" B
 Appendix:
@@ -16029,7 +16030,7 @@ Appendix:
 [\interior:of{A}]
 Defines: I is \set
 using: U is \set
-when: A \:subset:/ U
+when: A \:subset?:/ U
 Appendix:
 . called: "interior"
 
@@ -16125,17 +16126,14 @@ Appendix:
 [\pick:from{X}:element{x}]
 Defines: y "in" X
 when:
-. X is \set
-. x "in" X
+. X is? \set
+. x "in"? X
 Appendix:
 . called: "pick"
 
 [\use.predicates:on{X}:with{x}]
 Defines: y := \pick:from{X}:element{x}
 when:
-. X is \set
-. x is \\object
-where:
 . allOf:
   . X is? \set
   . x "in"? X
@@ -16316,6 +16314,359 @@ then:
             "check must leave files untouched on disk"
         );
     }
+    #[test]
+    fn check_stage1_extended_predicates_when_general_statements_and_for_arbitrary() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage1-valid.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+Declares: X ::= {x__ : ...}
+Requires:
+. capability: x_ "in" X :-> \\abstract
+Appendix:
+. called: "set"
+
+[\real]
+Declares: r
+Appendix:
+. called: "real"
+
+[\zero]
+Defines: z is \real
+Appendix:
+. written: "0"
+
+[A \:subset:/ B]
+Declares: A is \set
+when: B is? \set
+Requires:
+. capability: x_ "in" A :-> x_ "in" B
+Appendix:
+. called: "subset of $B?$"
+. written: "A? \subseteq B?"
+
+[P \.or./ Q]
+States:
+when: P, Q is? \\statement
+that:
+. anyOf:
+  . P
+  . Q
+Appendix:
+. written: "P? \lor Q?"
+
+[\function:on{A}:to{B}]
+Declares: f(x__)
+when: A, B is? \set
+Appendix:
+. called: "function on $A?$ to $B?$"
+
+[\divide{a, b}]
+Defines: q is \real
+when:
+. a, b is? \real
+. b != \zero
+expresses:
+. q = a
+Appendix:
+. called: "quotient"
+
+[A \.set.union./ B]
+Defines: C is \set
+when: A, B is? \set
+expresses:
+. forArbitrary: U is \set
+  where:
+  . A \:subset?:/ U
+  . B \:subset?:/ U
+  then: C = \set@{c_ : c_ "in" U | (.c_ "in"? A.) \.or./ (.c_ "in"? B.)}
+Appendix:
+. called: "union of $A?$ and $B?$"
+. written: "A? \cup B?"
+
+[\structural:fn{f}:from{A}:to{B}]
+Defines: g is \set
+when:
+. A, B is? \set
+. f is? (_ "in" A) -> (_ "in" B)
+Appendix:
+. called: "structural"
+
+[\generic:ty{T}:val{x}]
+Defines: y is T
+when:
+. T is? \\type
+. x is? T
+Appendix:
+. called: "generic"
+
+[\inferred.in{x}]
+Defines: y is \set
+when:
+. x "in"? U?
+. U is? \set
+Appendix:
+. called: "inferred in"
+
+[\multi.subset{A, B}:in{U}]
+Defines: C is \set
+when:
+. U is? \set
+. A, B \:subset?:/ U
+Appendix:
+. called: "multi subset"
+
+[x_ + y_]
+Disambiguates:
+when: x_, y_ is? \real
+to: \divide{x_, y_}
+Appendix:
+. written: "x_? + y_?"
+
+Theorem:
+given:
+. A, B, U is \set
+. a, b "in" A
+. f is \function:on{A}:to{B}
+. T is \\type
+. t is T
+where:
+. A, B \:subset?:/ U
+then:
+. A, B is? \set
+. a, b "in"? A
+. A, B \:subset?:/ U
+. t is? T
+. f is? (_ "in" A) -> (_ "in" B)
+. forArbitrary: W is \set
+  where:
+  . A \:subset?:/ W
+  . B \:subset?:/ W
+  then: A \.set.union./ B is? \set
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage1-valid.mlg")],
+            &mut event_log,
+        );
+
+        assert_eq!(result.files_checked, 1);
+        assert!(
+            !event_log.has_errors(),
+            "unexpected errors for valid Stage 1 document: {:#?}",
+            user_events(&event_log)
+        );
+    }
+
+    #[test]
+    fn check_stage1_rejects_inferred_holes_outside_when() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage1-inferred-outside-when.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+Declares: X
+Requires:
+. capability: x_ "in" X :-> \\abstract
+Appendix:
+. called: "set"
+
+[A \:subset:/ B]
+Declares: A is \set
+when: B is? \set
+Appendix:
+. called: "subset"
+
+[\function:on{A}:to{B}]
+Declares: f(x__)
+when: A, B is? \set
+Appendix:
+. called: "function"
+
+Theorem:
+given:
+. A, B, U is \set
+. f is \function:on{A}:to{B}
+. x "in" U
+where:
+. A \:subset?:/ U?
+then:
+. f is? \function:on{A?}:to{B?}
+. x "in"? U?
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage1-inferred-outside-when.mlg")],
+            &mut event_log,
+        );
+
+        let messages: Vec<String> = user_events(&event_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .map(|m| m.message.clone())
+            .collect();
+        for name in ["U", "A", "B"] {
+            assert!(
+                messages.iter().any(|m| {
+                    m.contains(&format!(
+                        "Inferred parameter `{name}?` is only allowed in `when:` or binding declarations"
+                    ))
+                }),
+                "expected inferred parameter rejection for `{name}?`: {messages:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_stage1_rejects_bare_specs_in_when_and_disambiguates_and_where_on_definitions() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage1-when-errors.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+Declares: X
+Requires:
+. capability: x_ "in" X :-> \\abstract
+Appendix:
+. called: "set"
+
+[A \:subset:/ B]
+Declares: A is \set
+when: B is? \set
+Appendix:
+. called: "subset"
+
+[\bad.when{A, x, B}]
+Defines: y is \set
+when:
+. A is \set
+. x "in" A
+. B \:subset:/ A
+Appendix:
+. called: "bad when"
+
+[x_ + y_]
+Disambiguates:
+when: x_, y_ is \set
+to: x_
+Appendix:
+. written: "x_? + y_?"
+
+[\bad.where{A}]
+Defines: y := A
+when: A is? \set
+where: A is? \set
+Appendix:
+. called: "bad where"
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage1-when-errors.mlg")],
+            &mut event_log,
+        );
+
+        let messages: Vec<String> = user_events(&event_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .map(|m| m.message.clone())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("`when:` requires predicate form `is?`, not `is`")),
+            "{messages:#?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("`when:` requires predicate form `\"in\"?`, not `\"in\"`")),
+            "{messages:#?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("`when:` requires predicate form `\\:...?:/`, not `\\:...:/`")),
+            "{messages:#?}"
+        );
+        assert!(
+            messages.iter().any(|m| m.contains("`where`")),
+            "expected `where:` on `Defines:` to be rejected: {messages:#?}"
+        );
+    }
+
+    #[test]
+    fn check_stage1_enforces_for_arbitrary_placement_restrictions() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage1-for-arbitrary-placement.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+Theorem:
+given: A is \set
+then:
+. if: A = A
+  then:
+  . forArbitrary: U is \set
+    then: U = U
+. not:
+  . forArbitrary: V is \set
+    then: V = V
+. allOf:
+  . forArbitrary: W is \set
+    then: W = W
+. forAll: B is \set
+  then:
+  . forArbitrary: Z is \set
+    then: Z = Z
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage1-for-arbitrary-placement.mlg")],
+            &mut event_log,
+        );
+
+        let placement_errors: Vec<String> = user_events(&event_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .filter(|m| {
+                m.message.contains(
+                    "`forArbitrary:` is only allowed directly inside `expresses:`, `satisfies:`, `that:`, or top-level `then:`",
+                )
+            })
+            .map(|m| m.message.clone())
+            .collect();
+        assert_eq!(
+            placement_errors.len(),
+            4,
+            "expected all 4 nested `forArbitrary:` placements to be rejected, got: {:#?}",
+            user_events(&event_log)
+        );
+    }
 }
 
 #[cfg(test)]
@@ -16336,7 +16687,7 @@ Id: "11111111-1111-4111-8111-111111111111"
 
 [\element:of{X}]
 Declares: x
-when: X is \set
+when: X is? \set
 Appendix:
 . called: "element"
 Id: "22222222-2222-4222-8222-222222222222"

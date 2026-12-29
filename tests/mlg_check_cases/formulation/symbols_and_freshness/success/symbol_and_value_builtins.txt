@@ -9,39 +9,39 @@ Appendix:
 
 [\add{a, b}]
 Defines: c is \real
-when: a, b is \real
+when: a, b is? \real
 Appendix:
 . written: "a? + b?"
 
 [x_ + y_]
 Disambiguates:
-when: x_, y_ is \real
+when: x_, y_ is? \real
 to: \add{x_, y_}
 
 [\needs.real{x}]
 States:
-when: x is \real
+when: x is? \real
 that: x = x
 Appendix:
 . called: "needs real $x?$"
 
 [\needs.symbol{s}]
 States:
-when: s is \\symbol
+when: s is? \\symbol
 that: s = s
 Appendix:
 . called: "needs symbol $s?$"
 
 [\sym:of{x}]
 Defines: xs := \\symbol:for{x}
-when: x is \\anything
+when: x is? \\anything
 Appendix:
 . called: "symbol of $x?$"
 
 [\uses.symbol.using{x}]
 Defines: y is \real
 using: xs := \\symbol:for{x}
-when: x is \real
+when: x is? \real
 expresses:
 . y = \\value:for{xs}
 Appendix:

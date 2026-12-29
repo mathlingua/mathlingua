@@ -5,8 +5,8 @@ Accepts two variadic command parameters whose argument lengths are independent.
 [\independent{x...n}:and{y...m}]
 States:
 when:
-. x[1...n] is \\statement
-. y[1...m] is \\statement
+. x[1...n] is? \\statement
+. y[1...m] is? \\statement
 that: x[1...n] = x[1...n]
 Appendix:
 . called: "independent lengths"

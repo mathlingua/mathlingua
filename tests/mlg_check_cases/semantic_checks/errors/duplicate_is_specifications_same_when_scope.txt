@@ -1,15 +1,14 @@
 == begin:description ==
-Rejects two direct `is` specifications for the same subject in one when scope.
+Rejects two direct `is` specifications for the same subject in one binding scope.
 == end:description ==
 == begin:input ==
-[\bad{A}]
-Declares: X
-when:
+Theorem:
+given:
 . A is \\anything
 . A is \\anything
-Appendix:
-. called: "bad"
+then: A = A
 == end:input ==
 == begin:output ==
-error: Subject `A` is specified more than once in the same `when:` scope (`is` and `is`); choose exactly one of `is`, a quoted specification, a spec-infix specification, or `:=`
+error: Subject `A` is specified more than once in the same `given:` scope (`is` and `is`); choose exactly one of `is`, a quoted specification, a spec-infix specification, or `:=`
+error: Symbol `A` has already been defined
 == end:output ==

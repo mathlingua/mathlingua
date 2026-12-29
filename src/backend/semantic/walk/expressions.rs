@@ -5,7 +5,9 @@ pub(in crate::backend::semantic) fn walk_expression(
     visit: &mut impl FnMut(&SignatureShape),
 ) {
     match &expression.kind {
-        ExpressionKind::Name(_) | ExpressionKind::InferredName(_) => {}
+        ExpressionKind::Name(_)
+        | ExpressionKind::Operator(_)
+        | ExpressionKind::InferredName(_) => {}
         ExpressionKind::VariadicSlice(_) => {}
         ExpressionKind::VariadicAssignment { value, .. } => walk_expression(value, visit),
         ExpressionKind::FunctionCall { arguments, .. } => {
@@ -97,8 +99,14 @@ pub(in crate::backend::semantic) fn walk_expression(
             walk_infix_command_arguments(command, visit);
             walk_expression(right, visit);
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            walk_expression(left, visit);
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
+            for subject in subjects {
+                walk_expression(subject, visit);
+            }
             let shape = shape_for_infix_spec(spec);
             visit(&shape);
             walk_infix_spec_arguments(spec, visit);
@@ -123,7 +131,14 @@ pub(in crate::backend::semantic) fn walk_expression(
             walk_expression(target, visit);
         }
         ExpressionKind::SpecStatement(statement) => walk_expression(&statement.subject, visit),
-        ExpressionKind::SpecPredicate(statement) => walk_expression(&statement.subject, visit),
+        ExpressionKind::SpecPredicate {
+            subjects, target, ..
+        } => {
+            for subject in subjects {
+                walk_expression(subject, visit);
+            }
+            walk_expression(target, visit);
+        }
         ExpressionKind::SpecStatementExpr {
             subject, target, ..
         } => {
@@ -142,24 +157,12 @@ pub(in crate::backend::semantic) fn walk_expression(
             walk_expression(lhs, visit);
             walk_expression(rhs, visit);
         }
-        ExpressionKind::IsPredicate { subject, command }
-        | ExpressionKind::IsNotPredicate { subject, command } => {
-            walk_expression(subject, visit);
-            let shape = shape_for_command_expression(command);
-            visit(&shape);
-            walk_command_expression_arguments(command, visit);
-        }
-        ExpressionKind::IsBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsNotBuiltinPredicate { subject, ty } => {
-            walk_expression(subject, visit);
+        ExpressionKind::IsPredicate { subjects, ty }
+        | ExpressionKind::IsNotPredicate { subjects, ty } => {
+            for subject in subjects {
+                walk_expression(subject, visit);
+            }
             walk_type_expression(ty, visit);
-        }
-        ExpressionKind::IsRefinedPredicate { subject, command }
-        | ExpressionKind::IsNotRefinedPredicate { subject, command } => {
-            walk_expression(subject, visit);
-            let shape = shape_for_refined_command_expression(command);
-            visit(&shape);
-            walk_refined_command_expression_arguments(command, visit);
         }
         ExpressionKind::IsType { subject, ty } => {
             walk_expression(subject, visit);

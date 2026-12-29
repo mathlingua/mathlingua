@@ -9,7 +9,7 @@ Appendix:
 
 [\needs.real{r}]
 States:
-when: r is \real
+when: r is? \real
 that: r = r
 Appendix:
 . called: "needs real $r?$"

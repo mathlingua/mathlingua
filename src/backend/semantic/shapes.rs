@@ -1055,16 +1055,12 @@ fn collect_mapping_parameter_names(expression: &Expression, names: &mut Vec<Stri
         | ExpressionKind::IsType {
             subject: expression,
             ..
-        }
-        | ExpressionKind::IsBuiltinPredicate {
-            subject: expression,
-            ..
-        }
-        | ExpressionKind::IsPredicate {
-            subject: expression,
-            ..
         } => collect_mapping_parameter_names(expression, names),
-        ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
+        ExpressionKind::IsPredicate { subjects, .. }
+        | ExpressionKind::SpecPredicate { subjects, .. } => subjects
+            .iter()
+            .all(|subject| collect_mapping_parameter_names(subject, names)),
+        ExpressionKind::SpecStatement(statement) => {
             collect_mapping_parameter_names(&statement.subject, names)
         }
         ExpressionKind::SpecStatementExpr { subject, .. } => {

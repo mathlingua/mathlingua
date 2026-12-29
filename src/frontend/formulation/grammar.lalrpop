@@ -1117,7 +1117,7 @@ SpecOrPredicateExpression: ast::Expression = {
     <l:@L> <left:InfixCommandExpression> <spec:InfixSpec> <right:InfixCommandExpression> <r:@R> => ast::Expression::new(
         Span::new(l, r),
         ExpressionKind::InfixSpecStatement {
-            left: Box::new(left),
+            subjects: vec![left],
             spec,
             right: Box::new(right),
         },
@@ -1131,27 +1131,19 @@ SpecOrPredicateExpression: ast::Expression = {
             name,
         }),
     ),
-    <l:@L> <subject:InfixCommandExpression> <operator:QuotedName> "?" <name:Name> <r:@R> => ast::Expression::new(
+    <l:@L> <subject:InfixCommandExpression> <operator:QuotedName> "?" <target:InfixCommandExpression> <r:@R> => ast::Expression::new(
         Span::new(l, r),
-        ExpressionKind::SpecPredicate(ast::SpecStatement {
-            span: Span::new(l, r),
-            subject: Box::new(subject),
+        ExpressionKind::SpecPredicate {
+            subjects: vec![subject],
             operator,
-            name,
-        }),
-    ),
-    <l:@L> <subject:InfixCommandExpression> "is?" <ty:BuiltinTypeExpression> <r:@R> => ast::Expression::new(
-        Span::new(l, r),
-        ExpressionKind::IsBuiltinPredicate {
-            subject: Box::new(subject),
-            ty,
+            target: Box::new(target),
         },
     ),
-    <l:@L> <subject:InfixCommandExpression> "is?" <command:CommandExpression> <r:@R> => ast::Expression::new(
+    <l:@L> <subject:InfixCommandExpression> "is?" <ty:PredicateTypeExpression> <r:@R> => ast::Expression::new(
         Span::new(l, r),
         ExpressionKind::IsPredicate {
-            subject: Box::new(subject),
-            command,
+            subjects: vec![subject],
+            ty,
         },
     ),
     <l:@L> <subject:InfixCommandExpression> "is" <ty:PredicateTypeExpression> <r:@R> => ast::Expression::new(

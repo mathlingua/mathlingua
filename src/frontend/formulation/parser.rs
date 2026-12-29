@@ -154,9 +154,13 @@ pub(super) fn split_subject_operator_name(input: &str) -> Option<(&str, &str, &s
         if state.in_quote {
             if ch == '"' {
                 let open = start?;
+                let after = &input[index + 1..];
+                if after.starts_with('?') {
+                    return None;
+                }
                 let subject = input[..open].trim();
                 let operator = input[open + 1..index].trim();
-                let name = input[index + 1..].trim();
+                let name = after.trim();
                 return Some((subject, operator, name));
             }
             continue;
@@ -1218,6 +1222,16 @@ pub(crate) fn parse_type_expression(
     let expression = parse_expression(input)?;
     match expression.kind {
         ExpressionKind::Command(command) => Ok(TypeExpression::Command(command)),
+        ExpressionKind::Name(name)
+            if !is_decimal_literal_text(&name)
+                && !is_negative_integer_literal_text(&name)
+                && is_name_text(&name) =>
+        {
+            Ok(TypeExpression::Parameter {
+                span: expression.span,
+                name,
+            })
+        }
         _ => Err(ParseError::custom("expected command expression for type")),
     }
 }
@@ -1512,6 +1526,42 @@ pub fn parse_expression(input: &str) -> Result<Expression, ParseError> {
             ExpressionKind::Name(input.to_owned()),
         ));
     }
+    if let Some((label, inner)) = split_labeled_formulation(input)? {
+        let dot_delimited = input.starts_with("(.");
+        let inner_expression = parse_expression(inner)?;
+        let grouped_end = input.rfind("[:").unwrap_or(input.len());
+        let grouped = Expression::new(
+            Span::new(0, grouped_end),
+            ExpressionKind::Grouped {
+                expression: Box::new(inner_expression),
+                dot_delimited,
+            },
+        );
+        return Ok(Expression::new(
+            span_all(input),
+            ExpressionKind::Labeled {
+                expression: Box::new(grouped),
+                label,
+            },
+        ));
+    }
+    if input.starts_with("(.")
+        && let Ok((inside, rest)) = consume_balanced_prefix(input, '(', ')')
+        && rest.trim().is_empty()
+        && let Some(inner) = inside.strip_prefix('.').and_then(|s| s.strip_suffix('.'))
+    {
+        let inner_expression = parse_expression(inner.trim())?;
+        return Ok(Expression::new(
+            span_all(input),
+            ExpressionKind::Grouped {
+                expression: Box::new(inner_expression),
+                dot_delimited: true,
+            },
+        ));
+    }
+    if let Some(expression) = parse_predicate_expression(input) {
+        return expression;
+    }
     if let Some(expression) = parse_named_function_call(input)? {
         return Ok(expression);
     }
@@ -1572,9 +1622,6 @@ pub fn parse_expression(input: &str) -> Result<Expression, ParseError> {
     if let Some(expression) = parse_builtin_command_expression(input) {
         return expression;
     }
-    if let Some(expression) = parse_refined_predicate_expression(input) {
-        return expression;
-    }
     if let Some(expression) = parse_suffixed_command_expression(input) {
         return expression;
     }
@@ -1593,7 +1640,7 @@ pub fn parse_expression(input: &str) -> Result<Expression, ParseError> {
         return Ok(Expression::new(
             span_all(input),
             ExpressionKind::InfixSpecStatement {
-                left: Box::new(left),
+                subjects: vec![left],
                 spec,
                 right: Box::new(right),
             },
@@ -3537,17 +3584,18 @@ fn parse_two_dimensional_variadic_expression(
             statement.subject = subject;
             ExpressionKind::SpecStatement(statement)
         }
-        ExpressionKind::SpecPredicate(mut statement) => {
-            statement.subject = subject;
-            ExpressionKind::SpecPredicate(statement)
-        }
+        ExpressionKind::SpecPredicate {
+            operator, target, ..
+        } => ExpressionKind::SpecPredicate {
+            subjects: vec![*subject],
+            operator,
+            target,
+        },
         ExpressionKind::IsType { ty, .. } => ExpressionKind::IsType { subject, ty },
-        ExpressionKind::IsPredicate { command, .. } => {
-            ExpressionKind::IsPredicate { subject, command }
-        }
-        ExpressionKind::IsBuiltinPredicate { ty, .. } => {
-            ExpressionKind::IsBuiltinPredicate { subject, ty }
-        }
+        ExpressionKind::IsPredicate { ty, .. } => ExpressionKind::IsPredicate {
+            subjects: vec![*subject],
+            ty,
+        },
         _ => return Ok(None),
     };
     Ok(Some(Expression::new(span_all(input), kind)))
@@ -3561,7 +3609,7 @@ fn parse_two_dimensional_variadic_slice_prefix(
         return Ok(None);
     };
     let name_text = input[..open].trim();
-    if name_text.is_empty() || !is_name_text(name_text) {
+    if name_text.is_empty() || (!is_name_text(name_text) && parse_placeholder(name_text).is_err()) {
         return Ok(None);
     }
     let (inside, rest) = consume_balanced_prefix(&input[open..], '[', ']')?;
@@ -3575,7 +3623,7 @@ fn parse_two_dimensional_variadic_slice_prefix(
     Ok(Some((
         VariadicSlice {
             span: span_all(&input[..input.len() - rest.len()]),
-            name: parse_name_token(name_text)?,
+            name: parse_index_name(name_text)?,
             start: None,
             index: None,
             end: None,
@@ -3595,6 +3643,20 @@ fn parse_two_dimensional_variadic_axis(input: &str) -> Result<VariadicSliceAxis,
     }
     if !input.contains("...") {
         return parse_index_name(input).map(VariadicSliceAxis::Index);
+    }
+    if let Some((index_text, range_text)) = input.split_once(":=") {
+        let index = parse_index_name(index_text)?;
+        let parts = range_text.split("...").map(str::trim).collect::<Vec<_>>();
+        return match parts.as_slice() {
+            [start, end] if !start.is_empty() && !end.is_empty() => Ok(VariadicSliceAxis::Range {
+                start: parse_index_name(start)?,
+                index: Some(index),
+                end: parse_index_name(end)?,
+            }),
+            _ => Err(ParseError::custom(format!(
+                "invalid 2D variadic slice axis `{input}`"
+            ))),
+        };
     }
     let parts = input.split("...").map(str::trim).collect::<Vec<_>>();
     match parts.as_slice() {
@@ -3949,6 +4011,9 @@ fn parse_set_expression_at_colon(
 fn parse_set_coercion_expression(input: &str) -> Option<Result<Expression, ParseError>> {
     let at = find_first_top_level_char(input, '@')?;
     let type_text = input[..at].trim();
+    if !type_text.starts_with('\\') {
+        return None;
+    }
     let value_text = input[at + 1..].trim_start();
     if !value_text.starts_with('{') {
         return None;
@@ -3958,18 +4023,12 @@ fn parse_set_coercion_expression(input: &str) -> Option<Result<Expression, Parse
         return None;
     }
 
+    let ty = match parse_input_expression(type_text).ok()?.kind {
+        ExpressionKind::Command(command) => TypeExpression::Command(command),
+        _ => return None,
+    };
+
     Some((|| {
-        let ty = match parse_input_expression(type_text)
-            .map_err(ParseError::from)?
-            .kind
-        {
-            ExpressionKind::Command(command) => TypeExpression::Command(command),
-            _ => {
-                return Err(ParseError::custom(
-                    "a collection coercion requires a command type",
-                ));
-            }
-        };
         let value = parse_set_expression(value_text)?;
         Ok(Expression::new(
             span_all(input),
@@ -4162,42 +4221,178 @@ fn parse_set_target_binding_name(input: &str) -> Result<String, ParseError> {
     parse_name_token(input)
 }
 
-fn parse_refined_predicate_expression(input: &str) -> Option<Result<Expression, ParseError>> {
-    parse_refined_predicate_expression_with_operator(input, " is? ", true)
+fn split_subject_predicate_operator_target(input: &str) -> Option<(&str, &str, &str)> {
+    let input = input.trim();
+    let mut state = ScanState::default();
+    let mut start = None;
+
+    for (index, ch) in input.char_indices() {
+        if state.in_quote {
+            if ch == '"' {
+                let open = start?;
+                let after = &input[index + 1..];
+                if let Some(rest) = after.strip_prefix('?') {
+                    let subject = input[..open].trim();
+                    let operator = input[open + 1..index].trim();
+                    let target = rest.trim();
+                    return Some((subject, operator, target));
+                }
+                return None;
+            }
+            continue;
+        }
+
+        if state.in_backtick {
+            if ch == '`' {
+                state.in_backtick = false;
+            }
+            continue;
+        }
+
+        match ch {
+            '"' if state.is_top_level() => {
+                start = Some(index);
+                state.in_quote = true;
+            }
+            '`' => state.in_backtick = true,
+            '(' => state.paren_depth += 1,
+            ')' => state.paren_depth = state.paren_depth.saturating_sub(1),
+            '{' => state.brace_depth += 1,
+            '}' => state.brace_depth = state.brace_depth.saturating_sub(1),
+            '[' => state.bracket_depth += 1,
+            ']' => state.bracket_depth = state.bracket_depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+
+    None
 }
 
-fn parse_refined_predicate_expression_with_operator(
-    input: &str,
-    operator: &str,
-    positive: bool,
-) -> Option<Result<Expression, ParseError>> {
-    let index = find_top_level_substring(input, operator)?;
-    let command_text = input[index + operator.len()..].trim();
-    if !contains_top_level(command_text, "::") {
+fn parse_predicate_subjects(input: &str) -> Result<Vec<Expression>, ParseError> {
+    let parts = split_top_level(input.trim(), ',')?;
+    if parts.is_empty() {
+        return Err(ParseError::custom("expected at least one predicate subject"));
+    }
+    let mut subjects = Vec::with_capacity(parts.len());
+    for part in parts {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err(ParseError::custom("expected predicate subject"));
+        }
+        if is_operator_text(part) {
+            subjects.push(Expression::new(
+                span_all(part),
+                ExpressionKind::Operator(Operator::new(span_all(part), part)),
+            ));
+        } else if part.contains("...")
+            && let Ok(variadic) = parse_variadic_function_parameter(part)
+        {
+            let (start, index, end) = match variadic.range {
+                Some(range) => (
+                    Some(range.start.to_string()),
+                    Some(range.index),
+                    Some(range.length),
+                ),
+                None => (None, None, None),
+            };
+            subjects.push(Expression::new(
+                span_all(part),
+                ExpressionKind::VariadicSlice(VariadicSlice {
+                    span: span_all(part),
+                    name: variadic.name,
+                    start,
+                    index,
+                    end,
+                    dimensions: None,
+                }),
+            ));
+        } else {
+            subjects.push(parse_expression(part)?);
+        }
+    }
+    Ok(subjects)
+}
+
+fn parse_predicate_expression(input: &str) -> Option<Result<Expression, ParseError>> {
+    if contains_top_level(input, "=>") {
         return None;
     }
 
-    let subject = match parse_input_expression(input[..index].trim()) {
-        Ok(subject) => subject,
-        Err(error) => return Some(Err(ParseError::from(error))),
-    };
-    let command = match parse_refined_command_expression(command_text) {
-        Ok(command) => command,
-        Err(error) => return Some(Err(error)),
-    };
-    let kind = if positive {
-        ExpressionKind::IsRefinedPredicate {
-            subject: Box::new(subject),
-            command,
+    if let Some(index) = find_top_level_substring(input, " is? ") {
+        let lhs = input[..index].trim();
+        let rhs = input[index + 5..].trim();
+        if lhs.is_empty() || rhs.is_empty() {
+            return Some(Err(ParseError::custom(
+                "`is?` predicate requires a subject and a type",
+            )));
         }
-    } else {
-        ExpressionKind::IsNotRefinedPredicate {
-            subject: Box::new(subject),
-            command,
-        }
-    };
+        let subjects = match parse_predicate_subjects(lhs) {
+            Ok(subjects) => subjects,
+            Err(error) => return Some(Err(error)),
+        };
+        let ty = match parse_type_expression(rhs, true) {
+            Ok(ty) => ty,
+            Err(error) => return Some(Err(error)),
+        };
+        return Some(Ok(Expression::new(
+            span_all(input),
+            ExpressionKind::IsPredicate { subjects, ty },
+        )));
+    }
 
-    Some(Ok(Expression::new(span_all(input), kind)))
+    if let Some(split) = split_infix_spec_statement(input)
+        && split.predicate
+        && !split.left.is_empty()
+        && !split.body.is_empty()
+        && !split.right.is_empty()
+    {
+        let subjects = match parse_predicate_subjects(split.left) {
+            Ok(subjects) => subjects,
+            Err(error) => return Some(Err(error)),
+        };
+        let spec = match parse_infix_spec_expression_body(split.body, true) {
+            Ok(spec) => spec,
+            Err(error) => return Some(Err(error)),
+        };
+        let right = match parse_expression(split.right) {
+            Ok(right) => right,
+            Err(error) => return Some(Err(error)),
+        };
+        return Some(Ok(Expression::new(
+            span_all(input),
+            ExpressionKind::InfixSpecStatement {
+                subjects,
+                spec,
+                right: Box::new(right),
+            },
+        )));
+    }
+
+    if let Some((lhs, operator, rhs)) = split_subject_predicate_operator_target(input) {
+        if lhs.is_empty() || operator.is_empty() || rhs.is_empty() {
+            return Some(Err(ParseError::custom(
+                "quoted predicate requires a subject, operator, and target",
+            )));
+        }
+        let subjects = match parse_predicate_subjects(lhs) {
+            Ok(subjects) => subjects,
+            Err(error) => return Some(Err(error)),
+        };
+        let target = match parse_expression(rhs) {
+            Ok(target) => target,
+            Err(error) => return Some(Err(error)),
+        };
+        return Some(Ok(Expression::new(
+            span_all(input),
+            ExpressionKind::SpecPredicate {
+                subjects,
+                operator: operator.to_owned(),
+                target: Box::new(target),
+            },
+        )));
+    }
+
+    None
 }
 
 fn parse_variadic_function_form(input: &str) -> Result<Option<FormOrDeclaration>, ParseError> {
@@ -5560,7 +5755,7 @@ mod tests {
             parse_expression(r#"x "op"? y"#)
                 .expect("expected spec predicate")
                 .kind,
-            ExpressionKind::SpecPredicate(_)
+            ExpressionKind::SpecPredicate { .. }
         ));
     }
 
@@ -6438,17 +6633,32 @@ mod tests {
         ));
         assert!(matches!(
             spec_predicate.kind,
-            ExpressionKind::SpecPredicate(ref statement)
-                if statement.operator == "in" && statement.name == "X"
+            ExpressionKind::SpecPredicate {
+                ref operator,
+                ref target,
+                ..
+            } if operator == "in" && matches!(target.kind, ExpressionKind::Name(ref name) if name == "X")
         ));
-        assert!(matches!(predicate.kind, ExpressionKind::IsPredicate { .. }));
+        assert!(matches!(
+            predicate.kind,
+            ExpressionKind::IsPredicate {
+                ty: TypeExpression::Command(_),
+                ..
+            }
+        ));
         assert!(matches!(
             builtin_predicate.kind,
-            ExpressionKind::IsBuiltinPredicate { .. }
+            ExpressionKind::IsPredicate {
+                ty: TypeExpression::Builtin { .. },
+                ..
+            }
         ));
         assert!(matches!(
             refined_predicate.kind,
-            ExpressionKind::IsRefinedPredicate { .. }
+            ExpressionKind::IsPredicate {
+                ty: TypeExpression::RefinedCommand(_),
+                ..
+            }
         ));
     }
 
@@ -6473,8 +6683,13 @@ mod tests {
         let expression = parse_expression(r#"A \:subset.within{U}?:/ B"#)
             .expect("expected spec-infix predicate expression");
         match expression.kind {
-            ExpressionKind::InfixSpecStatement { left, spec, right } => {
-                assert!(matches!(left.kind, ExpressionKind::Name(ref name) if name == "A"));
+            ExpressionKind::InfixSpecStatement {
+                subjects,
+                spec,
+                right,
+            } => {
+                assert_eq!(subjects.len(), 1);
+                assert!(matches!(subjects[0].kind, ExpressionKind::Name(ref name) if name == "A"));
                 assert!(matches!(right.kind, ExpressionKind::Name(ref name) if name == "B"));
                 assert!(spec.predicate);
                 assert_eq!(spec.head_args.len(), 1);

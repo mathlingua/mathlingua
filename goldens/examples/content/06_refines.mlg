@@ -53,7 +53,7 @@ Id: "aeda535b-696d-426a-916c-da930f1d5d94"
 -- refinement in `specifies:`.
 [\(injective)::function:on{A}:to{B}]
 Refines: f(x__)
-when: A, B is \set
+when: A, B is? \set
 satisfies:
 . forAll: x, y "in" A
   where: f(x) = f(y)
@@ -65,7 +65,7 @@ Id: "f1a2b3c4-4444-4aaa-8bbb-000000000001"
 
 [\(surjective)::function:on{A}:to{B}]
 Refines: f(x__)
-when: A, B is \set
+when: A, B is? \set
 satisfies:
 . forAll: y "in" B
   then:
@@ -78,7 +78,7 @@ Id: "f1a2b3c4-4444-4aaa-8bbb-000000000002"
 
 [\(bijective)::function:on{A}:to{B}]
 Refines: f(x__)
-when: A, B is \set
+when: A, B is? \set
 specifies: f is \(injective, surjective)::function:on{A}:to{B}
 Appendix:
 . adjective: "bijective"
@@ -89,7 +89,7 @@ Id: "f1a2b3c4-4444-4aaa-8bbb-000000000003"
 -- the ambient set `B`.
 [A \:(proper)::subset:/ B]
 Refines: A
-when: B is \set
+when: B is? \set
 satisfies:
 . exists: b "in" B
   suchThat: \\not{b "in"? A}

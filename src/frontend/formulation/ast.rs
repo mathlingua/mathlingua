@@ -444,6 +444,9 @@ impl Expression {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExpressionKind {
     Name(String),
+    /// A bare operator used as a predicate subject, such as `*` in
+    /// `* is? \function:on{X}:to{X}`.
+    Operator(Operator),
     /// An inferred parameter written `X?` at a command argument position. The
     /// string is the bare name (no `?`). The first occurrence declares `X` into
     /// scope with the type its argument position requires; later uses are plain
@@ -498,7 +501,7 @@ pub enum ExpressionKind {
         right: Box<Expression>,
     },
     InfixSpecStatement {
-        left: Box<Expression>,
+        subjects: Vec<Expression>,
         spec: InfixSpec,
         right: Box<Expression>,
     },
@@ -516,7 +519,11 @@ pub enum ExpressionKind {
         right: Box<Expression>,
     },
     SpecStatement(SpecStatement),
-    SpecPredicate(SpecStatement),
+    SpecPredicate {
+        subjects: Vec<Expression>,
+        operator: String,
+        target: Box<Expression>,
+    },
     /// A `"op"` spec statement whose right-hand side is an expression (typically a
     /// command such as `\reals`) rather than a bare `Name`. `SpecStatement` keeps
     /// its `String` name; this is its command-capable sibling.
@@ -545,28 +552,12 @@ pub enum ExpressionKind {
         rhs: Box<Expression>,
     },
     IsPredicate {
-        subject: Box<Expression>,
-        command: CommandExpression,
+        subjects: Vec<Expression>,
+        ty: TypeExpression,
     },
     IsNotPredicate {
-        subject: Box<Expression>,
-        command: CommandExpression,
-    },
-    IsBuiltinPredicate {
-        subject: Box<Expression>,
+        subjects: Vec<Expression>,
         ty: TypeExpression,
-    },
-    IsNotBuiltinPredicate {
-        subject: Box<Expression>,
-        ty: TypeExpression,
-    },
-    IsRefinedPredicate {
-        subject: Box<Expression>,
-        command: RefinedCommandExpression,
-    },
-    IsNotRefinedPredicate {
-        subject: Box<Expression>,
-        command: RefinedCommandExpression,
     },
     IsType {
         subject: Box<Expression>,

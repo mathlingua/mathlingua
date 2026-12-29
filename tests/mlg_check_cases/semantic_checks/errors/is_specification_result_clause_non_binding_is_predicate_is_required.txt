@@ -12,5 +12,5 @@ given: x is \thing
 then: x is \thing
 == end:input ==
 == begin:output ==
-error: An `is` specification introduces a symbol and is only allowed in `exists:`, `given:`, `forAll:`, or `let:`; use the statement form `is?` here
+error: An `is` specification introduces a symbol and is only allowed in `exists:`, `given:`, `forAll:`, `forArbitrary:`, or `let:`; use the statement form `is?` here
 == end:output ==

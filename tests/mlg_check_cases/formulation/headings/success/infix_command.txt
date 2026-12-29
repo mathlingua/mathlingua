@@ -4,7 +4,7 @@ Accepts an infix-command heading and a matching infix-command expression.
 == begin:input ==
 [A \.pair./ B]
 Defines: x is \\anything
-when: A, B is \\anything
+when: A, B is? \\anything
 Appendix:
 . called: "pair"
 

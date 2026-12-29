@@ -5,7 +5,7 @@
 
 [\left.identity:in{M ::= (X, *)}]
 Declares: e "in" X
-when: M is \magma
+when: M is? \magma
 satisfies:
 . forAll: x "in" X
   then: e * x = x
@@ -16,7 +16,7 @@ Id: "fadd40a3-bcdd-48e1-a884-3daa2350930d"
 
 [\right.identity:in{M ::= (X, *)}]
 Declares: e "in" X
-when: M is \magma
+when: M is? \magma
 satisfies:
 . forAll: x "in" X
   then: x * e = x
@@ -29,7 +29,7 @@ Id: "30e3180b-c8e2-4964-944b-693b83a682b8"
 -- `Equivalent:` section is a marker; documentation lives under `Appendix:`.
 [\identity:in{M}]
 Equivalent:
-when: M is \(commutative)::magma
+when: M is? \(commutative)::magma
 to:
 . \left.identity:in{M}
 . \right.identity:in{M}

@@ -13,7 +13,7 @@ Specify:
 
 [\accept{x}]
 States:
-when: x is \real
+when: x is? \real
 that: x = x
 Appendix:
 . called: "accept"

@@ -4,7 +4,7 @@ Rejects a plain spec-infix heading on a States entry because only Declares may d
 == begin:input ==
 [A \:related:/ B]
 States:
-when: A, B is \\anything
+when: A, B is? \\anything
 that: A = A
 Appendix:
 . called: "related"

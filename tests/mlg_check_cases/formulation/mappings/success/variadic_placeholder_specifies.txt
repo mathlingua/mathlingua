@@ -9,14 +9,14 @@ Appendix:
 
 [\needs.statement{P}]
 States:
-when: P is \\statement
+when: P is? \\statement
 that: P = P
 Appendix:
 . called: "needs statement $P?$"
 
 [\needs.set{S}]
 States:
-when: S is \set
+when: S is? \set
 that: S = S
 Appendix:
 . called: "needs set $S?$"

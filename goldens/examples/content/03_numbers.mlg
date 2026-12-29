@@ -22,7 +22,7 @@ Id: "a6deadf6-fcfa-4de9-bf31-d9fce2181151"
 -- Embedding of natural numbers into the reals, used by the `view:` above.
 [\natural.to.real{n}]
 Defines: r is \real
-when: n is \natural
+when: n is? \natural
 Appendix:
 . called: "real embedding of $n?$"
 . written: "n?"
@@ -71,7 +71,7 @@ Id: "8ec56012-f504-44d1-a1eb-04301de15075"
 
 [n \.natural.plus./ m]
 Defines: s is \natural
-when: n, m is \natural
+when: n, m is? \natural
 Appendix:
 . written: "n? + m?"
 Id: "f994c277-b741-484e-9024-b2818fae4a9b"
@@ -79,7 +79,7 @@ Id: "f994c277-b741-484e-9024-b2818fae4a9b"
 
 [r \.real.plus./ s]
 Defines: t is \real
-when: r, s is \real
+when: r, s is? \real
 Appendix:
 . written: "r? + s?"
 Id: "b8441c4c-a230-4ac1-a540-3edebae751f8"
@@ -87,7 +87,7 @@ Id: "b8441c4c-a230-4ac1-a540-3edebae751f8"
 
 [r \.real.minus./ s]
 Defines: d is \real
-when: r, s is \real
+when: r, s is? \real
 Appendix:
 . written: "r? - s?"
 Id: "f1a2b3c4-2222-4aaa-8bbb-000000000003"
@@ -95,7 +95,7 @@ Id: "f1a2b3c4-2222-4aaa-8bbb-000000000003"
 
 [\real.neg{r}]
 Defines: y is \real
-when: r is \real
+when: r is? \real
 expresses: (r \.real.plus./ y) = \natural.to.real{\zero}
 Appendix:
 . called: "additive inverse of $r?$"
@@ -105,7 +105,7 @@ Id: "f1a2b3c4-2222-4aaa-8bbb-000000000004"
 
 [r \.real.times./ s]
 Defines: p is \real
-when: r, s is \real
+when: r, s is? \real
 Appendix:
 . written: "r+? \cdot s+?"
 Id: "f1a2b3c4-2222-4aaa-8bbb-000000000005"
@@ -113,7 +113,7 @@ Id: "f1a2b3c4-2222-4aaa-8bbb-000000000005"
 
 [r \.real.lt./ s]
 States:
-when: r, s is \real
+when: r, s is? \real
 that: r != s
 Appendix:
 . called: "$r?$ is less than $s?$"
@@ -126,9 +126,9 @@ Id: "f1a2b3c4-2222-4aaa-8bbb-000000000006"
 -- common-owner colon-qualified capability `:+:`.
 [x_ + y_]
 Disambiguates:
-when: x_, y_ is \natural
+when: x_, y_ is? \natural
 to: x_ \.natural.plus./ y_
-when: x_, y_ is \real
+when: x_, y_ is? \real
 to: x_ \.real.plus./ y_
 else: x_ :+: y_
 Appendix:
@@ -138,7 +138,7 @@ Id: "173a6ede-2b98-4da4-a5b0-40b44635add7"
 
 [x_ - y_]
 Disambiguates:
-when: x_, y_ is \real
+when: x_, y_ is? \real
 to: x_ \.real.minus./ y_
 else: x_ :-: y_
 Appendix:
@@ -148,7 +148,7 @@ Id: "f1a2b3c4-2222-4aaa-8bbb-000000000007"
 
 [-x_]
 Disambiguates:
-when: x_ is \real
+when: x_ is? \real
 to: \real.neg{x_}
 Appendix:
 . called: "negation"
@@ -157,7 +157,7 @@ Id: "f1a2b3c4-2222-4aaa-8bbb-000000000008"
 
 [x_ < y_]
 Disambiguates:
-when: x_, y_ is \real
+when: x_, y_ is? \real
 to: x_ \.real.lt./ y_
 Appendix:
 . called: "less than"
@@ -168,7 +168,7 @@ Id: "f1a2b3c4-2222-4aaa-8bbb-000000000010"
 -- `if:`/`then:`, `elseIf:`/`then:`, and `else:` inside `expresses:`.
 [\abs{x}]
 Defines: y is \real
-when: x is \real
+when: x is? \real
 expresses:
 . piecewise:
   if: x < 0.0

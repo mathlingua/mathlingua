@@ -11,7 +11,7 @@ Appendix:
 
 [P \.and./ Q]
 States:
-when: P, Q is \\statement
+when: P, Q is? \\statement
 that:
 . allOf:
   . P
@@ -21,7 +21,7 @@ Appendix:
 
 [P \.iff./ Q]
 States:
-when: P, Q is \\statement
+when: P, Q is? \\statement
 that:
 . have: P
   iff: Q
@@ -30,7 +30,7 @@ Appendix:
 
 [\needs.statement{P}]
 States:
-when: P is \\statement
+when: P is? \\statement
 that: P = P
 Appendix:
 . called: "needs statement $P?$"
@@ -38,8 +38,8 @@ Appendix:
 [x \.free.in./ P]
 States:
 when:
-. x is \\symbol
-. P is \\symbolicForm
+. x is? \\symbol
+. P is? \\symbolicForm
 that:
 . not:
   . x freshFor P
@@ -49,7 +49,7 @@ Appendix:
 [\form.of{a}]
 Defines: F := \\symbolicForm:of{a}
 when:
-. a is \set
+. a is? \set
 Appendix:
 . called: "symbolic form of $a?$"
 
@@ -64,10 +64,8 @@ Appendix:
 [\fresh.when.def{x, f}]
 Defines: y is \set
 when:
-. x is \set
-. f is \set.theory.formula
-. \\symbol:for{x} freshFor \\symbolicForm:of{f}
-where:
+. x is? \set
+. f is? \set.theory.formula
 . \\symbol:for{x} freshFor \\symbolicForm:of{f}
 expresses:
 . y = x

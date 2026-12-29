@@ -7,8 +7,8 @@
 [\commutes:in{M ::= (X, *)}:with{y}]
 States:
 when:
-. M is \magma
-. y "in" M
+. M is? \magma
+. y "in"? M
 that:
 . forAll: x "in" M
   then: x * y = y * x

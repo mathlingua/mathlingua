@@ -203,7 +203,6 @@ const GROUPS: &[GroupSpec] = &[
             ("Declares", true),
             ("using", false),
             ("when", false),
-            ("where", false),
             ("extends", false),
             ("specifies", false),
             ("satisfies", false),
@@ -220,7 +219,6 @@ const GROUPS: &[GroupSpec] = &[
             ("abstractly", false),
             ("using", false),
             ("when", false),
-            ("where", false),
             ("specifies", false),
             ("expresses", false),
             ("Requires", false),
@@ -235,7 +233,6 @@ const GROUPS: &[GroupSpec] = &[
             ("Realizes", true),
             ("using", false),
             ("when", false),
-            ("where", false),
             ("specifies", false),
             ("expresses", false),
             ("Requires", false),
@@ -252,7 +249,6 @@ const GROUPS: &[GroupSpec] = &[
             ("explicitly", false),
             ("using", false),
             ("when", false),
-            ("where", false),
             ("specifies", false),
             ("satisfies", false),
             ("Requires", false),
@@ -267,7 +263,6 @@ const GROUPS: &[GroupSpec] = &[
             ("States", true),
             ("using", false),
             ("when", false),
-            ("where", false),
             ("that", true),
             ("Requires", false),
             ("Enables", false),
@@ -320,7 +315,6 @@ const GROUPS: &[GroupSpec] = &[
             ("Equivalent", true),
             ("using", false),
             ("when", false),
-            ("where", false),
             ("to", true),
             ("Appendix", false),
             ("Id", false),
@@ -344,7 +338,6 @@ const RELATION_UNDIRECTED: &[Section] = &[
     ("between", true),
     ("and", true),
     ("when", false),
-    ("where", false),
     ("specifies", false),
     ("Appendix", false),
     ("Id", false),
@@ -356,7 +349,6 @@ const RELATION_DIRECTED: &[Section] = &[
     ("from", true),
     ("to", true),
     ("when", false),
-    ("where", false),
     ("specifies", false),
     ("Appendix", false),
     ("Id", false),
@@ -443,6 +435,10 @@ const NESTED_GROUPS: &[(&str, &[Section])] = &[
     (
         "forAll",
         &[("forAll", true), ("where", false), ("then", true)],
+    ),
+    (
+        "forArbitrary",
+        &[("forArbitrary", true), ("where", false), ("then", true)],
     ),
     ("let", &[("let", true), ("where", false), ("then", true)]),
     ("if", &[("if", true), ("then", true)]),
@@ -1255,7 +1251,7 @@ fn bullet_completions(lines: &[&str], line: usize, before: &str) -> Vec<Completi
 
     // Find the section that owns this bullet: the nearest non-bullet header
     // above at the same-or-shallower indent (stopping at an item boundary).
-    let mut owner: Option<&str> = None;
+    let mut owner: Option<(&str, usize)> = None;
     for i in (0..line).rev() {
         let l = lines[i];
         if l.trim().is_empty() {
@@ -1263,22 +1259,30 @@ fn bullet_completions(lines: &[&str], line: usize, before: &str) -> Vec<Completi
         }
         if let Some((indent, label)) = section_header(l) {
             if indent <= bullet_indent {
-                owner = Some(label);
+                owner = Some((label, indent));
                 break;
             }
         } else if let Some((indent, label)) = bullet_head(l) {
             if indent < bullet_indent {
-                owner = Some(label);
+                owner = Some((label, indent));
                 break;
             }
         }
     }
 
     let (starters, kind): (Vec<&str>, &str) = match owner {
-        Some(section) if item_starters(section).is_some() => {
+        Some((section, _)) if item_starters(section).is_some() => {
             (item_starters(section).unwrap().to_vec(), section)
         }
-        Some(section) if CLAUSE_SECTIONS.contains(&section) => (CLAUSE_STARTERS.to_vec(), "clause"),
+        Some((section, owner_indent)) if CLAUSE_SECTIONS.contains(&section) => {
+            let mut list = CLAUSE_STARTERS.to_vec();
+            if matches!(section, "expresses" | "satisfies" | "that")
+                || (section == "then" && owner_indent == 0)
+            {
+                list.push("forArbitrary");
+            }
+            (list, "clause")
+        }
         // Unknown / non-clause section: clause groups are the common default.
         _ => (CLAUSE_STARTERS.to_vec(), "clause"),
     };
@@ -1586,7 +1590,7 @@ mod tests {
     fn bullet_prefix_filters() {
         let text = "Theorem:\nthen:\n. fo";
         let got = labels(&complete(text, 2, 4));
-        assert_eq!(got, vec!["forAll".to_string()]);
+        assert_eq!(got, vec!["forAll".to_string(), "forArbitrary".to_string()]);
     }
 
     #[test]
@@ -1743,7 +1747,6 @@ mod tests {
             vec![
                 "using",
                 "when",
-                "where",
                 "extends",
                 "specifies",
                 "satisfies",
@@ -1948,5 +1951,37 @@ Resource:
 
         let kw = complete("Theorem:\nthen: xs fresh", 1, 14);
         assert!(labels(&kw).contains(&"freshFor".to_string()));
+    }
+
+    #[test]
+    fn for_arbitrary_only_completed_in_allowed_body_sections() {
+        for section in ["expresses", "satisfies", "that", "then"] {
+            let text = format!("Theorem:\n{section}:\n. ");
+            let got = labels(&complete(&text, 2, 2));
+            assert!(
+                got.contains(&"forArbitrary".to_string()),
+                "expected `forArbitrary` inside top-level `{section}:`, got {got:?}"
+            );
+        }
+
+        // Disallowed inside nested `then:`, `where:`, `when:`, `if:`
+        for (text, line, col) in [
+            ("Theorem:\nthen:\n. forAll: x\n  then:\n  . ", 4, 4),
+            ("Theorem:\nwhere:\n. ", 2, 2),
+            ("Defines: y\nwhen:\n. ", 2, 2),
+            ("Theorem:\nthen:\n. if: P\n  then:\n  . ", 4, 4),
+        ] {
+            let got = labels(&complete(text, line, col));
+            assert!(
+                !got.contains(&"forArbitrary".to_string()),
+                "did not expect `forArbitrary` in `{text}`, got {got:?}"
+            );
+        }
+
+        // Next sections inside a `forArbitrary:` group are `where` and `then`.
+        let text = "Defines: C\nexpresses:\n. forArbitrary: U is \\set\n  ";
+        let got = labels(&complete(text, 3, 2));
+        assert!(got.contains(&"where".to_string()));
+        assert!(got.contains(&"then".to_string()));
     }
 }

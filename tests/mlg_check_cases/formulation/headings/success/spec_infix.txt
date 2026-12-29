@@ -9,7 +9,7 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Appendix:
 . written: "A? subset B?"
 

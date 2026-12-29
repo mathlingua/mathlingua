@@ -122,14 +122,14 @@ pub(crate) fn render_infix_command_expression(
 }
 
 pub(super) fn render_infix_spec_expression(
-    left: &Expression,
+    subjects: &[Expression],
     spec: &InfixSpec,
     right: &Expression,
     registry: &RenderRegistry,
 ) -> String {
     let signature = infix_spec_signature(spec);
     if let Some(render) = registry.commands.get(&signature) {
-        let substitutions = infix_spec_substitutions(left, spec, right, render, registry);
+        let substitutions = infix_spec_substitutions(subjects, spec, right, render, registry);
         if let Some(written) = render.effective_written(&substitutions) {
             return command_reference_latex(
                 &signature,
@@ -142,23 +142,28 @@ pub(super) fn render_infix_spec_expression(
     if let Some(refinement) = &spec.refinement {
         let mut base = spec.clone();
         base.refinement = None;
-        let base_latex = render_infix_spec_expression(left, &base, right, registry);
+        let base_latex = render_infix_spec_expression(subjects, &base, right, registry);
         let refinements = refinement
             .parts
             .iter()
-            .map(|part| render_infix_spec_refinement_part(spec, part, left, right, registry))
+            .map(|part| render_infix_spec_refinement_part(spec, part, subjects, right, registry))
             .collect();
         return append_refinement_suffix(base_latex, refinements);
     }
 
     if let Some(render) = registry.commands.get(&signature) {
-        let substitutions = infix_spec_substitutions(left, spec, right, render, registry);
+        let substitutions = infix_spec_substitutions(subjects, spec, right, render, registry);
         return command_reference_latex(&signature, render.render_called(&substitutions), registry);
     }
 
+    let left_latex = subjects
+        .iter()
+        .map(|subject| render_expression(subject, registry))
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
         "{} {} {}",
-        render_expression(left, registry),
+        left_latex,
         render_infix_spec_like(spec, registry),
         render_expression(right, registry)
     )
@@ -373,7 +378,7 @@ pub(super) fn infix_command_substitutions(
 }
 
 pub(super) fn infix_spec_substitutions(
-    left: &Expression,
+    subjects: &[Expression],
     spec: &InfixSpec,
     right: &Expression,
     render: &CommandRender,
@@ -387,7 +392,12 @@ pub(super) fn infix_spec_substitutions(
         .flat_map(|tail| tail.args.iter())
         .flat_map(|args| args.expressions.iter())
         .map(|expression| render_expression(expression, registry));
-    let values = std::iter::once(render_expression(left, registry))
+    let left_latex = subjects
+        .iter()
+        .map(|subject| render_expression(subject, registry))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let values = std::iter::once(left_latex)
         .chain(refinement_values)
         .chain(
             spec.head_args
@@ -671,7 +681,7 @@ struct RenderedArgumentGroup {
 fn render_infix_spec_refinement_part(
     spec: &InfixSpec,
     part: &RefinedExpressionPart,
-    left: &Expression,
+    subjects: &[Expression],
     right: &Expression,
     registry: &RenderRegistry,
 ) -> String {
@@ -681,7 +691,7 @@ fn render_infix_spec_refinement_part(
     }
     let signature = infix_spec_signature(&single);
     if let Some(render) = registry.commands.get(&signature) {
-        let substitutions = infix_spec_substitutions(left, &single, right, render, registry);
+        let substitutions = infix_spec_substitutions(subjects, &single, right, render, registry);
         return command_reference_latex(&signature, render.render_called(&substitutions), registry);
     }
 

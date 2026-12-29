@@ -13,7 +13,7 @@ Specify:
 
 [\accept{x}]
 States:
-when: x is \natural
+when: x is? \natural
 that: x = x
 Appendix:
 . called: "accept"

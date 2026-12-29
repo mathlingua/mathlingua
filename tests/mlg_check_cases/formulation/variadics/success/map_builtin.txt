@@ -4,7 +4,7 @@ Accepts the built-in map command over a ranged variadic slice.
 == begin:input ==
 [\map.each{x...n}]
 States:
-when: x[1...n] is \\statement
+when: x[1...n] is? \\statement
 that: \\map{x[1...i_...n]}:to{x[i_]}
 Appendix:
 . called: "map each"

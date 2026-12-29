@@ -1,5 +1,5 @@
 == begin:description ==
-Rejects direct `is` and spec-infix specifications for the same subject in one when scope.
+Rejects direct `is` and spec-infix specifications for the same subject in one binding scope.
 == end:description ==
 == begin:input ==
 [\set]
@@ -9,19 +9,17 @@ Appendix:
 
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 Appendix:
 . called: "subset"
 
-[\bad{A}:in{B}]
-Declares: X
-when:
+Theorem:
+given:
 . B is \set
 . A is \set
 . A \:subset:/ B
-Appendix:
-. called: "bad"
+then: A = A
 == end:input ==
 == begin:output ==
-error: Subject `A` is specified more than once in the same `when:` scope (`is` and `spec-infix specification`); choose exactly one of `is`, a quoted specification, a spec-infix specification, or `:=`
+error: Subject `A` is specified more than once in the same `given:` scope (`is` and `spec-infix specification`); choose exactly one of `is`, a quoted specification, a spec-infix specification, or `:=`
 == end:output ==

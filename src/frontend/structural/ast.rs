@@ -430,6 +430,8 @@ arguments_section!(ExistsUniqueSection, BindingOrSpec);
 
 arguments_section!(ForAllSection, BindingOrSpec);
 
+arguments_section!(ForArbitrarySection, BindingOrSpec);
+
 arguments_section!(LetSection, BindingOrSpec);
 
 arguments_section!(IfSection, Clause);
@@ -504,6 +506,7 @@ pub enum Clause {
     Exists(ExistsGroup),
     ExistsUnique(ExistsUniqueGroup),
     ForAll(ForAllGroup),
+    ForArbitrary(ForArbitraryGroup),
     Let(LetGroup),
     If(IfGroup),
     Iff(IffGroup),
@@ -679,7 +682,6 @@ pub struct DeclaresGroup {
     pub declares: DeclaresSection,
     pub using: Option<UsingSection>,
     pub when: Option<WhenSection>,
-    pub where_: Option<WhereSection>,
     pub extends: Option<ExtendsSection>,
     pub specifies: Option<DeclaresSpecifiesSection>,
     pub satisfies: Option<SatisfiesSection>,
@@ -702,7 +704,6 @@ pub struct DefinesGroup {
     pub abstractly: bool,
     pub using: Option<UsingSection>,
     pub when: Option<WhenSection>,
-    pub where_: Option<WhereSection>,
     pub specifies: Option<DefinesSpecifiesSection>,
     pub expresses: Option<ExpressesSection>,
     pub requires: Option<RequiresSection>,
@@ -728,7 +729,6 @@ pub struct RealizesGroup {
     pub realizes: RealizesSection,
     pub using: Option<UsingSection>,
     pub when: Option<WhenSection>,
-    pub where_: Option<WhereSection>,
     pub specifies: Option<DefinesSpecifiesSection>,
     pub expresses: Option<ExpressesSection>,
     pub requires: Option<RequiresSection>,
@@ -761,7 +761,6 @@ pub struct RefinesGroup {
     pub refinement_kind: Option<RefinementKind>,
     pub using: Option<UsingSection>,
     pub when: Option<WhenSection>,
-    pub where_: Option<WhereSection>,
     pub specifies: Option<RefinesSpecifiesSection>,
     pub satisfies: Option<SatisfiesSection>,
     pub requires: Option<RequiresSection>,
@@ -779,7 +778,6 @@ pub struct StatesGroup {
     pub heading: CommandHeader,
     pub using: Option<UsingSection>,
     pub when: Option<WhenSection>,
-    pub where_: Option<WhereSection>,
     pub that: ThatSection,
     pub requires: Option<RequiresSection>,
     pub enables: Option<EnablesSection>,
@@ -800,7 +798,6 @@ pub struct EquivalentGroup {
     pub heading: CommandHeader,
     pub using: Option<UsingSection>,
     pub when: Option<WhenSection>,
-    pub where_: Option<WhereSection>,
     pub to: EquivalentToSection,
     pub justification: Option<JustificationSection>,
     pub documented: Option<DocumentedSection>,
@@ -901,7 +898,6 @@ pub struct RelationGroup {
     pub using: Option<UsingSection>,
     pub endpoints: RelationEndpoints,
     pub when: Option<WhenSection>,
-    pub where_: Option<WhereSection>,
     pub specifies: Option<RelationSpecifiesSection>,
     pub justification: Option<JustificationSection>,
     pub documented: Option<DocumentedSection>,
@@ -988,6 +984,14 @@ pub struct ExistsUniqueGroup {
 pub struct ForAllGroup {
     pub heading: Option<LabelHeader>,
     pub for_all: ForAllSection,
+    pub where_: Option<WhereSection>,
+    pub then: ThenSection,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForArbitraryGroup {
+    pub heading: Option<LabelHeader>,
+    pub for_arbitrary: ForArbitrarySection,
     pub where_: Option<WhereSection>,
     pub then: ThenSection,
 }

@@ -4,7 +4,7 @@ Accepts an indexed element selected from a variadic command parameter.
 == begin:input ==
 [\all.same{x...n}]
 States:
-when: x[1...n] is \\statement
+when: x[1...n] is? \\statement
 that: x[1] = x[1]
 Appendix:
 . called: "all same"

@@ -9,13 +9,13 @@ Appendix:
 
 [\postfix.real{x}]
 Defines: y is \real
-when: x is \real
+when: x is? \real
 Appendix:
 . called: "postfix real"
 
 [x_ |f]
 Disambiguates:
-when: x_ is \real
+when: x_ is? \real
 to: \postfix.real{x_}
 Appendix:
 . written: "x_? |f"

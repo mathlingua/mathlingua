@@ -8,6 +8,7 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
             }
             escape_math_identifier(name, registry)
         }
+        ExpressionKind::Operator(operator) => render_operator_text(&operator.text),
         // The `?` on an inferred parameter is authoring-only; render the bare name.
         ExpressionKind::InferredName(name) => escape_math_identifier(name, registry),
         ExpressionKind::VariadicSlice(slice) => render_variadic_slice(slice, registry),
@@ -145,9 +146,11 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
             command,
             right,
         } => render_infix_command_expression(left, command, right, registry),
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            render_infix_spec_expression(left, spec, right, registry)
-        }
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => render_infix_spec_expression(subjects, spec, right, registry),
         ExpressionKind::Prefix {
             operator,
             expression,
@@ -186,9 +189,17 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
             }
             render_expression_relation(left, &render_binary_operator(operator), right, registry)
         }
-        ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
-            render_spec_statement(statement, registry)
-        }
+        ExpressionKind::SpecStatement(statement) => render_spec_statement(statement, registry),
+        ExpressionKind::SpecPredicate {
+            subjects,
+            operator,
+            target,
+        } => render_subjects_relation(
+            subjects,
+            &render_quoted_operator(operator),
+            &render_expression(target, registry),
+            registry,
+        ),
         ExpressionKind::SpecStatementExpr {
             subject,
             operator,
@@ -235,40 +246,16 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
             render_expression(symbol, registry),
             render_expression(target, registry)
         ),
-        ExpressionKind::IsPredicate { subject, command } => render_subject_relation(
-            subject,
+        ExpressionKind::IsPredicate { subjects, ty } => render_subjects_relation(
+            subjects,
             "\\textrm{ is }",
-            &render_predicate_command_expression(command, registry),
+            &render_predicate_type_expression(ty, registry),
             registry,
         ),
-        ExpressionKind::IsNotPredicate { subject, command } => render_subject_relation(
-            subject,
+        ExpressionKind::IsNotPredicate { subjects, ty } => render_subjects_relation(
+            subjects,
             "\\textrm{ is not }",
-            &render_predicate_command_expression(command, registry),
-            registry,
-        ),
-        ExpressionKind::IsBuiltinPredicate { subject, ty } => render_subject_relation(
-            subject,
-            "\\textrm{ is }",
-            &render_type_expression(ty, registry),
-            registry,
-        ),
-        ExpressionKind::IsNotBuiltinPredicate { subject, ty } => render_subject_relation(
-            subject,
-            "\\textrm{ is not }",
-            &render_type_expression(ty, registry),
-            registry,
-        ),
-        ExpressionKind::IsRefinedPredicate { subject, command } => render_subject_relation(
-            subject,
-            "\\textrm{ is }",
-            &render_refined_command_called(command, registry),
-            registry,
-        ),
-        ExpressionKind::IsNotRefinedPredicate { subject, command } => render_subject_relation(
-            subject,
-            "\\textrm{ is not }",
-            &render_refined_command_called(command, registry),
+            &render_predicate_type_expression(ty, registry),
             registry,
         ),
         ExpressionKind::IsType { subject, ty } => match ty {
@@ -895,6 +882,31 @@ fn render_expression_relation(
             render_expression(right, registry)
         )
     })
+}
+
+fn render_predicate_type_expression(ty: &TypeExpression, registry: &RenderRegistry) -> String {
+    match ty {
+        TypeExpression::Command(command) => render_predicate_command_expression(command, registry),
+        TypeExpression::RefinedCommand(command) => render_refined_command_called(command, registry),
+        _ => render_type_expression(ty, registry),
+    }
+}
+
+fn render_subjects_relation(
+    subjects: &[Expression],
+    relation: &str,
+    target: &str,
+    registry: &RenderRegistry,
+) -> String {
+    if let [subject] = subjects {
+        return render_subject_relation(subject, relation, target, registry);
+    }
+    let rendered = subjects
+        .iter()
+        .map(|subject| render_expression(subject, registry))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("{rendered} {relation} {target}")
 }
 
 fn render_subject_relation(

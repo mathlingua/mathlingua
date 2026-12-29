@@ -9,7 +9,7 @@ Appendix:
 
 [\needs.set{A}]
 States:
-when: A is \set
+when: A is? \set
 that: A = A
 Appendix:
 . called: "needs set $A?$"

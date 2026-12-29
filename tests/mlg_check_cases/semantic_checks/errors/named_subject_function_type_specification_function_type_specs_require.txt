@@ -9,7 +9,7 @@ Appendix:
 
 [\function:on{A}:to{B}]
 Declares: f(x__) is (x "in" A) -> (_ "in" B)
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "function"
 == end:input ==

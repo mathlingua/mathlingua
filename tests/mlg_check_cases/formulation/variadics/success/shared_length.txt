@@ -5,8 +5,8 @@ Accepts two variadic command parameters that share one required argument length.
 [\same.length{x...n}:and{y...n}]
 States:
 when:
-. x[1...n] is \\statement
-. y[1...n] is \\statement
+. x[1...n] is? \\statement
+. y[1...n] is? \\statement
 that: x[1...n] = y[1...n]
 Appendix:
 . called: "same length"

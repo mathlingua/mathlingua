@@ -4,7 +4,7 @@ Accepts a States item with its required that section.
 == begin:input ==
 [\holds{P}]
 States:
-when: P is \\statement
+when: P is? \\statement
 that: P
 Appendix:
 . called: "holds"

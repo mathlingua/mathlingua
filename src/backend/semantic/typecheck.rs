@@ -111,7 +111,7 @@ pub(super) fn disambiguation_rule_from_item(item: &TopLevelItem) -> Option<Disam
             let mut context = TypeContext::default();
             declare_form_or_declaration(&group.heading, &mut context);
             for clause in &branch.when.arguments {
-                collect_clause_assumptions(clause, &mut context);
+                collect_when_clause_assumptions(clause, &mut context);
             }
             let requirements = context
                 .facts
@@ -302,6 +302,9 @@ struct TypeContext {
     /// and override global scope while conflicting with symbols/commands defined
     /// inside the item itself.
     local_expression_aliases: Rc<Vec<ExpressionAlias>>,
+    /// Whether `?`-inferred parameters (`A?`, `U?`) are permitted in the
+    /// current expression position (`when:` predicates and binding declarations).
+    allow_inferred_names: bool,
 }
 
 impl TypeContext {
@@ -594,6 +597,10 @@ enum LiteralTypeSubject {
 struct WhenParameters {
     required: HashSet<String>,
     allowed: HashSet<String>,
+    /// Auxiliary symbols in scope during `when:` (e.g. `using:` declarations or
+    /// inferred `?` parameters) that may appear as predicate subjects without
+    /// satisfying a heading parameter requirement.
+    auxiliary: HashSet<String>,
     /// The symbol the definition describes, when the heading also makes it a
     /// parameter — the left operand of a spec-infix heading. `when:` states what
     /// a *use* of the command requires of its operands, so the described symbol
@@ -1176,6 +1183,7 @@ fn collect_type_entries(
 fn sub_expressions(expression: &Expression) -> Vec<&Expression> {
     match &expression.kind {
         ExpressionKind::Name(_)
+        | ExpressionKind::Operator(_)
         | ExpressionKind::InferredName(_)
         | ExpressionKind::VariadicSlice(_)
         | ExpressionKind::SubsetCall(_)
@@ -1210,16 +1218,23 @@ fn sub_expressions(expression: &Expression) -> Vec<&Expression> {
             .chain(infix_command_arguments(command))
             .chain(std::iter::once(right.as_ref()))
             .collect(),
-        ExpressionKind::InfixSpecStatement { left, right, .. } => {
-            vec![left.as_ref(), right.as_ref()]
-        }
+        ExpressionKind::InfixSpecStatement {
+            subjects, right, ..
+        } => subjects
+            .iter()
+            .chain(std::iter::once(right.as_ref()))
+            .collect(),
         ExpressionKind::Prefix { expression, .. } | ExpressionKind::Postfix { expression, .. } => {
             vec![expression.as_ref()]
         }
         ExpressionKind::Binary { left, right, .. } => vec![left.as_ref(), right.as_ref()],
-        ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
-            vec![statement.subject.as_ref()]
-        }
+        ExpressionKind::SpecStatement(statement) => vec![statement.subject.as_ref()],
+        ExpressionKind::SpecPredicate {
+            subjects, target, ..
+        } => subjects
+            .iter()
+            .chain(std::iter::once(target.as_ref()))
+            .collect(),
         ExpressionKind::SpecStatementExpr {
             subject, target, ..
         } => vec![subject.as_ref(), target.as_ref()],
@@ -1229,15 +1244,15 @@ fn sub_expressions(expression: &Expression) -> Vec<&Expression> {
         },
         ExpressionKind::Satisfies { subject, spec } => vec![subject.as_ref(), spec.as_ref()],
         ExpressionKind::Mapping { lhs, rhs } => vec![lhs.as_ref(), rhs.as_ref()],
-        ExpressionKind::IsPredicate { subject, command }
-        | ExpressionKind::IsNotPredicate { subject, command } => std::iter::once(subject.as_ref())
-            .chain(command_expression_arguments(command))
-            .collect(),
-        ExpressionKind::IsRefinedPredicate { subject, .. }
-        | ExpressionKind::IsNotRefinedPredicate { subject, .. }
-        | ExpressionKind::IsBuiltinPredicate { subject, .. }
-        | ExpressionKind::IsNotBuiltinPredicate { subject, .. }
-        | ExpressionKind::IsType { subject, .. } => vec![subject.as_ref()],
+        ExpressionKind::IsPredicate { subjects, ty }
+        | ExpressionKind::IsNotPredicate { subjects, ty } => {
+            let mut result: Vec<&Expression> = subjects.iter().collect();
+            if let TypeExpression::Command(command) = ty {
+                result.extend(command_expression_arguments(command));
+            }
+            result
+        }
+        ExpressionKind::IsType { subject, .. } => vec![subject.as_ref()],
         ExpressionKind::Coercion { value, .. } => vec![value.as_ref()],
         ExpressionKind::MemberOf {
             subject,
@@ -1298,12 +1313,8 @@ fn is_statement_shaped(expression: &Expression) -> bool {
         ExpressionKind::IsType { .. }
         | ExpressionKind::IsPredicate { .. }
         | ExpressionKind::IsNotPredicate { .. }
-        | ExpressionKind::IsBuiltinPredicate { .. }
-        | ExpressionKind::IsNotBuiltinPredicate { .. }
-        | ExpressionKind::IsRefinedPredicate { .. }
-        | ExpressionKind::IsNotRefinedPredicate { .. }
         | ExpressionKind::SpecStatement(_)
-        | ExpressionKind::SpecPredicate(_)
+        | ExpressionKind::SpecPredicate { .. }
         | ExpressionKind::SpecStatementExpr { .. }
         | ExpressionKind::InfixSpecStatement { .. }
         | ExpressionKind::MemberOf { .. }
@@ -1547,7 +1558,7 @@ fn type_info_from_parts(
 
     if let Some(when) = when {
         for clause in &when.arguments {
-            collect_clause_assumptions(clause, &mut context);
+            collect_when_clause_assumptions(clause, &mut context);
         }
     }
 
@@ -1714,35 +1725,58 @@ fn set_element_type_facts(
 }
 
 /// The `?`-suffixed inferred parameter names appearing in a definition's `when:`
-/// requirements (e.g. `A`, `B` in `g is \function:on{A?}:to{B?}`, or `U` in
-/// `A \:subset:/ U?`).
+/// requirements (e.g. `A`, `B` in `g is? \function:on{A?}:to{B?}`, or `U` in
+/// `A \:subset?:/ U?`, or `U` in `x "in"? U?`).
 fn collect_inferred_parameter_names(when: Option<&WhenSection>) -> Vec<String> {
     let mut names = Vec::new();
     if let Some(when) = when {
         for clause in &when.arguments {
-            if let Clause::Declaration(statement) = clause
-                && let Some(relation) = &statement.relation
-            {
-                match relation {
-                    DeclarationRelation::Is(ty) => {
-                        collect_inferred_names_in_type_expression(ty, &mut names);
-                    }
-                    DeclarationRelation::Spec { target, .. } => {
-                        collect_inferred_names_in_expression(target, &mut names);
-                    }
-                    DeclarationRelation::InfixSpec { spec, target } => {
-                        for arg in infix_spec_arguments(spec) {
-                            collect_inferred_names_in_expression(arg, &mut names);
-                        }
-                        collect_inferred_names_in_expression(target, &mut names);
-                    }
-                }
-            }
+            collect_inferred_names_in_when_clause(clause, &mut names);
         }
     }
     names.sort();
     names.dedup();
     names
+}
+
+fn collect_inferred_names_in_when_clause(clause: &Clause, names: &mut Vec<String>) {
+    match clause {
+        Clause::AllOf(group) => {
+            for clause in &group.all_of.arguments {
+                collect_inferred_names_in_when_clause(clause, names);
+            }
+        }
+        Clause::Equivalently(group) => {
+            for clause in &group.equivalently.arguments {
+                collect_inferred_names_in_when_clause(clause, names);
+            }
+        }
+        Clause::Expression(expression) => {
+            collect_inferred_names_in_when_expression(expression, names);
+        }
+        _ => {}
+    }
+}
+
+fn collect_inferred_names_in_when_expression(expression: &Expression, names: &mut Vec<String>) {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            collect_inferred_names_in_when_expression(expression, names);
+        }
+        ExpressionKind::IsPredicate { ty, .. } => {
+            collect_inferred_names_in_type_expression(ty, names);
+        }
+        ExpressionKind::SpecPredicate { target, .. } => {
+            collect_inferred_names_in_expression(target, names);
+        }
+        ExpressionKind::InfixSpecStatement { spec, right, .. } if spec.predicate => {
+            for arg in infix_spec_arguments(spec) {
+                collect_inferred_names_in_expression(arg, names);
+            }
+            collect_inferred_names_in_expression(right, names);
+        }
+        _ => {}
+    }
 }
 
 fn collect_inferred_names_in_expression(expression: &Expression, names: &mut Vec<String>) {
@@ -1817,9 +1851,7 @@ fn collect_inferred_names_in_type_expression(ty: &TypeExpression, names: &mut Ve
                 .iter()
                 .chain(std::iter::once(&function.output))
             {
-                if let FunctionTypeSpecKind::Is(ty) = &spec.kind {
-                    collect_inferred_names_in_type_expression(ty, names);
-                }
+                collect_inferred_names_in_function_type_spec(spec, names);
             }
             return;
         }
@@ -1831,15 +1863,16 @@ fn collect_inferred_names_in_type_expression(ty: &TypeExpression, names: &mut Ve
         _ => return,
     };
     for argument in arguments {
-        if let ExpressionKind::InferredName(name) = &argument.kind {
-            names.push(name.clone());
-        }
+        collect_inferred_names_in_expression(argument, names);
     }
 }
 
 fn collect_inferred_names_in_function_type_spec(spec: &FunctionTypeSpec, names: &mut Vec<String>) {
-    if let FunctionTypeSpecKind::Is(ty) = &spec.kind {
-        collect_inferred_names_in_type_expression(ty, names);
+    match &spec.kind {
+        FunctionTypeSpecKind::Is(ty) => collect_inferred_names_in_type_expression(ty, names),
+        FunctionTypeSpecKind::Spec { target, .. } => {
+            collect_inferred_names_in_expression(target, names)
+        }
     }
 }
 
@@ -2661,16 +2694,11 @@ fn validate_equivalent_item(
         registry,
         event_log,
     );
+    if let Some(when) = &group.when {
+        reject_when_declarations(&when.arguments, path, locator, event_log);
+    }
     assume_when_clauses(
         &group.when,
-        &mut context,
-        path,
-        locator,
-        registry,
-        event_log,
-    );
-    assume_optional_asserted_clauses(
-        &group.where_,
         &mut context,
         path,
         locator,
@@ -3781,7 +3809,8 @@ fn validate_top_level_item_types(
                 registry,
                 event_log,
             );
-            let when_parameters = declares_when_parameters_from_usage(group);
+            let mut when_parameters = declares_when_parameters_from_usage(group);
+            populate_when_auxiliary(&mut when_parameters, group.using.as_ref(), group.when.as_ref());
             validate_when_section(&group.when, &when_parameters, path, locator, event_log);
             assume_when_clauses(
                 &group.when,
@@ -3792,14 +3821,6 @@ fn validate_top_level_item_types(
                 event_log,
             );
             assume_destructured_parameter_components(&group.heading, &mut context, registry);
-            assume_optional_asserted_clauses(
-                &group.where_,
-                &mut context,
-                path,
-                locator,
-                registry,
-                event_log,
-            );
             assume_extends_via_facts(
                 &group.declares,
                 group.extends.as_ref(),
@@ -3900,9 +3921,11 @@ fn validate_top_level_item_types(
                 registry,
                 event_log,
             );
+            let mut when_parameters = header_when_parameters(&group.heading);
+            populate_when_auxiliary(&mut when_parameters, group.using.as_ref(), group.when.as_ref());
             validate_when_section(
                 &group.when,
-                &header_when_parameters(&group.heading),
+                &when_parameters,
                 path,
                 locator,
                 event_log,
@@ -3916,14 +3939,6 @@ fn validate_top_level_item_types(
                 event_log,
             );
             assume_destructured_parameter_components(&group.heading, &mut context, registry);
-            assume_optional_asserted_clauses(
-                &group.where_,
-                &mut context,
-                path,
-                locator,
-                registry,
-                event_log,
-            );
             complete_introduced_declaration_statement(
                 &group.defines.argument,
                 &mut context,
@@ -4005,9 +4020,11 @@ fn validate_top_level_item_types(
                 registry,
                 event_log,
             );
+            let mut when_parameters = header_when_parameters(&group.heading);
+            populate_when_auxiliary(&mut when_parameters, group.using.as_ref(), group.when.as_ref());
             validate_when_section(
                 &group.when,
-                &header_when_parameters(&group.heading),
+                &when_parameters,
                 path,
                 locator,
                 event_log,
@@ -4021,14 +4038,6 @@ fn validate_top_level_item_types(
                 event_log,
             );
             assume_destructured_parameter_components(&group.heading, &mut context, registry);
-            assume_optional_asserted_clauses(
-                &group.where_,
-                &mut context,
-                path,
-                locator,
-                registry,
-                event_log,
-            );
             assume_realized_declaration_components(group, &mut context, registry);
             assume_optional_specifies(
                 &group.specifies,
@@ -4105,9 +4114,11 @@ fn validate_top_level_item_types(
                 registry,
                 event_log,
             );
+            let mut when_parameters = refines_when_parameters_from_usage(group);
+            populate_when_auxiliary(&mut when_parameters, group.using.as_ref(), group.when.as_ref());
             validate_when_section(
                 &group.when,
-                &refines_when_parameters_from_usage(group),
+                &when_parameters,
                 path,
                 locator,
                 event_log,
@@ -4126,14 +4137,6 @@ fn validate_top_level_item_types(
                 &group.refines.argument,
                 &mut context,
                 registry,
-            );
-            assume_optional_asserted_clauses(
-                &group.where_,
-                &mut context,
-                path,
-                locator,
-                registry,
-                event_log,
             );
             complete_introduced_declaration_statement(
                 &group.refines.argument,
@@ -4198,23 +4201,17 @@ fn validate_top_level_item_types(
                 registry,
                 event_log,
             );
+            let mut when_parameters = header_when_parameters(&group.heading);
+            populate_when_auxiliary(&mut when_parameters, group.using.as_ref(), group.when.as_ref());
             validate_when_section(
                 &group.when,
-                &header_when_parameters(&group.heading),
+                &when_parameters,
                 path,
                 locator,
                 event_log,
             );
             assume_when_clauses(
                 &group.when,
-                &mut context,
-                path,
-                locator,
-                registry,
-                event_log,
-            );
-            assume_optional_asserted_clauses(
-                &group.where_,
                 &mut context,
                 path,
                 locator,
@@ -4343,16 +4340,11 @@ fn validate_top_level_item_types(
             let (first, second) = group.endpoints.subjects();
             assume_relation_subject(first, &mut context, path, locator, registry, event_log);
             assume_relation_subject(second, &mut context, path, locator, registry, event_log);
+            if let Some(when) = &group.when {
+                reject_when_declarations(&when.arguments, path, locator, event_log);
+            }
             assume_when_clauses(
                 &group.when,
-                &mut context,
-                path,
-                locator,
-                registry,
-                event_log,
-            );
-            assume_optional_asserted_clauses(
-                &group.where_,
                 &mut context,
                 path,
                 locator,
@@ -4419,13 +4411,6 @@ fn validate_local_specification_scopes(
                 locator,
                 event_log,
             );
-            validate_optional_clause_scope(
-                group.where_.as_ref().map(|section| &section.arguments[..]),
-                "where:",
-                path,
-                locator,
-                event_log,
-            );
             validate_is_or_via_scope(
                 match &group.declares.argument {
                     DeclaresTarget::Declaration(statement) => Some(statement),
@@ -4465,13 +4450,6 @@ fn validate_local_specification_scopes(
             validate_optional_clause_scope(
                 group.when.as_ref().map(|section| &section.arguments[..]),
                 "when:",
-                path,
-                locator,
-                event_log,
-            );
-            validate_optional_clause_scope(
-                group.where_.as_ref().map(|section| &section.arguments[..]),
-                "where:",
                 path,
                 locator,
                 event_log,
@@ -4516,13 +4494,6 @@ fn validate_local_specification_scopes(
                 locator,
                 event_log,
             );
-            validate_optional_clause_scope(
-                group.where_.as_ref().map(|section| &section.arguments[..]),
-                "where:",
-                path,
-                locator,
-                event_log,
-            );
             validate_defines_specifies_scope(
                 &group.realizes.argument,
                 &group.specifies,
@@ -4563,13 +4534,6 @@ fn validate_local_specification_scopes(
                 locator,
                 event_log,
             );
-            validate_optional_clause_scope(
-                group.where_.as_ref().map(|section| &section.arguments[..]),
-                "where:",
-                path,
-                locator,
-                event_log,
-            );
             if let Some(specifies) = &group.specifies {
                 validate_declaration_scope(
                     &[&group.refines.argument, &specifies.argument],
@@ -4601,13 +4565,6 @@ fn validate_local_specification_scopes(
             validate_optional_clause_scope(
                 group.when.as_ref().map(|section| &section.arguments[..]),
                 "when:",
-                path,
-                locator,
-                event_log,
-            );
-            validate_optional_clause_scope(
-                group.where_.as_ref().map(|section| &section.arguments[..]),
-                "where:",
                 path,
                 locator,
                 event_log,
@@ -4668,13 +4625,6 @@ fn validate_local_specification_scopes(
                 locator,
                 event_log,
             );
-            validate_optional_clause_scope(
-                group.where_.as_ref().map(|section| &section.arguments[..]),
-                "where:",
-                path,
-                locator,
-                event_log,
-            );
         }
         TopLevelItem::Relation(group) => {
             validate_optional_declaration_scope(
@@ -4687,13 +4637,6 @@ fn validate_local_specification_scopes(
             validate_optional_clause_scope(
                 group.when.as_ref().map(|section| &section.arguments[..]),
                 "when:",
-                path,
-                locator,
-                event_log,
-            );
-            validate_optional_clause_scope(
-                group.where_.as_ref().map(|section| &section.arguments[..]),
-                "where:",
                 path,
                 locator,
                 event_log,
@@ -5073,6 +5016,25 @@ fn validate_nested_clause_scopes(
                 })
                 .collect::<Vec<_>>();
             validate_declaration_scope(&statements, "forAll:", path, locator, event_log);
+            validate_optional_clause_scope(
+                group.where_.as_ref().map(|section| &section.arguments[..]),
+                "where:",
+                path,
+                locator,
+                event_log,
+            );
+            validate_clause_scope(&group.then.arguments, "then:", path, locator, event_log);
+        }
+        Clause::ForArbitrary(group) => {
+            let statements = group
+                .for_arbitrary
+                .arguments
+                .iter()
+                .map(|item| match item {
+                    BindingOrSpec::Declaration(statement) => statement,
+                })
+                .collect::<Vec<_>>();
+            validate_declaration_scope(&statements, "forArbitrary:", path, locator, event_log);
             validate_optional_clause_scope(
                 group.where_.as_ref().map(|section| &section.arguments[..]),
                 "where:",
@@ -5858,8 +5820,21 @@ fn validate_disambiguates(
         let mut context = base_context.clone();
         context.defer_unresolved_provided_symbols = true;
         declare_form_or_declaration(&group.heading, &mut context);
+        reject_when_declarations(&branch.when.arguments, path, locator, event_log);
+        let mut deferred_spec_checks = Vec::new();
         for clause in &branch.when.arguments {
-            assume_clause(clause, &mut context, path, locator, registry, event_log);
+            assume_when_clause(
+                clause,
+                &mut context,
+                path,
+                locator,
+                registry,
+                &mut deferred_spec_checks,
+                event_log,
+            );
+        }
+        for (fact, position) in deferred_spec_checks {
+            check_spec_fact_supported(&fact, &context, path, position, registry, event_log);
         }
         check_expression(
             &branch.to.argument,
@@ -6541,6 +6516,7 @@ fn collect_declaration_referenced_labels(
 fn collect_expression_referenced_labels(expression: &Expression, labels: &mut BTreeSet<String>) {
     match &expression.kind {
         ExpressionKind::Name(_)
+        | ExpressionKind::Operator(_)
         | ExpressionKind::InferredName(_)
         | ExpressionKind::VariadicSlice(_)
         | ExpressionKind::SubsetCall(_) => {}
@@ -6651,8 +6627,14 @@ fn collect_expression_referenced_labels(expression: &Expression, labels: &mut BT
             }
             collect_expression_referenced_labels(right, labels);
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            collect_expression_referenced_labels(left, labels);
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
+            for subject in subjects {
+                collect_expression_referenced_labels(subject, labels);
+            }
             for argument in infix_spec_arguments(spec) {
                 collect_expression_referenced_labels(argument, labels);
             }
@@ -6678,8 +6660,16 @@ fn collect_expression_referenced_labels(expression: &Expression, labels: &mut BT
             collect_expression_referenced_labels(symbol, labels);
             collect_expression_referenced_labels(target, labels);
         }
-        ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
+        ExpressionKind::SpecStatement(statement) => {
             collect_expression_referenced_labels(&statement.subject, labels)
+        }
+        ExpressionKind::SpecPredicate {
+            subjects, target, ..
+        } => {
+            for subject in subjects {
+                collect_expression_referenced_labels(subject, labels);
+            }
+            collect_expression_referenced_labels(target, labels);
         }
         ExpressionKind::SpecStatementExpr {
             subject, target, ..
@@ -6693,23 +6683,14 @@ fn collect_expression_referenced_labels(expression: &Expression, labels: &mut BT
                 collect_expression_referenced_labels(target, labels)
             }
         },
-        ExpressionKind::IsPredicate { subject, command }
-        | ExpressionKind::IsNotPredicate { subject, command } => {
-            collect_expression_referenced_labels(subject, labels);
-            for argument in command_expression_arguments(command) {
-                collect_expression_referenced_labels(argument, labels);
+        ExpressionKind::IsPredicate { subjects, ty }
+        | ExpressionKind::IsNotPredicate { subjects, ty } => {
+            for subject in subjects {
+                collect_expression_referenced_labels(subject, labels);
             }
+            collect_type_referenced_labels(ty, labels);
         }
-        ExpressionKind::IsRefinedPredicate { subject, command }
-        | ExpressionKind::IsNotRefinedPredicate { subject, command } => {
-            collect_expression_referenced_labels(subject, labels);
-            for argument in refined_command_expression_arguments(command) {
-                collect_expression_referenced_labels(argument, labels);
-            }
-        }
-        ExpressionKind::IsBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsNotBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsType { subject, ty } => {
+        ExpressionKind::IsType { subject, ty } => {
             collect_expression_referenced_labels(subject, labels);
             collect_type_referenced_labels(ty, labels);
         }
@@ -6822,6 +6803,7 @@ fn clause_heading(clause: &Clause) -> Option<&LabelHeader> {
         Clause::Exists(g) => g.heading.as_ref(),
         Clause::ExistsUnique(g) => g.heading.as_ref(),
         Clause::ForAll(g) => g.heading.as_ref(),
+        Clause::ForArbitrary(g) => g.heading.as_ref(),
         Clause::Let(g) => g.heading.as_ref(),
         Clause::If(g) => g.heading.as_ref(),
         Clause::Iff(g) => g.heading.as_ref(),
@@ -6881,6 +6863,20 @@ fn collect_clause_referenced_labels(clause: &Clause, labels: &mut BTreeSet<Strin
         }
         Clause::ForAll(group) => {
             for item in &group.for_all.arguments {
+                let BindingOrSpec::Declaration(statement) = item;
+                collect_declaration_referenced_labels(statement, labels);
+            }
+            if let Some(section) = &group.where_ {
+                for clause in &section.arguments {
+                    collect_clause_referenced_labels(clause, labels);
+                }
+            }
+            for clause in &group.then.arguments {
+                collect_clause_referenced_labels(clause, labels);
+            }
+        }
+        Clause::ForArbitrary(group) => {
+            for item in &group.for_arbitrary.arguments {
                 let BindingOrSpec::Declaration(statement) = item;
                 collect_declaration_referenced_labels(statement, labels);
             }
@@ -6996,11 +6992,6 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(where_) = &group.where_ {
-                for clause in &where_.arguments {
-                    collect_clause_referenced_labels(clause, labels);
-                }
-            }
             if let Some(satisfies) = &group.satisfies {
                 for clause in &satisfies.arguments {
                     collect_clause_referenced_labels(clause, labels);
@@ -7016,11 +7007,6 @@ fn collect_top_level_item_referenced_labels(
             }
             if let Some(when) = &group.when {
                 for clause in &when.arguments {
-                    collect_clause_referenced_labels(clause, labels);
-                }
-            }
-            if let Some(where_) = &group.where_ {
-                for clause in &where_.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
@@ -7047,11 +7033,6 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(where_) = &group.where_ {
-                for clause in &where_.arguments {
-                    collect_clause_referenced_labels(clause, labels);
-                }
-            }
             if let Some(specifies) = &group.specifies {
                 for item in &specifies.arguments {
                     collect_is_or_via_referenced_labels(item, labels);
@@ -7075,11 +7056,6 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(where_) = &group.where_ {
-                for clause in &where_.arguments {
-                    collect_clause_referenced_labels(clause, labels);
-                }
-            }
             if let Some(specifies) = &group.specifies {
                 collect_declaration_referenced_labels(&specifies.argument, labels);
             }
@@ -7097,11 +7073,6 @@ fn collect_top_level_item_referenced_labels(
             }
             if let Some(when) = &group.when {
                 for clause in &when.arguments {
-                    collect_clause_referenced_labels(clause, labels);
-                }
-            }
-            if let Some(where_) = &group.where_ {
-                for clause in &where_.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
@@ -7197,11 +7168,6 @@ fn collect_top_level_item_referenced_labels(
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
-            if let Some(where_) = &group.where_ {
-                for clause in &where_.arguments {
-                    collect_clause_referenced_labels(clause, labels);
-                }
-            }
             for expr in &group.to.arguments {
                 collect_expression_referenced_labels(expr, labels);
             }
@@ -7214,11 +7180,6 @@ fn collect_top_level_item_referenced_labels(
             }
             if let Some(when) = &group.when {
                 for clause in &when.arguments {
-                    collect_clause_referenced_labels(clause, labels);
-                }
-            }
-            if let Some(where_) = &group.where_ {
-                for clause in &where_.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
             }
@@ -7272,11 +7233,6 @@ fn validate_declares_justification_usage(
             collect_clause_referenced_labels(clause, &mut referenced);
         }
     }
-    if let Some(where_) = &group.where_ {
-        for clause in &where_.arguments {
-            collect_clause_referenced_labels(clause, &mut referenced);
-        }
-    }
     if let Some(satisfies) = &group.satisfies {
         for clause in &satisfies.arguments {
             collect_clause_referenced_labels(clause, &mut referenced);
@@ -7319,25 +7275,6 @@ fn validate_declares_justification_usage(
                 "Each `Justification:` entry must have a `for:` section so a labeled \
                  specification can reference it",
             );
-        }
-    }
-}
-
-/// Assumes every clause of an optional `where:` or `suchThat:` section as true
-/// via [`assume_asserted_clause`].
-fn assume_optional_asserted_clauses<T>(
-    section: &Option<T>,
-    context: &mut TypeContext,
-    path: &Path,
-    locator: &mut SourceLocator<'_>,
-    registry: &SignatureRegistry,
-    event_log: &mut EventLog,
-) where
-    T: ClauseSection,
-{
-    if let Some(section) = section {
-        for clause in section.clauses() {
-            assume_asserted_clause(clause, context, path, locator, registry, event_log);
         }
     }
 }
@@ -7385,7 +7322,7 @@ fn assume_asserted_clause(
             check_asserted_predicate_expression(
                 expression, context, path, locator, registry, event_log,
             );
-            if let Some(fact) = asserted_fact_from_expression(expression, context) {
+            for fact in asserted_facts_from_expression(expression, context) {
                 let fact = context.normalize_fact(&fact);
                 context.add_fact(fact);
             }
@@ -7403,10 +7340,7 @@ fn is_asserted_predicate_expression(expression: &Expression) -> bool {
             is_asserted_predicate_expression(expression)
         }
         ExpressionKind::InfixSpecStatement { spec, .. } => spec.predicate,
-        ExpressionKind::SpecPredicate(_)
-        | ExpressionKind::IsPredicate { .. }
-        | ExpressionKind::IsBuiltinPredicate { .. }
-        | ExpressionKind::IsRefinedPredicate { .. } => true,
+        ExpressionKind::SpecPredicate { .. } | ExpressionKind::IsPredicate { .. } => true,
         _ => false,
     }
 }
@@ -7419,57 +7353,221 @@ fn check_asserted_predicate_expression(
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
+    check_asserted_predicate_expression_inner(
+        expression, context, path, locator, registry, None, event_log,
+    );
+}
+
+fn check_asserted_predicate_expression_inner(
+    expression: &Expression,
+    context: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    mut deferred_spec_checks: Option<&mut Vec<(TypeFact, Option<SourcePosition>)>>,
+    event_log: &mut EventLog,
+) {
+    record_line_types(expression, context, registry);
+    if !context.local_expression_aliases.is_empty() {
+        let (expanded, dropped) = expand_local_aliases_in_expression(expression, context);
+        if expanded != *expression {
+            let mut child = context.clone();
+            child.clear_local_expression_aliases();
+            for argument in &dropped {
+                check_expression(argument, &child, path, locator, registry, event_log);
+            }
+            check_asserted_predicate_expression_inner(
+                &expanded,
+                &child,
+                path,
+                locator,
+                registry,
+                deferred_spec_checks,
+                event_log,
+            );
+            return;
+        }
+    }
     match &expression.kind {
         ExpressionKind::Grouped { expression, .. }
-        | ExpressionKind::Labeled { expression, .. } => check_asserted_predicate_expression(
-            expression, context, path, locator, registry, event_log,
+        | ExpressionKind::Labeled { expression, .. } => check_asserted_predicate_expression_inner(
+            expression,
+            context,
+            path,
+            locator,
+            registry,
+            deferred_spec_checks,
+            event_log,
         ),
-        ExpressionKind::IsBuiltinPredicate { subject, ty } => {
-            check_variadic_operand(subject, context, path, locator, registry, event_log);
+        ExpressionKind::IsPredicate { subjects, ty } => {
+            for subject in subjects {
+                check_variadic_operand(subject, context, path, locator, registry, event_log);
+            }
             check_type_expression(ty, context, path, locator, registry, event_log);
+        }
+        ExpressionKind::SpecPredicate {
+            subjects,
+            operator,
+            target,
+        } => {
+            for subject in subjects {
+                check_variadic_operand(subject, context, path, locator, registry, event_log);
+            }
+            check_expression(target, context, path, locator, registry, event_log);
+            let target_key = key_for_expression(target);
+            for subject in subjects {
+                let fact = TypeFact::Spec {
+                    subject: key_for_expression(subject),
+                    operator: operator.clone(),
+                    target: target_key.clone(),
+                };
+                let position = locator.locate_symbol(&target_key);
+                if let Some(deferred) = deferred_spec_checks.as_deref_mut() {
+                    deferred.push((fact, position));
+                } else {
+                    check_spec_fact_supported(&fact, context, path, position, registry, event_log);
+                }
+            }
+        }
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
+            for subject in subjects {
+                check_variadic_operand(subject, context, path, locator, registry, event_log);
+            }
+            check_inactive_expression_tail(&spec.tail, context, path, locator, registry, event_log);
+            let active_spec = active_infix_spec(spec, context);
+            for argument in infix_spec_arguments(&active_spec) {
+                check_expression(argument, context, path, locator, registry, event_log);
+            }
+            check_expression(right, context, path, locator, registry, event_log);
+            for subject in subjects {
+                if let Some(fact) =
+                    fact_from_infix_spec_statement_in_context(subject, spec, right, context)
+                {
+                    let position = locator.locate_reference(&shape_for_infix_spec(&active_spec));
+                    if let Some(deferred) = deferred_spec_checks.as_deref_mut() {
+                        deferred.push((fact, position));
+                    } else {
+                        check_spec_fact_supported(
+                            &fact, context, path, position, registry, event_log,
+                        );
+                    }
+                }
+            }
         }
         _ => check_expression(expression, context, path, locator, registry, event_log),
     }
 }
 
-/// The fact an `asserting:`, `where:`, or `suchThat:` item states. Like
-/// [`fact_from_expression_in_context`], but predicate questions (`A \:subset?:/ B`,
-/// `x "in"? X`, `A is? \set`, `P is? \\statement`, `f is? \function.injective`)
-/// yield their underlying facts rather than being ignored as mere predicates.
-fn asserted_fact_from_expression(
+/// The facts an `asserting:`, `when:`, `where:`, or `suchThat:` item states. Like
+/// [`fact_from_expression_in_context`], but predicate questions (`A, B is? \set`,
+/// `A \:subset?:/ B`, `a, b "in"? X`, `P is? \\statement`, `f is? \function.injective`,
+/// `f is? (_ "in" A) -> (_ "in" B)`, `x is? T`) yield their underlying facts
+/// rather than being ignored as mere predicates.
+fn asserted_facts_from_expression(
     expression: &Expression,
     context: &TypeContext,
-) -> Option<TypeFact> {
+) -> Vec<TypeFact> {
     if !context.local_expression_aliases.is_empty() {
         let (expanded, _) = expand_local_aliases_in_expression(expression, context);
         if expanded != *expression {
             let mut child = context.clone();
             child.clear_local_expression_aliases();
-            return asserted_fact_from_expression(&expanded, &child);
+            return asserted_facts_from_expression(&expanded, &child);
         }
     }
     match &expression.kind {
         ExpressionKind::Grouped { expression, .. }
         | ExpressionKind::Labeled { expression, .. } => {
-            asserted_fact_from_expression(expression, context)
+            asserted_facts_from_expression(expression, context)
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            fact_from_infix_spec_statement_in_context(left, spec, right, context)
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => subjects
+            .iter()
+            .filter_map(|subject| {
+                fact_from_infix_spec_statement_in_context(subject, spec, right, context)
+            })
+            .collect(),
+        ExpressionKind::SpecPredicate {
+            subjects,
+            operator,
+            target,
+        } => {
+            let target_key = key_for_expression(target);
+            subjects
+                .iter()
+                .map(|subject| TypeFact::Spec {
+                    subject: key_for_expression(subject),
+                    operator: operator.clone(),
+                    target: target_key.clone(),
+                })
+                .collect()
         }
-        ExpressionKind::SpecPredicate(statement) => Some(TypeFact::Spec {
-            subject: key_for_expression(&statement.subject),
-            operator: statement.operator.clone(),
-            target: statement.name.clone(),
-        }),
-        ExpressionKind::IsPredicate { subject, command } => fact_from_type_assertion_in_context(
-            subject,
-            &TypeExpression::Command(command.clone()),
-            context,
-        ),
-        ExpressionKind::IsBuiltinPredicate { subject, ty } => {
-            fact_from_type_assertion_in_context(subject, ty, context)
+        ExpressionKind::IsPredicate { subjects, ty } => {
+            let mut facts = Vec::new();
+            for subject in subjects {
+                if let Some(literal_facts) =
+                    literal_type_facts_from_expression(subject, ty)
+                {
+                    facts.extend(
+                        literal_facts
+                            .iter()
+                            .map(|fact| context.normalize_fact(fact)),
+                    );
+                } else if let Some(fact) =
+                    fact_from_type_assertion_in_context(subject, ty, context)
+                {
+                    facts.push(fact);
+                }
+            }
+            facts
         }
-        _ => fact_from_expression_in_context(expression, context),
+        _ => fact_from_expression_in_context(expression, context)
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn literal_type_facts_from_expression(
+    subject: &Expression,
+    ty: &TypeExpression,
+) -> Option<Vec<TypeFact>> {
+    if !matches!(ty, TypeExpression::Tuple(_) | TypeExpression::Set(_)) {
+        return None;
+    }
+    let pattern = literal_type_subject_from_expression(subject)?;
+    literal_type_facts(&pattern, ty)
+}
+
+fn literal_type_subject_from_expression(expression: &Expression) -> Option<LiteralTypeSubject> {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            literal_type_subject_from_expression(expression)
+        }
+        ExpressionKind::Tuple(elements) => {
+            let mut items = Vec::with_capacity(elements.len());
+            for element in elements {
+                match element {
+                    TupleExpressionElement::Expression(expr) => {
+                        items.push(literal_type_subject_from_expression(expr)?);
+                    }
+                    TupleExpressionElement::Operator(op) => {
+                        items.push(LiteralTypeSubject::Leaf(op.text.clone()));
+                    }
+                }
+            }
+            Some(LiteralTypeSubject::Tuple(items))
+        }
+        ExpressionKind::Set(set) => Some(LiteralTypeSubject::Set(Box::new(
+            literal_type_subject_from_set_target(&set.target),
+        ))),
+        _ => Some(LiteralTypeSubject::Leaf(key_for_expression(expression))),
     }
 }
 
@@ -7597,9 +7695,34 @@ fn assume_when_clauses<T>(
     T: ClauseSection,
 {
     if let Some(section) = section {
+        let mut deferred_spec_checks = Vec::new();
         for clause in section.clauses() {
-            assume_when_clause(clause, context, path, locator, registry, event_log);
+            assume_when_clause(
+                clause,
+                context,
+                path,
+                locator,
+                registry,
+                &mut deferred_spec_checks,
+                event_log,
+            );
         }
+        for (fact, position) in deferred_spec_checks {
+            check_spec_fact_supported(&fact, context, path, position, registry, event_log);
+        }
+    }
+}
+
+fn populate_when_auxiliary(
+    parameters: &mut WhenParameters,
+    using: Option<&UsingSection>,
+    when: Option<&WhenSection>,
+) {
+    for name in collect_using_parameter_names(using) {
+        parameters.auxiliary.insert(name);
+    }
+    for name in collect_inferred_parameter_names(when) {
+        parameters.auxiliary.insert(name);
     }
 }
 
@@ -7609,40 +7732,237 @@ fn assume_when_clause(
     path: &Path,
     locator: &mut SourceLocator<'_>,
     registry: &SignatureRegistry,
+    deferred_spec_checks: &mut Vec<(TypeFact, Option<SourcePosition>)>,
     event_log: &mut EventLog,
 ) {
     match clause {
-        Clause::Declaration(statement) => {
-            assume_declaration_statement(statement, context, path, locator, registry, event_log);
+        Clause::Declaration(_) => {
+            // Non-predicate declarations in `when:` are diagnosed by
+            // `validate_when_section` / `reject_when_declarations`.
         }
-        Clause::Expression(expression)
-            if fact_from_expression_in_context(expression, context).is_some() =>
-        {
-            assume_fact_expression(expression, context, path, locator, registry, event_log);
-            if let Some(fact) = fact_from_expression_in_context(expression, context) {
+        Clause::Expression(expression) if is_forbidden_when_expression(expression) => {
+            // Non-predicate specifications in `when:` are diagnosed by
+            // `validate_when_section` / `reject_when_declarations`.
+        }
+        Clause::Expression(expression) if is_asserted_predicate_expression(expression) => {
+            declare_inferred_parameters_in_predicate(
+                expression, context, path, locator, registry, event_log,
+            );
+            register_when_predicate_variadic_slices(
+                expression, context, path, locator, registry, event_log,
+            );
+            let prev = context.allow_inferred_names;
+            context.allow_inferred_names = true;
+            check_asserted_predicate_expression_inner(
+                expression,
+                context,
+                path,
+                locator,
+                registry,
+                Some(deferred_spec_checks),
+                event_log,
+            );
+            context.allow_inferred_names = prev;
+            for fact in asserted_facts_from_expression(expression, context) {
+                let fact = context.normalize_fact(&fact);
                 context.add_fact(fact);
             }
         }
         Clause::Expression(Expression {
             kind: ExpressionKind::BuiltinCommand(command),
             ..
-        }) => {
-            assume_builtin_command_expression(command, context, path, locator, registry, event_log);
+        }) if matches!(format_chain(&command.chain).as_str(), "and" | "allOf") => {
+            for clause in &parse_builtin_clause_arguments(
+                command,
+                &builtin_head_arguments(command),
+                path,
+                locator,
+                event_log,
+            ) {
+                assume_when_clause(
+                    clause,
+                    context,
+                    path,
+                    locator,
+                    registry,
+                    deferred_spec_checks,
+                    event_log,
+                );
+            }
+            check_builtin_tail_names(command, &[], path, locator, event_log);
         }
         Clause::AllOf(group) => {
             for clause in &group.all_of.arguments {
-                assume_when_clause(clause, context, path, locator, registry, event_log);
+                assume_when_clause(
+                    clause,
+                    context,
+                    path,
+                    locator,
+                    registry,
+                    deferred_spec_checks,
+                    event_log,
+                );
             }
         }
         Clause::Equivalently(group) => {
             for clause in &group.equivalently.arguments {
-                assume_when_clause(clause, context, path, locator, registry, event_log);
+                assume_when_clause(
+                    clause,
+                    context,
+                    path,
+                    locator,
+                    registry,
+                    deferred_spec_checks,
+                    event_log,
+                );
             }
         }
         _ => {
             check_clause(clause, context, path, locator, registry, event_log);
-            collect_clause_assumptions(clause, context);
+            collect_when_clause_assumptions(clause, context);
         }
+    }
+}
+
+fn declare_inferred_parameters_in_predicate(
+    expression: &Expression,
+    context: &mut TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            declare_inferred_parameters_in_predicate(
+                expression, context, path, locator, registry, event_log,
+            );
+        }
+        ExpressionKind::IsPredicate { ty, .. } => {
+            declare_inferred_parameters_in_type_expression(
+                ty, context, path, locator, registry, event_log,
+            );
+        }
+        ExpressionKind::SpecPredicate { target, .. } => {
+            if let ExpressionKind::InferredName(name) = &target.kind {
+                declare_bare_inferred_name(name, context, path, locator, event_log);
+            } else {
+                declare_inferred_parameters_in_expression(
+                    target, context, path, locator, registry, event_log,
+                );
+            }
+        }
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } if spec.predicate => {
+            let active_spec = active_infix_spec(spec, context);
+            let shape = shape_for_infix_spec(&active_spec);
+            let spec_args = infix_spec_arguments(&active_spec);
+            let mut arguments: Vec<&Expression> = Vec::new();
+            arguments.extend(spec_args.iter().copied());
+            arguments.push(right);
+            if let Some(first_subject) = subjects.first() {
+                inject_infix_spec_inferred_parameters(
+                    &shape.signature,
+                    &key_for_expression(first_subject),
+                    &arguments,
+                    context,
+                    path,
+                    locator,
+                    registry,
+                    event_log,
+                );
+            }
+            for arg in spec_args {
+                declare_inferred_parameters_in_expression(
+                    arg, context, path, locator, registry, event_log,
+                );
+            }
+            declare_inferred_parameters_in_expression(
+                right, context, path, locator, registry, event_log,
+            );
+        }
+        _ => {}
+    }
+}
+
+fn register_when_predicate_variadic_slices(
+    expression: &Expression,
+    context: &mut TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            register_when_predicate_variadic_slices(
+                expression, context, path, locator, registry, event_log,
+            );
+        }
+        ExpressionKind::IsPredicate { subjects, .. }
+        | ExpressionKind::SpecPredicate { subjects, .. }
+        | ExpressionKind::InfixSpecStatement { subjects, .. } => {
+            for subject in subjects {
+                if let Some(slice) = direct_variadic_slice(subject) {
+                    let preexisting_end = slice
+                        .end
+                        .as_ref()
+                        .filter(|end| context.has_name(end))
+                        .cloned();
+                    if let Some(index) = &slice.index {
+                        context.declare_name(index.clone());
+                    }
+                    if let Some(end) = &slice.end {
+                        context.declare_name(end.clone());
+                    }
+                    if let Some(dimensions) = &slice.dimensions {
+                        for axis in [&dimensions.rows, &dimensions.columns] {
+                            if let VariadicSliceAxis::Range { index, end, .. } = axis {
+                                if let Some(index) = index {
+                                    context.declare_name(index.clone());
+                                }
+                                context.declare_name(end.clone());
+                            }
+                        }
+                    }
+                    register_variadic_slice_index_types(
+                        slice,
+                        preexisting_end.as_deref(),
+                        context,
+                        path,
+                        locator,
+                        registry,
+                        event_log,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_when_clause_assumptions(clause: &Clause, context: &mut TypeContext) {
+    match clause {
+        Clause::AllOf(group) => {
+            for clause in &group.all_of.arguments {
+                collect_when_clause_assumptions(clause, context);
+            }
+        }
+        Clause::Equivalently(group) => {
+            for clause in &group.equivalently.arguments {
+                collect_when_clause_assumptions(clause, context);
+            }
+        }
+        Clause::Expression(expression) if is_asserted_predicate_expression(expression) => {
+            for fact in asserted_facts_from_expression(expression, context) {
+                let fact = context.normalize_fact(&fact);
+                context.add_fact(fact);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -8573,20 +8893,14 @@ fn collect_valid_when_clause_covered_symbols(
     covered: &mut BTreeSet<String>,
 ) {
     match clause {
-        Clause::Declaration(statement)
-            if statement.expansion.is_none() && statement.definition.is_none() =>
-        {
-            match &statement.relation {
-                Some(DeclarationRelation::Is(_))
-                | Some(DeclarationRelation::Spec { .. })
-                | Some(DeclarationRelation::InfixSpec { .. }) => {
-                    for subject in declaration_subject_keys(statement) {
-                        if parameters.allowed.contains(&subject) {
-                            covered.insert(subject);
-                        }
-                    }
-                }
-                None => {}
+        Clause::AllOf(group) => {
+            for clause in &group.all_of.arguments {
+                collect_valid_when_clause_covered_symbols(clause, parameters, covered);
+            }
+        }
+        Clause::Equivalently(group) => {
+            for clause in &group.equivalently.arguments {
+                collect_valid_when_clause_covered_symbols(clause, parameters, covered);
             }
         }
         Clause::Expression(expression) => {
@@ -8602,13 +8916,18 @@ fn collect_valid_when_clause_covered_symbols(
 
 fn when_expression_subjects(expression: &Expression) -> Vec<String> {
     match &expression.kind {
-        ExpressionKind::IsType { subject, .. } => vec![key_for_expression(subject)],
-        ExpressionKind::SpecStatement(statement) => {
-            vec![key_for_expression(&statement.subject)]
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            when_expression_subjects(expression)
         }
-        ExpressionKind::InfixSpecStatement { left, spec, .. } if !spec.predicate => {
-            vec![key_for_expression(left)]
-        }
+        ExpressionKind::IsPredicate { subjects, .. }
+        | ExpressionKind::SpecPredicate { subjects, .. } => subjects
+            .iter()
+            .filter_map(simple_when_subject_name)
+            .collect(),
+        ExpressionKind::InfixSpecStatement { subjects, spec, .. } if spec.predicate => subjects
+            .iter()
+            .filter_map(simple_when_subject_name)
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -9118,6 +9437,19 @@ fn collect_clause_names(clause: &Clause, names: &mut BTreeSet<String>) {
                 collect_clause_names(clause, names);
             }
         }
+        Clause::ForArbitrary(group) => {
+            for item in &group.for_arbitrary.arguments {
+                collect_binding_or_spec_names(item, names);
+            }
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
+                    collect_clause_names(clause, names);
+                }
+            }
+            for clause in &group.then.arguments {
+                collect_clause_names(clause, names);
+            }
+        }
         Clause::Let(group) => {
             for item in &group.let_.arguments {
                 collect_binding_or_spec_names(item, names);
@@ -9397,6 +9729,9 @@ fn collect_expression_names(expression: &Expression, names: &mut BTreeSet<String
         ExpressionKind::Name(name) | ExpressionKind::InferredName(name) => {
             names.insert(name.clone());
         }
+        ExpressionKind::Operator(operator) => {
+            names.insert(operator.text.clone());
+        }
         ExpressionKind::VariadicSlice(slice) => {
             names.insert(slice.name.clone());
             names.extend(variadic_slice_referenced_names(slice));
@@ -9484,8 +9819,14 @@ fn collect_expression_names(expression: &Expression, names: &mut BTreeSet<String
             collect_infix_command_names(command, names);
             collect_expression_names(right, names);
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            collect_expression_names(left, names);
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
+            for subject in subjects {
+                collect_expression_names(subject, names);
+            }
             collect_infix_spec_names(spec, names);
             collect_expression_names(right, names);
         }
@@ -9496,29 +9837,32 @@ fn collect_expression_names(expression: &Expression, names: &mut BTreeSet<String
             collect_expression_names(left, names);
             collect_expression_names(right, names);
         }
-        ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
+        ExpressionKind::SpecStatement(statement) => {
             collect_expression_names(&statement.subject, names);
             names.insert(statement.name.clone());
         }
-        ExpressionKind::IsPredicate { subject, command }
-        | ExpressionKind::IsNotPredicate { subject, command } => {
-            collect_expression_names(subject, names);
-            collect_command_expression_names(command, names);
+        ExpressionKind::SpecPredicate {
+            subjects, target, ..
+        } => {
+            for subject in subjects {
+                collect_expression_names(subject, names);
+            }
+            collect_expression_names(target, names);
         }
-        ExpressionKind::IsBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsNotBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsType { subject, ty } => {
+        ExpressionKind::IsPredicate { subjects, ty }
+        | ExpressionKind::IsNotPredicate { subjects, ty } => {
+            for subject in subjects {
+                collect_expression_names(subject, names);
+            }
+            collect_type_expression_names(ty, names);
+        }
+        ExpressionKind::IsType { subject, ty } => {
             collect_expression_names(subject, names);
             collect_type_expression_names(ty, names);
         }
         ExpressionKind::Coercion { ty, value, .. } => {
             collect_type_expression_names(ty, names);
             collect_expression_names(value, names);
-        }
-        ExpressionKind::IsRefinedPredicate { subject, command }
-        | ExpressionKind::IsNotRefinedPredicate { subject, command } => {
-            collect_expression_names(subject, names);
-            collect_refined_command_expression_names(command, names);
         }
         ExpressionKind::MemberOf {
             subject,
@@ -9716,6 +10060,158 @@ fn collect_subset_call_names(subset: &SubsetCall, names: &mut BTreeSet<String>) 
     }
 }
 
+fn is_forbidden_when_expression(expression: &Expression) -> bool {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            is_forbidden_when_expression(expression)
+        }
+        ExpressionKind::IsType { .. }
+        | ExpressionKind::SpecStatement(_)
+        | ExpressionKind::SpecStatementExpr { .. } => true,
+        ExpressionKind::InfixSpecStatement { spec, .. } => !spec.predicate,
+        _ => false,
+    }
+}
+
+fn reject_when_declarations(
+    clauses: &[Clause],
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    event_log: &mut EventLog,
+) {
+    for clause in clauses {
+        reject_when_declaration_clause(clause, path, locator, event_log);
+    }
+}
+
+fn reject_when_declaration_clause(
+    clause: &Clause,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    event_log: &mut EventLog,
+) {
+    match clause {
+        Clause::Declaration(statement) => {
+            emit_forbidden_when_declaration_error(statement, path, locator, event_log);
+        }
+        Clause::Expression(expression) => {
+            reject_when_declaration_expression(expression, path, locator, event_log);
+        }
+        Clause::Not(group) => {
+            reject_when_declaration_clause(&group.not.argument, path, locator, event_log);
+        }
+        Clause::AllOf(group) => {
+            reject_when_declarations(&group.all_of.arguments, path, locator, event_log);
+        }
+        Clause::AnyOf(group) => {
+            reject_when_declarations(&group.any_of.arguments, path, locator, event_log);
+        }
+        Clause::OneOf(group) => {
+            reject_when_declarations(&group.one_of.arguments, path, locator, event_log);
+        }
+        Clause::Equivalently(group) => {
+            reject_when_declarations(&group.equivalently.arguments, path, locator, event_log);
+        }
+        _ => {}
+    }
+}
+
+fn emit_forbidden_when_declaration_error(
+    statement: &DeclarationStatement,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    event_log: &mut EventLog,
+) {
+    let subject = primary_subject_key(&statement.subject);
+    let message = if statement.expansion.is_some() || statement.definition.is_some() {
+        "`when:` does not accept declarations; use predicate forms (`is?`, `\"op\"?`, `\\:...?:/`) or statements".to_owned()
+    } else {
+        match &statement.relation {
+            Some(DeclarationRelation::Is(_)) => {
+                "`when:` requires predicate form `is?`, not `is`".to_owned()
+            }
+            Some(DeclarationRelation::Spec { operator, .. }) => {
+                format!("`when:` requires predicate form `\"{operator}\"?`, not `\"{operator}\"`")
+            }
+            Some(DeclarationRelation::InfixSpec { .. }) => {
+                "`when:` requires predicate form `\\:...?:/`, not `\\:...:/`".to_owned()
+            }
+            None => "`when:` does not accept declarations; use predicate forms (`is?`, `\"op\"?`, `\\:...?:/`) or statements".to_owned(),
+        }
+    };
+    emit_error(event_log, path, locator.locate_symbol(&subject), message);
+}
+
+fn reject_when_declaration_expression(
+    expression: &Expression,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    event_log: &mut EventLog,
+) {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            reject_when_declaration_expression(expression, path, locator, event_log);
+        }
+        ExpressionKind::IsType { subject, .. } => {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(&key_for_expression(subject)),
+                "`when:` requires predicate form `is?`, not `is`".to_owned(),
+            );
+        }
+        ExpressionKind::SpecStatement(statement) => {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(&key_for_expression(&statement.subject)),
+                format!(
+                    "`when:` requires predicate form `\"{}\"?`, not `\"{}\"`",
+                    statement.operator, statement.operator
+                ),
+            );
+        }
+        ExpressionKind::SpecStatementExpr {
+            subject, operator, ..
+        } => {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(&key_for_expression(subject)),
+                format!("`when:` requires predicate form `\"{operator}\"?`, not `\"{operator}\"`"),
+            );
+        }
+        ExpressionKind::InfixSpecStatement { subjects, spec, .. } if !spec.predicate => {
+            let symbol = subjects
+                .first()
+                .map(key_for_expression)
+                .unwrap_or_else(|| "when".to_owned());
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(&symbol),
+                "`when:` requires predicate form `\\:...?:/`, not `\\:...:/`".to_owned(),
+            );
+        }
+        _ => {}
+    }
+}
+
+fn simple_when_subject_name(subject: &Expression) -> Option<String> {
+    match &subject.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            simple_when_subject_name(expression)
+        }
+        ExpressionKind::Name(name) | ExpressionKind::InferredName(name) => Some(name.clone()),
+        ExpressionKind::Operator(operator) => Some(operator.text.clone()),
+        ExpressionKind::VariadicSlice(slice) => Some(slice.name.clone()),
+        ExpressionKind::SubsetCall(SubsetCall::One { target, .. })
+        | ExpressionKind::SubsetCall(SubsetCall::Two { target, .. }) => Some(target.clone()),
+        ExpressionKind::IndexedCall(call) => Some(call.target.clone()),
+        _ => None,
+    }
+}
+
 fn validate_when_clause(
     clause: &Clause,
     parameters: &WhenParameters,
@@ -9725,46 +10221,13 @@ fn validate_when_clause(
     event_log: &mut EventLog,
 ) {
     match clause {
-        Clause::Declaration(statement) => validate_when_declaration(
-            statement,
-            parameters,
-            covered_parameters,
-            path,
-            locator,
-            event_log,
-        ),
-        Clause::Expression(expression) => validate_when_expression(
-            expression,
-            parameters,
-            covered_parameters,
-            path,
-            locator,
-            event_log,
-        ),
-        _ => emit_invalid_when_clause_error(path, locator, event_log),
-    }
-}
-
-fn validate_when_declaration(
-    statement: &DeclarationStatement,
-    parameters: &WhenParameters,
-    covered_parameters: &mut HashSet<String>,
-    path: &Path,
-    locator: &mut SourceLocator<'_>,
-    event_log: &mut EventLog,
-) {
-    if statement.expansion.is_some() || statement.definition.is_some() {
-        emit_invalid_when_clause_error(path, locator, event_log);
-        return;
-    }
-
-    match &statement.relation {
-        Some(DeclarationRelation::Is(_))
-        | Some(DeclarationRelation::Spec { .. })
-        | Some(DeclarationRelation::InfixSpec { .. }) => {
-            for subject in declaration_when_subject_names(statement) {
-                validate_when_subject(
-                    &subject,
+        Clause::Declaration(statement) => {
+            emit_forbidden_when_declaration_error(statement, path, locator, event_log);
+        }
+        Clause::AllOf(group) => {
+            for clause in &group.all_of.arguments {
+                validate_when_clause(
+                    clause,
                     parameters,
                     covered_parameters,
                     path,
@@ -9773,23 +10236,29 @@ fn validate_when_declaration(
                 );
             }
         }
-        None => emit_invalid_when_clause_error(path, locator, event_log),
-    }
-}
-
-fn declaration_when_subject_names(statement: &DeclarationStatement) -> Vec<String> {
-    match &statement.subject.kind {
-        IsSubjectKind::Forms(forms) => forms
-            .iter()
-            .map(|form| match form {
-                IsSubjectForm::Form(form) => {
-                    primary_form_name(form).unwrap_or_else(|| key_for_form_or_declaration(form))
-                }
-                IsSubjectForm::PlaceholderForm(form) => key_for_placeholder_form(form),
-                IsSubjectForm::Variadic(variadic) => variadic.name.clone(),
-            })
-            .collect(),
-        IsSubjectKind::Operator(operator) => vec![operator.text.clone()],
+        Clause::Equivalently(group) => {
+            for clause in &group.equivalently.arguments {
+                validate_when_clause(
+                    clause,
+                    parameters,
+                    covered_parameters,
+                    path,
+                    locator,
+                    event_log,
+                );
+            }
+        }
+        Clause::Expression(expression) => validate_when_expression(
+            expression,
+            parameters,
+            covered_parameters,
+            path,
+            locator,
+            event_log,
+        ),
+        _ => {
+            reject_when_declaration_clause(clause, path, locator, event_log);
+        }
     }
 }
 
@@ -9802,25 +10271,9 @@ fn validate_when_expression(
     event_log: &mut EventLog,
 ) {
     match &expression.kind {
-        ExpressionKind::IsType { subject, .. } => validate_when_expression_subject(
-            subject,
-            parameters,
-            covered_parameters,
-            path,
-            locator,
-            event_log,
-        ),
-        ExpressionKind::SpecStatement(statement) => validate_when_expression_subject(
-            &statement.subject,
-            parameters,
-            covered_parameters,
-            path,
-            locator,
-            event_log,
-        ),
-        ExpressionKind::InfixSpecStatement { left, spec, .. } if !spec.predicate => {
-            validate_when_subject(
-                &key_for_expression(left),
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            validate_when_expression(
+                expression,
                 parameters,
                 covered_parameters,
                 path,
@@ -9828,36 +10281,34 @@ fn validate_when_expression(
                 event_log,
             );
         }
-        ExpressionKind::FreshFor { .. } => {}
-        _ => emit_invalid_when_clause_error(path, locator, event_log),
+        ExpressionKind::IsType { .. }
+        | ExpressionKind::SpecStatement(_)
+        | ExpressionKind::SpecStatementExpr { .. } => {
+            reject_when_declaration_expression(expression, path, locator, event_log);
+        }
+        ExpressionKind::InfixSpecStatement { spec, .. } if !spec.predicate => {
+            reject_when_declaration_expression(expression, path, locator, event_log);
+        }
+        ExpressionKind::IsPredicate { subjects, .. }
+        | ExpressionKind::SpecPredicate { subjects, .. }
+        | ExpressionKind::InfixSpecStatement { subjects, .. } => {
+            for subject in subjects {
+                if let Some(name) = simple_when_subject_name(subject) {
+                    validate_when_subject(
+                        &name,
+                        parameters,
+                        covered_parameters,
+                        path,
+                        locator,
+                        event_log,
+                    );
+                }
+            }
+        }
+        // General mathematical statements (`b != 0`, `x > 0`, `x freshFor P`, etc.)
+        // are allowed in `when:` and checked by `assume_when_clauses`.
+        _ => {}
     }
-}
-
-fn validate_when_expression_subject(
-    subject: &Expression,
-    parameters: &WhenParameters,
-    covered_parameters: &mut HashSet<String>,
-    path: &Path,
-    locator: &mut SourceLocator<'_>,
-    event_log: &mut EventLog,
-) {
-    let subject = direct_variadic_slice(subject)
-        .map(|slice| slice.name.clone())
-        .or_else(|| match &subject.kind {
-            ExpressionKind::SubsetCall(SubsetCall::One { target, .. })
-            | ExpressionKind::SubsetCall(SubsetCall::Two { target, .. }) => Some(target.clone()),
-            ExpressionKind::IndexedCall(call) => Some(call.target.clone()),
-            _ => None,
-        })
-        .unwrap_or_else(|| key_for_expression(subject));
-    validate_when_subject(
-        &subject,
-        parameters,
-        covered_parameters,
-        path,
-        locator,
-        event_log,
-    );
 }
 
 fn validate_when_subject(
@@ -9870,6 +10321,10 @@ fn validate_when_subject(
 ) {
     if parameters.allowed.contains(subject) {
         covered_parameters.insert(subject.to_string());
+        return;
+    }
+
+    if parameters.auxiliary.contains(subject) {
         return;
     }
 
@@ -9892,19 +10347,6 @@ fn validate_when_subject(
         format!(
             "`when:` requirement for `{subject}` is not allowed because `{subject}` is not a parameter of this definition"
         ),
-    );
-}
-
-fn emit_invalid_when_clause_error(
-    path: &Path,
-    locator: &mut SourceLocator<'_>,
-    event_log: &mut EventLog,
-) {
-    emit_error(
-        event_log,
-        path,
-        locator.locate_symbol("when"),
-        "`when:` clauses only support `<subject> is <type>` or `<subject> \"op\" <target>` requirements",
     );
 }
 
@@ -9937,8 +10379,8 @@ fn reject_specification_clause(
     locator: &mut SourceLocator<'_>,
     event_log: &mut EventLog,
 ) {
-    const IS_MESSAGE: &str = "An `is` specification introduces a symbol and is only allowed in `exists:`, `given:`, `forAll:`, or `let:`; use the statement form `is?` here";
-    const INFIX_MESSAGE: &str = "An infix specification (`\\:...:/`) introduces a symbol and is only allowed in `exists:`, `given:`, `forAll:`, or `let:`; use the predicate form (`\\:...?:/`) here";
+    const IS_MESSAGE: &str = "An `is` specification introduces a symbol and is only allowed in `exists:`, `given:`, `forAll:`, `forArbitrary:`, or `let:`; use the statement form `is?` here";
+    const INFIX_MESSAGE: &str = "An infix specification (`\\:...:/`) introduces a symbol and is only allowed in `exists:`, `given:`, `forAll:`, `forArbitrary:`, or `let:`; use the predicate form (`\\:...?:/`) here";
 
     let (message, subject) = match clause {
         // The logical combinators are position-transparent: their operands inherit
@@ -9975,9 +10417,13 @@ fn reject_specification_clause(
         }
         Clause::Expression(expression) => match &expression.kind {
             ExpressionKind::IsType { subject, .. } => (IS_MESSAGE, key_for_expression(subject)),
-            ExpressionKind::InfixSpecStatement { left, spec, .. } if !spec.predicate => {
-                (INFIX_MESSAGE, key_for_expression(left))
-            }
+            ExpressionKind::InfixSpecStatement { subjects, spec, .. } if !spec.predicate => (
+                INFIX_MESSAGE,
+                subjects
+                    .first()
+                    .map(key_for_expression)
+                    .unwrap_or_default(),
+            ),
             _ => return,
         },
         // Structured clauses (if/iff/forAll/let/exists/given/piecewise) carry their own
@@ -10128,6 +10574,21 @@ fn check_clause(
         Clause::ForAll(group) => {
             let mut child = context.clone();
             for item in &group.for_all.arguments {
+                assume_binding_or_spec(item, &mut child, path, locator, registry, event_log);
+            }
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
+                    assume_asserted_clause(clause, &mut child, path, locator, registry, event_log);
+                }
+            }
+            reject_specification_clauses(&group.then.arguments, path, locator, event_log);
+            for clause in &group.then.arguments {
+                check_clause(clause, &child, path, locator, registry, event_log);
+            }
+        }
+        Clause::ForArbitrary(group) => {
+            let mut child = context.clone();
+            for item in &group.for_arbitrary.arguments {
                 assume_binding_or_spec(item, &mut child, path, locator, registry, event_log);
             }
             if let Some(where_) = &group.where_ {
@@ -11808,11 +12269,9 @@ fn declare_inferred_parameters_in_type_expression(
                 .iter()
                 .chain(std::iter::once(&function.output))
             {
-                if let FunctionTypeSpecKind::Is(ty) = &spec.kind {
-                    declare_inferred_parameters_in_type_expression(
-                        ty, context, path, locator, registry, event_log,
-                    );
-                }
+                declare_inferred_parameters_in_function_type_spec(
+                    spec, context, path, locator, registry, event_log,
+                );
             }
         }
         TypeExpression::Builtin { .. } | TypeExpression::Parameter { .. } => {}
@@ -11831,9 +12290,15 @@ fn declare_inferred_parameters_in_function_type_spec(
         FunctionTypeSpecKind::Is(ty) => declare_inferred_parameters_in_type_expression(
             ty, context, path, locator, registry, event_log,
         ),
-        FunctionTypeSpecKind::Spec { target, .. } => declare_inferred_parameters_in_expression(
-            target, context, path, locator, registry, event_log,
-        ),
+        FunctionTypeSpecKind::Spec { target, .. } => {
+            if let ExpressionKind::InferredName(name) = &target.kind {
+                declare_bare_inferred_name(name, context, path, locator, event_log);
+            } else {
+                declare_inferred_parameters_in_expression(
+                    target, context, path, locator, registry, event_log,
+                );
+            }
+        }
     }
 }
 
@@ -12125,6 +12590,8 @@ fn assume_declaration_statement(
         declare_is_subject(expansion, context);
     }
     if !established {
+        let prev_inferred = context.allow_inferred_names;
+        context.allow_inferred_names = true;
         if let Some(relation) = &statement.relation {
             check_declaration_relation(relation, context, path, locator, registry, event_log);
         }
@@ -12133,6 +12600,7 @@ fn assume_declaration_statement(
             statement, context, path, locator, registry, event_log,
         );
         check_declaration_definition(statement, context, path, locator, registry, event_log);
+        context.allow_inferred_names = prev_inferred;
     }
     register_declaration_collection_literal(statement, context);
     register_declaration_symbol_binding(statement, context);
@@ -12272,11 +12740,14 @@ fn complete_introduced_declaration_statement(
     event_log: &mut EventLog,
 ) {
     declare_inferred_parameters(statement, context, path, locator, registry, event_log);
+    let prev_inferred = context.allow_inferred_names;
+    context.allow_inferred_names = true;
     if let Some(relation) = &statement.relation {
         check_declaration_relation(relation, context, path, locator, registry, event_log);
     }
     assume_function_declaration_parameter_specs(statement, context, registry);
     check_declaration_definition(statement, context, path, locator, registry, event_log);
+    context.allow_inferred_names = prev_inferred;
     register_declaration_collection_literal(statement, context);
     register_declaration_symbol_binding(statement, context);
     if let Some((left, right)) = declaration_substitution_in_context(statement, context) {
@@ -12649,16 +13120,12 @@ fn collect_mapping_pattern_names(expression: &Expression, names: &mut Vec<String
         | ExpressionKind::IsType {
             subject: expression,
             ..
-        }
-        | ExpressionKind::IsBuiltinPredicate {
-            subject: expression,
-            ..
-        }
-        | ExpressionKind::IsPredicate {
-            subject: expression,
-            ..
         } => collect_mapping_pattern_names(expression, names),
-        ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
+        ExpressionKind::IsPredicate { subjects, .. }
+        | ExpressionKind::SpecPredicate { subjects, .. } => subjects
+            .iter()
+            .all(|subject| collect_mapping_pattern_names(subject, names)),
+        ExpressionKind::SpecStatement(statement) => {
             collect_mapping_pattern_names(&statement.subject, names)
         }
         ExpressionKind::SpecStatementExpr { subject, .. } => {
@@ -12986,13 +13453,25 @@ fn check_expression(
         }
     }
     match &expression.kind {
-        // An inferred parameter is declared into scope by the assume phase
-        // (`declare_inferred_parameters`); by the time the check pass revisits it,
-        // the name is in scope, so it is checked exactly like a plain `Name`. In a
-        // genuinely check-only position it is not in scope and surfaces the usual
-        // "Unrecognized symbol" error.
-        ExpressionKind::Name(name) | ExpressionKind::InferredName(name) => {
+        ExpressionKind::Name(name) => {
             check_name(name, context, path, locator, event_log);
+        }
+        ExpressionKind::Operator(operator) => {
+            check_name(&operator.text, context, path, locator, event_log);
+        }
+        ExpressionKind::InferredName(name) => {
+            if !context.allow_inferred_names {
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(name),
+                    format!(
+                        "Inferred parameter `{name}?` is only allowed in `when:` or binding declarations"
+                    ),
+                );
+            } else {
+                check_name(name, context, path, locator, event_log);
+            }
         }
         ExpressionKind::VariadicSlice(slice) => {
             check_variadic_slice_names(slice, context, path, locator, event_log);
@@ -13175,25 +13654,33 @@ fn check_expression(
             }
             check_expression(right, context, path, locator, registry, event_log);
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            check_expression(left, context, path, locator, registry, event_log);
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
+            for subject in subjects {
+                check_variadic_operand(subject, context, path, locator, registry, event_log);
+            }
             check_inactive_expression_tail(&spec.tail, context, path, locator, registry, event_log);
             let active_spec = active_infix_spec(spec, context);
             for expression in infix_spec_arguments(&active_spec) {
                 check_expression(expression, context, path, locator, registry, event_log);
             }
             check_expression(right, context, path, locator, registry, event_log);
-            if let Some(fact) =
-                fact_from_infix_spec_statement_in_context(left, spec, right, context)
-            {
-                check_spec_fact_supported(
-                    &fact,
-                    context,
-                    path,
-                    locator.locate_reference(&shape_for_infix_spec(&active_spec)),
-                    registry,
-                    event_log,
-                );
+            for subject in subjects {
+                if let Some(fact) =
+                    fact_from_infix_spec_statement_in_context(subject, spec, right, context)
+                {
+                    check_spec_fact_supported(
+                        &fact,
+                        context,
+                        path,
+                        locator.locate_reference(&shape_for_infix_spec(&active_spec)),
+                        registry,
+                        event_log,
+                    );
+                }
             }
         }
         ExpressionKind::Binary {
@@ -13258,29 +13745,31 @@ fn check_expression(
                 );
             }
         }
-        ExpressionKind::SpecPredicate(statement) => {
-            check_variadic_operand(
-                &statement.subject,
-                context,
-                path,
-                locator,
-                registry,
-                event_log,
-            );
-            check_name(&statement.name, context, path, locator, event_log);
-            let fact = TypeFact::Spec {
-                subject: key_for_expression(&statement.subject),
-                operator: statement.operator.clone(),
-                target: statement.name.clone(),
-            };
-            check_spec_fact_supported(
-                &fact,
-                context,
-                path,
-                locator.locate_symbol(&statement.name),
-                registry,
-                event_log,
-            );
+        ExpressionKind::SpecPredicate {
+            subjects,
+            operator,
+            target,
+        } => {
+            for subject in subjects {
+                check_variadic_operand(subject, context, path, locator, registry, event_log);
+            }
+            check_expression(target, context, path, locator, registry, event_log);
+            let target_key = key_for_expression(target);
+            for subject in subjects {
+                let fact = TypeFact::Spec {
+                    subject: key_for_expression(subject),
+                    operator: operator.clone(),
+                    target: target_key.clone(),
+                };
+                check_spec_fact_supported(
+                    &fact,
+                    context,
+                    path,
+                    locator.locate_symbol(&target_key),
+                    registry,
+                    event_log,
+                );
+            }
         }
         ExpressionKind::SpecStatementExpr {
             subject,
@@ -13361,29 +13850,15 @@ fn check_expression(
                 );
             }
         }
-        ExpressionKind::IsPredicate { subject, command }
-        | ExpressionKind::IsNotPredicate { subject, command } => {
-            check_variadic_operand(subject, context, path, locator, registry, event_log);
-            check_command_predicate(command, context, path, locator, registry, event_log);
-        }
-        ExpressionKind::IsBuiltinPredicate { subject, ty } => {
-            check_builtin_type_predicate(
-                subject, ty, false, context, path, locator, registry, event_log,
+        ExpressionKind::IsPredicate { subjects, ty } => {
+            check_is_predicate_expression(
+                subjects, ty, false, context, path, locator, registry, event_log,
             );
         }
-        ExpressionKind::IsNotBuiltinPredicate { subject, ty } => {
-            check_builtin_type_predicate(
-                subject, ty, true, context, path, locator, registry, event_log,
+        ExpressionKind::IsNotPredicate { subjects, ty } => {
+            check_is_predicate_expression(
+                subjects, ty, true, context, path, locator, registry, event_log,
             );
-        }
-        ExpressionKind::IsRefinedPredicate { subject, command }
-        | ExpressionKind::IsNotRefinedPredicate { subject, command } => {
-            check_variadic_operand(subject, context, path, locator, registry, event_log);
-            check_refined_command_expression(command, context, path, locator, registry, event_log);
-            let active_command = active_refined_command_expression(command, context);
-            for expression in refined_command_expression_arguments(&active_command) {
-                check_variadic_operand(expression, context, path, locator, registry, event_log);
-            }
         }
         ExpressionKind::IsType { subject, ty } => {
             check_variadic_operand(subject, context, path, locator, registry, event_log);
@@ -13544,7 +14019,6 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
             }
             collect_defined_symbols_from_using(&group.using, &mut symbols);
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             if let Some(extends) = &group.extends {
                 for entry in &extends.arguments {
                     collect_defined_symbols_from_declaration(&entry.statement, &mut symbols);
@@ -13566,7 +14040,6 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
             collect_defined_symbols_from_declaration(&group.defines.argument, &mut symbols);
             collect_defined_symbols_from_using(&group.using, &mut symbols);
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             if let Some(specifies) = &group.specifies {
                 for entry in &specifies.arguments {
                     collect_defined_symbols_from_is_or_via_item(entry, &mut symbols);
@@ -13584,7 +14057,6 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
             collect_defined_symbols_from_declaration(&group.realizes.argument, &mut symbols);
             collect_defined_symbols_from_using(&group.using, &mut symbols);
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             if let Some(specifies) = &group.specifies {
                 for entry in &specifies.arguments {
                     collect_defined_symbols_from_is_or_via_item(entry, &mut symbols);
@@ -13602,7 +14074,6 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
             collect_defined_symbols_from_declaration(&group.refines.argument, &mut symbols);
             collect_defined_symbols_from_using(&group.using, &mut symbols);
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             if let Some(specifies) = &group.specifies {
                 collect_defined_symbols_from_declaration(&specifies.argument, &mut symbols);
             }
@@ -13613,7 +14084,6 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
             collect_defined_symbols_from_header(&group.heading, &mut symbols);
             collect_defined_symbols_from_using(&group.using, &mut symbols);
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             for clause in &group.that.arguments {
                 collect_defined_symbols_from_clause(clause, &mut symbols);
             }
@@ -13699,7 +14169,6 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
                 }
             }
             collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
-            collect_defined_symbols_from_optional_clauses(&group.where_, &mut symbols);
             if let Some(RelationSpecifies::Statement(clause)) =
                 group.specifies.as_ref().map(|specifies| &specifies.argument)
             {
@@ -14206,6 +14675,19 @@ fn collect_defined_symbols_from_clause(clause: &Clause, symbols: &mut HashSet<St
                 collect_defined_symbols_from_clause(clause, symbols);
             }
         }
+        Clause::ForArbitrary(group) => {
+            for item in &group.for_arbitrary.arguments {
+                collect_defined_symbols_from_binding_or_spec(item, symbols);
+            }
+            if let Some(where_) = &group.where_ {
+                for clause in &where_.arguments {
+                    collect_defined_symbols_from_clause(clause, symbols);
+                }
+            }
+            for clause in &group.then.arguments {
+                collect_defined_symbols_from_clause(clause, symbols);
+            }
+        }
         Clause::Let(group) => {
             for item in &group.let_.arguments {
                 collect_defined_symbols_from_binding_or_spec(item, symbols);
@@ -14395,8 +14877,14 @@ fn collect_defined_symbols_from_expression(
             }
             collect_defined_symbols_from_expression(right, symbols);
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            collect_defined_symbols_from_expression(left, symbols);
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
+            for subject in subjects {
+                collect_defined_symbols_from_expression(subject, symbols);
+            }
             for expr in infix_spec_arguments(spec) {
                 collect_defined_symbols_from_expression(expr, symbols);
             }
@@ -14406,8 +14894,16 @@ fn collect_defined_symbols_from_expression(
             collect_defined_symbols_from_expression(left, symbols);
             collect_defined_symbols_from_expression(right, symbols);
         }
-        ExpressionKind::SpecStatement(stmt) | ExpressionKind::SpecPredicate(stmt) => {
+        ExpressionKind::SpecStatement(stmt) => {
             collect_defined_symbols_from_expression(&stmt.subject, symbols);
+        }
+        ExpressionKind::SpecPredicate {
+            subjects, target, ..
+        } => {
+            for subject in subjects {
+                collect_defined_symbols_from_expression(subject, symbols);
+            }
+            collect_defined_symbols_from_expression(target, symbols);
         }
         ExpressionKind::SpecStatementExpr {
             subject, target, ..
@@ -14434,25 +14930,16 @@ fn collect_defined_symbols_from_expression(
             collect_defined_symbols_from_expression(lhs, symbols);
             collect_defined_symbols_from_expression(rhs, symbols);
         }
-        ExpressionKind::IsPredicate { subject, command }
-        | ExpressionKind::IsNotPredicate { subject, command } => {
-            collect_defined_symbols_from_expression(subject, symbols);
-            for expr in command_expression_arguments(command) {
-                collect_defined_symbols_from_expression(expr, symbols);
+        ExpressionKind::IsPredicate { subjects, ty }
+        | ExpressionKind::IsNotPredicate { subjects, ty } => {
+            for subject in subjects {
+                collect_defined_symbols_from_expression(subject, symbols);
             }
-        }
-        ExpressionKind::IsBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsNotBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsType { subject, ty } => {
-            collect_defined_symbols_from_expression(subject, symbols);
             collect_defined_symbols_from_type(ty, symbols);
         }
-        ExpressionKind::IsRefinedPredicate { subject, command }
-        | ExpressionKind::IsNotRefinedPredicate { subject, command } => {
+        ExpressionKind::IsType { subject, ty } => {
             collect_defined_symbols_from_expression(subject, symbols);
-            for expr in refined_command_expression_arguments(command) {
-                collect_defined_symbols_from_expression(expr, symbols);
-            }
+            collect_defined_symbols_from_type(ty, symbols);
         }
         ExpressionKind::Coercion { ty, value } => {
             collect_defined_symbols_from_type(ty, symbols);
@@ -14470,6 +14957,7 @@ fn collect_defined_symbols_from_expression(
             collect_defined_symbols_from_expression(target, symbols);
         }
         ExpressionKind::Name(_)
+        | ExpressionKind::Operator(_)
         | ExpressionKind::VariadicSlice(_)
         | ExpressionKind::SubsetCall(_) => {}
     }
@@ -15091,38 +15579,21 @@ fn expand_local_aliases_inner(
                 }),
             )
         }
-        ExpressionKind::SpecPredicate(stmt) => {
-            let subject = Box::new(expand_local_aliases_inner(
-                &stmt.subject,
-                context,
-                active,
-                dropped,
-            ));
-            let name = if !context.has_name(&stmt.name)
-                && let Some((key, alias)) = find_local_name_alias(&stmt.name, context)
-                && !active.contains(&key)
-            {
-                active.push(key);
-                let target =
-                    expand_local_aliases_inner(&alias.expression, context, active, dropped);
-                active.pop();
-                match target.kind {
-                    ExpressionKind::Name(target_name) => target_name,
-                    _ => stmt.name.clone(),
-                }
-            } else {
-                stmt.name.clone()
-            };
-            Expression::new(
-                expression.span,
-                ExpressionKind::SpecPredicate(SpecStatement {
-                    span: stmt.span,
-                    subject,
-                    operator: stmt.operator.clone(),
-                    name,
-                }),
-            )
-        }
+        ExpressionKind::SpecPredicate {
+            subjects,
+            operator,
+            target,
+        } => Expression::new(
+            expression.span,
+            ExpressionKind::SpecPredicate {
+                subjects: subjects
+                    .iter()
+                    .map(|subject| expand_local_aliases_inner(subject, context, active, dropped))
+                    .collect(),
+                operator: operator.clone(),
+                target: Box::new(expand_local_aliases_inner(target, context, active, dropped)),
+            },
+        ),
         ExpressionKind::SpecStatementExpr {
             subject,
             operator,
@@ -15135,7 +15606,11 @@ fn expand_local_aliases_inner(
                 target: Box::new(expand_local_aliases_inner(target, context, active, dropped)),
             },
         ),
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
             let mut expanded_spec = spec.clone();
             for group in &mut expanded_spec.head_args {
                 for expr in &mut group.expressions {
@@ -15152,7 +15627,10 @@ fn expand_local_aliases_inner(
             Expression::new(
                 expression.span,
                 ExpressionKind::InfixSpecStatement {
-                    left: Box::new(expand_local_aliases_inner(left, context, active, dropped)),
+                    subjects: subjects
+                        .iter()
+                        .map(|subject| expand_local_aliases_inner(subject, context, active, dropped))
+                        .collect(),
                     spec: expanded_spec,
                     right: Box::new(expand_local_aliases_inner(right, context, active, dropped)),
                 },
@@ -15197,96 +15675,24 @@ fn expand_local_aliases_inner(
                 },
             )
         }
-        ExpressionKind::IsPredicate { subject, command } => {
-            let expanded_subject =
-                Box::new(expand_local_aliases_inner(subject, context, active, dropped));
-            let expanded_command =
-                expand_local_aliases_in_command_expression(command, context, active, dropped);
-            if let Some((key, params, actuals, alias)) =
-                find_local_command_alias(&expanded_command, context)
-                && !active.contains(&key)
-            {
-                let substituted =
-                    substitute_alias_body(&alias.expression, &params, &actuals, dropped);
-                active.push(key);
-                let expanded = expand_local_aliases_inner(&substituted, context, active, dropped);
-                active.pop();
-                if let ExpressionKind::Command(target_cmd) = expanded.kind {
-                    return Expression::new(
-                        expression.span,
-                        ExpressionKind::IsPredicate {
-                            subject: expanded_subject,
-                            command: target_cmd,
-                        },
-                    );
-                }
-            }
-            Expression::new(
-                expression.span,
-                ExpressionKind::IsPredicate {
-                    subject: expanded_subject,
-                    command: expanded_command,
-                },
-            )
-        }
-        ExpressionKind::IsNotPredicate { subject, command } => {
-            let expanded_subject =
-                Box::new(expand_local_aliases_inner(subject, context, active, dropped));
-            let expanded_command =
-                expand_local_aliases_in_command_expression(command, context, active, dropped);
-            if let Some((key, params, actuals, alias)) =
-                find_local_command_alias(&expanded_command, context)
-                && !active.contains(&key)
-            {
-                let substituted =
-                    substitute_alias_body(&alias.expression, &params, &actuals, dropped);
-                active.push(key);
-                let expanded = expand_local_aliases_inner(&substituted, context, active, dropped);
-                active.pop();
-                if let ExpressionKind::Command(target_cmd) = expanded.kind {
-                    return Expression::new(
-                        expression.span,
-                        ExpressionKind::IsNotPredicate {
-                            subject: expanded_subject,
-                            command: target_cmd,
-                        },
-                    );
-                }
-            }
-            Expression::new(
-                expression.span,
-                ExpressionKind::IsNotPredicate {
-                    subject: expanded_subject,
-                    command: expanded_command,
-                },
-            )
-        }
-        ExpressionKind::IsBuiltinPredicate { subject, ty } => Expression::new(
+        ExpressionKind::IsPredicate { subjects, ty } => Expression::new(
             expression.span,
-            ExpressionKind::IsBuiltinPredicate {
-                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
+            ExpressionKind::IsPredicate {
+                subjects: subjects
+                    .iter()
+                    .map(|subject| expand_local_aliases_inner(subject, context, active, dropped))
+                    .collect(),
                 ty: expand_local_aliases_in_type_inner(ty, context, active, dropped),
             },
         ),
-        ExpressionKind::IsNotBuiltinPredicate { subject, ty } => Expression::new(
+        ExpressionKind::IsNotPredicate { subjects, ty } => Expression::new(
             expression.span,
-            ExpressionKind::IsNotBuiltinPredicate {
-                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
+            ExpressionKind::IsNotPredicate {
+                subjects: subjects
+                    .iter()
+                    .map(|subject| expand_local_aliases_inner(subject, context, active, dropped))
+                    .collect(),
                 ty: expand_local_aliases_in_type_inner(ty, context, active, dropped),
-            },
-        ),
-        ExpressionKind::IsRefinedPredicate { subject, command } => Expression::new(
-            expression.span,
-            ExpressionKind::IsRefinedPredicate {
-                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
-                command: expand_local_aliases_in_refined_command(command, context, active, dropped),
-            },
-        ),
-        ExpressionKind::IsNotRefinedPredicate { subject, command } => Expression::new(
-            expression.span,
-            ExpressionKind::IsNotRefinedPredicate {
-                subject: Box::new(expand_local_aliases_inner(subject, context, active, dropped)),
-                command: expand_local_aliases_in_refined_command(command, context, active, dropped),
             },
         ),
         ExpressionKind::IsType { subject, ty } => Expression::new(
@@ -15342,7 +15748,8 @@ fn expand_local_aliases_inner(
             }
             Expression::new(expression.span, ExpressionKind::BuiltinCommand(result))
         }
-        ExpressionKind::InferredName(_)
+        ExpressionKind::Operator(_)
+        | ExpressionKind::InferredName(_)
         | ExpressionKind::VariadicSlice(_)
         | ExpressionKind::SubsetCall(_) => expression.clone(),
     }
@@ -16012,6 +16419,7 @@ fn context_with_spec_reductions(
 fn add_cast_expression_facts(expression: &Expression, context: &mut TypeContext) {
     match &expression.kind {
         ExpressionKind::Name(_)
+        | ExpressionKind::Operator(_)
         | ExpressionKind::InferredName(_)
         | ExpressionKind::VariadicSlice(_)
         | ExpressionKind::SubsetCall(_) => {}
@@ -16081,8 +16489,14 @@ fn add_cast_expression_facts(expression: &Expression, context: &mut TypeContext)
             }
             add_cast_expression_facts(right, context);
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            add_cast_expression_facts(left, context);
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
+            for subject in subjects {
+                add_cast_expression_facts(subject, context);
+            }
             for expression in infix_spec_arguments(spec) {
                 add_cast_expression_facts(expression, context);
             }
@@ -16092,8 +16506,16 @@ fn add_cast_expression_facts(expression: &Expression, context: &mut TypeContext)
             add_cast_expression_facts(left, context);
             add_cast_expression_facts(right, context);
         }
-        ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
+        ExpressionKind::SpecStatement(statement) => {
             add_cast_expression_facts(&statement.subject, context);
+        }
+        ExpressionKind::SpecPredicate {
+            subjects, target, ..
+        } => {
+            for subject in subjects {
+                add_cast_expression_facts(subject, context);
+            }
+            add_cast_expression_facts(target, context);
         }
         ExpressionKind::SpecStatementExpr {
             subject, target, ..
@@ -16113,26 +16535,16 @@ fn add_cast_expression_facts(expression: &Expression, context: &mut TypeContext)
             add_cast_expression_facts(lhs, context);
             add_cast_expression_facts(rhs, context);
         }
-        ExpressionKind::IsPredicate { subject, command }
-        | ExpressionKind::IsNotPredicate { subject, command } => {
-            add_cast_expression_facts(subject, context);
-            add_command_context_cast_facts(command.context.as_ref(), context);
-            for expression in command_expression_arguments(command) {
-                add_cast_expression_facts(expression, context);
+        ExpressionKind::IsPredicate { subjects, ty }
+        | ExpressionKind::IsNotPredicate { subjects, ty } => {
+            for subject in subjects {
+                add_cast_expression_facts(subject, context);
             }
-        }
-        ExpressionKind::IsBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsNotBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsType { subject, ty } => {
-            add_cast_expression_facts(subject, context);
             add_cast_type_expression_facts(ty, context);
         }
-        ExpressionKind::IsRefinedPredicate { subject, command }
-        | ExpressionKind::IsNotRefinedPredicate { subject, command } => {
+        ExpressionKind::IsType { subject, ty } => {
             add_cast_expression_facts(subject, context);
-            for expression in refined_command_expression_arguments(command) {
-                add_cast_expression_facts(expression, context);
-            }
+            add_cast_type_expression_facts(ty, context);
         }
         ExpressionKind::Coercion { ty, value, .. } => {
             add_cast_expression_facts(value, context);
@@ -16413,6 +16825,52 @@ fn check_set_predicate(
             }
             let value_key = context.reduce_value_for_in_key(&key_for_expression(value));
             context.add_substitution(target_key, value_key);
+        }
+    }
+}
+
+fn check_is_predicate_expression(
+    subjects: &[Expression],
+    ty: &TypeExpression,
+    negated: bool,
+    context: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    match ty {
+        TypeExpression::Builtin { .. } => {
+            for subject in subjects {
+                check_builtin_type_predicate(
+                    subject, ty, negated, context, path, locator, registry, event_log,
+                );
+            }
+        }
+        TypeExpression::Command(command) => {
+            for subject in subjects {
+                check_variadic_operand(subject, context, path, locator, registry, event_log);
+            }
+            check_command_predicate(command, context, path, locator, registry, event_log);
+        }
+        TypeExpression::RefinedCommand(command) => {
+            for subject in subjects {
+                check_variadic_operand(subject, context, path, locator, registry, event_log);
+            }
+            check_refined_command_expression(command, context, path, locator, registry, event_log);
+            let active_command = active_refined_command_expression(command, context);
+            for expression in refined_command_expression_arguments(&active_command) {
+                check_variadic_operand(expression, context, path, locator, registry, event_log);
+            }
+        }
+        TypeExpression::Function(_)
+        | TypeExpression::Tuple(_)
+        | TypeExpression::Set(_)
+        | TypeExpression::Parameter { .. } => {
+            for subject in subjects {
+                check_variadic_operand(subject, context, path, locator, registry, event_log);
+            }
+            check_type_expression(ty, context, path, locator, registry, event_log);
         }
     }
 }
@@ -19288,6 +19746,7 @@ fn expression_names_are_defined(expression: &Expression, context: &TypeContext) 
 fn collect_defined_expression_names(expression: &Expression, names: &mut Vec<String>) {
     match &expression.kind {
         ExpressionKind::Name(name) | ExpressionKind::InferredName(name) => names.push(name.clone()),
+        ExpressionKind::Operator(operator) => names.push(operator.text.clone()),
         ExpressionKind::VariadicSlice(slice) => {
             names.push(slice.name.clone());
             names.extend(variadic_slice_referenced_names(slice));
@@ -19386,8 +19845,14 @@ fn collect_defined_expression_names(expression: &Expression, names: &mut Vec<Str
             }
             collect_defined_expression_names(right, names);
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            collect_defined_expression_names(left, names);
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
+            for subject in subjects {
+                collect_defined_expression_names(subject, names);
+            }
             for expression in infix_spec_arguments(spec) {
                 collect_defined_expression_names(expression, names);
             }
@@ -19397,9 +19862,17 @@ fn collect_defined_expression_names(expression: &Expression, names: &mut Vec<Str
             collect_defined_expression_names(left, names);
             collect_defined_expression_names(right, names);
         }
-        ExpressionKind::SpecStatement(statement) | ExpressionKind::SpecPredicate(statement) => {
+        ExpressionKind::SpecStatement(statement) => {
             collect_defined_expression_names(&statement.subject, names);
             names.push(statement.name.clone());
+        }
+        ExpressionKind::SpecPredicate {
+            subjects, target, ..
+        } => {
+            for subject in subjects {
+                collect_defined_expression_names(subject, names);
+            }
+            collect_defined_expression_names(target, names);
         }
         ExpressionKind::SpecStatementExpr {
             subject, target, ..
@@ -19430,24 +19903,12 @@ fn collect_defined_expression_names(expression: &Expression, names: &mut Vec<Str
             collect_defined_expression_names(symbol, names);
             collect_defined_expression_names(target, names);
         }
-        ExpressionKind::IsPredicate { subject, command }
-        | ExpressionKind::IsNotPredicate { subject, command } => {
-            collect_defined_expression_names(subject, names);
-            for expression in command_expression_arguments(command) {
-                collect_defined_expression_names(expression, names);
+        ExpressionKind::IsPredicate { subjects, ty }
+        | ExpressionKind::IsNotPredicate { subjects, ty } => {
+            for subject in subjects {
+                collect_defined_expression_names(subject, names);
             }
-        }
-        ExpressionKind::IsBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsNotBuiltinPredicate { subject, ty } => {
-            collect_defined_expression_names(subject, names);
             collect_defined_type_expression_names(ty, names);
-        }
-        ExpressionKind::IsRefinedPredicate { subject, command }
-        | ExpressionKind::IsNotRefinedPredicate { subject, command } => {
-            collect_defined_expression_names(subject, names);
-            for expression in refined_command_expression_arguments(command) {
-                collect_defined_expression_names(expression, names);
-            }
         }
         ExpressionKind::IsType { subject, ty } => {
             collect_defined_expression_names(subject, names);
@@ -26324,25 +26785,31 @@ fn assume_fact_expression(
             check_expression(collection, context, path, locator, registry, event_log);
             register_expression_collection_literal(collection, context);
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } if !spec.predicate => {
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } if !spec.predicate => {
             check_inactive_expression_tail(&spec.tail, context, path, locator, registry, event_log);
             let active_spec = active_infix_spec(spec, context);
             for expression in infix_spec_arguments(&active_spec) {
                 check_expression(expression, context, path, locator, registry, event_log);
             }
             check_expression(right, context, path, locator, registry, event_log);
-            declare_names_from_expression(left, context);
-            if let Some(fact) =
-                fact_from_infix_spec_statement_in_context(left, spec, right, context)
-            {
-                check_spec_fact_supported(
-                    &fact,
-                    context,
-                    path,
-                    locator.locate_reference(&shape_for_infix_spec(&active_spec)),
-                    registry,
-                    event_log,
-                );
+            for subject in subjects {
+                declare_names_from_expression(subject, context);
+                if let Some(fact) =
+                    fact_from_infix_spec_statement_in_context(subject, spec, right, context)
+                {
+                    check_spec_fact_supported(
+                        &fact,
+                        context,
+                        path,
+                        locator.locate_reference(&shape_for_infix_spec(&active_spec)),
+                        registry,
+                        event_log,
+                    );
+                }
             }
         }
         _ => check_expression(expression, context, path, locator, registry, event_log),
@@ -26358,6 +26825,38 @@ fn register_variadic_slice_index_types(
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
+    if let Some(dimensions) = &slice.dimensions {
+        for axis in [&dimensions.rows, &dimensions.columns] {
+            if let VariadicSliceAxis::Range { start, index, end } = axis {
+                let specification = if start == "0" {
+                    registry
+                        .numeric_specifications
+                        .zero_or_positive_int
+                        .as_ref()
+                } else {
+                    registry.numeric_specifications.positive_int.as_ref()
+                };
+                if let Some(specification) = specification.cloned() {
+                    context
+                        .variadic_index_types
+                        .insert(slice.name.clone(), specification.clone());
+                    if let Some(index) = index {
+                        context.add_fact(TypeFact::Is {
+                            subject: index.clone(),
+                            ty: specification.ty.clone(),
+                            signature: specification.signature.clone(),
+                        });
+                    }
+                    context.add_fact(TypeFact::Is {
+                        subject: end.clone(),
+                        ty: specification.ty.clone(),
+                        signature: specification.signature.clone(),
+                    });
+                }
+            }
+        }
+        return;
+    }
     let start = slice.start.as_deref().unwrap_or("1");
     let specification = if start == "0" {
         registry
@@ -26547,6 +27046,7 @@ fn declare_names_from_expression(expression: &Expression, context: &mut TypeCont
         ExpressionKind::Name(name) | ExpressionKind::InferredName(name) => {
             context.declare_name(name.clone())
         }
+        ExpressionKind::Operator(operator) => context.declare_name(operator.text.clone()),
         ExpressionKind::VariadicSlice(slice) => {
             context.declare_name(slice.name.clone());
             for name in variadic_slice_referenced_names(slice) {
@@ -26639,8 +27139,14 @@ fn declare_names_from_expression(expression: &Expression, context: &mut TypeCont
             }
             declare_names_from_expression(right, context);
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            declare_names_from_expression(left, context);
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
+            for subject in subjects {
+                declare_names_from_expression(subject, context);
+            }
             let active_spec = active_infix_spec(spec, context);
             for expression in infix_spec_arguments(&active_spec) {
                 declare_names_from_expression(expression, context);
@@ -26655,9 +27161,13 @@ fn declare_names_from_expression(expression: &Expression, context: &mut TypeCont
             declare_names_from_expression(&statement.subject, context);
             context.declare_name(statement.name.clone());
         }
-        ExpressionKind::SpecPredicate(statement) => {
-            declare_names_from_expression(&statement.subject, context);
-            context.declare_name(statement.name.clone());
+        ExpressionKind::SpecPredicate {
+            subjects, target, ..
+        } => {
+            for subject in subjects {
+                declare_names_from_expression(subject, context);
+            }
+            declare_names_from_expression(target, context);
         }
         ExpressionKind::SpecStatementExpr {
             subject, target, ..
@@ -26688,26 +27198,12 @@ fn declare_names_from_expression(expression: &Expression, context: &mut TypeCont
             declare_names_from_expression(symbol, context);
             declare_names_from_expression(target, context);
         }
-        ExpressionKind::IsPredicate { subject, command }
-        | ExpressionKind::IsNotPredicate { subject, command } => {
-            declare_names_from_expression(subject, context);
-            let active_command = active_command_expression(command, context);
-            for expression in command_expression_arguments(&active_command) {
-                declare_names_from_expression(expression, context);
+        ExpressionKind::IsPredicate { subjects, ty }
+        | ExpressionKind::IsNotPredicate { subjects, ty } => {
+            for subject in subjects {
+                declare_names_from_expression(subject, context);
             }
-        }
-        ExpressionKind::IsBuiltinPredicate { subject, ty }
-        | ExpressionKind::IsNotBuiltinPredicate { subject, ty } => {
-            declare_names_from_expression(subject, context);
             declare_names_from_type_expression(ty, context);
-        }
-        ExpressionKind::IsRefinedPredicate { subject, command }
-        | ExpressionKind::IsNotRefinedPredicate { subject, command } => {
-            declare_names_from_expression(subject, context);
-            let active_command = active_refined_command_expression(command, context);
-            for expression in refined_command_expression_arguments(&active_command) {
-                declare_names_from_expression(expression, context);
-            }
         }
         ExpressionKind::IsType { subject, ty } => {
             declare_names_from_expression(subject, context);
@@ -26887,13 +27383,15 @@ pub(super) fn substitute_expression(
             command: substitute_infix_command(command, substitutions),
             right: boxed(right),
         },
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            ExpressionKind::InfixSpecStatement {
-                left: boxed(left),
-                spec: substitute_infix_spec(spec, substitutions),
-                right: boxed(right),
-            }
-        }
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => ExpressionKind::InfixSpecStatement {
+            subjects: subjects.iter().map(sub).collect(),
+            spec: substitute_infix_spec(spec, substitutions),
+            right: boxed(right),
+        },
         ExpressionKind::Prefix {
             operator,
             expression,
@@ -26935,21 +27433,15 @@ pub(super) fn substitute_expression(
                 })
             }
         }
-        ExpressionKind::SpecPredicate(statement) => {
-            let name = match substitutions.get(&statement.name) {
-                Some(Expression {
-                    kind: ExpressionKind::Name(new_name),
-                    ..
-                }) => new_name.clone(),
-                _ => statement.name.clone(),
-            };
-            ExpressionKind::SpecPredicate(SpecStatement {
-                span: statement.span,
-                subject: boxed(&statement.subject),
-                operator: statement.operator.clone(),
-                name,
-            })
-        }
+        ExpressionKind::SpecPredicate {
+            subjects,
+            operator,
+            target,
+        } => ExpressionKind::SpecPredicate {
+            subjects: subjects.iter().map(sub).collect(),
+            operator: operator.clone(),
+            target: boxed(target),
+        },
         ExpressionKind::SpecStatementExpr {
             subject,
             operator,
@@ -26987,40 +27479,18 @@ pub(super) fn substitute_expression(
                 rhs: Box::new(substitute_expression(rhs, &rhs_substitutions)),
             }
         }
-        ExpressionKind::IsPredicate { subject, command } => ExpressionKind::IsPredicate {
-            subject: boxed(subject),
-            command: substitute_command_expression(command, substitutions),
+        ExpressionKind::IsPredicate { subjects, ty } => ExpressionKind::IsPredicate {
+            subjects: subjects.iter().map(sub).collect(),
+            ty: substitute_type_expression(ty, substitutions),
         },
-        ExpressionKind::IsNotPredicate { subject, command } => ExpressionKind::IsNotPredicate {
-            subject: boxed(subject),
-            command: substitute_command_expression(command, substitutions),
+        ExpressionKind::IsNotPredicate { subjects, ty } => ExpressionKind::IsNotPredicate {
+            subjects: subjects.iter().map(sub).collect(),
+            ty: substitute_type_expression(ty, substitutions),
         },
-        ExpressionKind::IsRefinedPredicate { subject, command } => {
-            ExpressionKind::IsRefinedPredicate {
-                subject: boxed(subject),
-                command: substitute_refined_command_expression(command, substitutions),
-            }
-        }
-        ExpressionKind::IsNotRefinedPredicate { subject, command } => {
-            ExpressionKind::IsNotRefinedPredicate {
-                subject: boxed(subject),
-                command: substitute_refined_command_expression(command, substitutions),
-            }
-        }
         ExpressionKind::IsType { subject, ty } => ExpressionKind::IsType {
             subject: boxed(subject),
             ty: substitute_type_expression(ty, substitutions),
         },
-        ExpressionKind::IsBuiltinPredicate { subject, ty } => ExpressionKind::IsBuiltinPredicate {
-            subject: boxed(subject),
-            ty: substitute_type_expression(ty, substitutions),
-        },
-        ExpressionKind::IsNotBuiltinPredicate { subject, ty } => {
-            ExpressionKind::IsNotBuiltinPredicate {
-                subject: boxed(subject),
-                ty: substitute_type_expression(ty, substitutions),
-            }
-        }
         ExpressionKind::Coercion { value, ty } => ExpressionKind::Coercion {
             value: boxed(value),
             ty: substitute_type_expression(ty, substitutions),
@@ -27256,6 +27726,9 @@ fn substitute_type_expression(
         TypeExpression::Command(command) => {
             TypeExpression::Command(substitute_command_expression(command, substitutions))
         }
+        TypeExpression::RefinedCommand(command) => TypeExpression::RefinedCommand(
+            substitute_refined_command_expression(command, substitutions),
+        ),
         TypeExpression::Tuple(tuple) => TypeExpression::Tuple(TupleType {
             span: tuple.span,
             elements: tuple
@@ -28251,8 +28724,12 @@ fn fact_from_expression(expression: &Expression) -> Option<TypeFact> {
             target: key_for_expression(target),
         }),
         ExpressionKind::Satisfies { subject, spec } => fact_from_satisfies(subject, spec),
-        ExpressionKind::InfixSpecStatement { left, spec, right } if !spec.predicate => {
-            fact_from_infix_spec_statement(left, spec, right)
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } if !spec.predicate && subjects.len() == 1 => {
+            fact_from_infix_spec_statement(&subjects[0], spec, right)
         }
         ExpressionKind::MemberOf {
             subject,
@@ -28261,8 +28738,11 @@ fn fact_from_expression(expression: &Expression) -> Option<TypeFact> {
             subject: key_for_expression(subject),
             collection: key_for_expression(collection),
         }),
-        ExpressionKind::IsRefinedPredicate { subject, command } => Some(refined_fact_from_command(
-            key_for_expression(subject),
+        ExpressionKind::IsPredicate {
+            subjects,
+            ty: TypeExpression::RefinedCommand(command),
+        } if subjects.len() == 1 => Some(refined_fact_from_command(
+            key_for_expression(&subjects[0]),
             command,
         )),
         ExpressionKind::Coercion {
@@ -28348,8 +28828,12 @@ fn fact_from_expression_in_context(
         ExpressionKind::Satisfies { subject, spec } => {
             fact_from_satisfies(subject, spec).map(|fact| context.normalize_fact(&fact))
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } if !spec.predicate => {
-            fact_from_infix_spec_statement_in_context(left, spec, right, context)
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } if !spec.predicate && subjects.len() == 1 => {
+            fact_from_infix_spec_statement_in_context(&subjects[0], spec, right, context)
         }
         ExpressionKind::MemberOf {
             subject,
@@ -28358,10 +28842,13 @@ fn fact_from_expression_in_context(
             subject: context.normalize_key(&key_for_expression(subject)),
             collection: context.normalize_key(&key_for_expression(collection)),
         }),
-        ExpressionKind::IsRefinedPredicate { subject, command } => {
+        ExpressionKind::IsPredicate {
+            subjects,
+            ty: TypeExpression::RefinedCommand(command),
+        } if subjects.len() == 1 => {
             let active_command = active_refined_command_expression(command, context);
             Some(refined_fact_from_command(
-                key_for_expression(subject),
+                key_for_expression(&subjects[0]),
                 &active_command,
             ))
         }
@@ -29202,6 +29689,7 @@ fn key_for_type_expression_in_context(
 fn key_for_expression(expression: &Expression) -> String {
     match &expression.kind {
         ExpressionKind::Name(name) | ExpressionKind::InferredName(name) => unstropped_name(name),
+        ExpressionKind::Operator(operator) => operator.text.clone(),
         ExpressionKind::VariadicSlice(slice) => key_for_variadic_slice(slice),
         ExpressionKind::VariadicAssignment { target, value } => format!(
             "{} := {}",
@@ -29302,9 +29790,17 @@ fn key_for_expression(expression: &Expression) -> String {
             key_for_infix_command(command),
             key_for_expression(right)
         ),
-        ExpressionKind::InfixSpecStatement { left, spec, right } => format!(
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => format!(
             "{}{}{}",
-            key_for_expression(left),
+            subjects
+                .iter()
+                .map(key_for_expression)
+                .collect::<Vec<_>>()
+                .join(", "),
             key_for_infix_spec(spec),
             key_for_expression(right)
         ),
@@ -29378,47 +29874,41 @@ fn key_for_expression(expression: &Expression) -> String {
             key_for_expression(symbol),
             key_for_expression(target)
         ),
-        ExpressionKind::SpecPredicate(statement) => format!(
+        ExpressionKind::SpecPredicate {
+            subjects,
+            operator,
+            target,
+        } => format!(
             "{}\"{}\"?{}",
-            key_for_expression(&statement.subject),
-            statement.operator,
-            statement.name
+            subjects
+                .iter()
+                .map(key_for_expression)
+                .collect::<Vec<_>>()
+                .join(", "),
+            operator,
+            key_for_expression(target)
         ),
-        ExpressionKind::IsPredicate { subject, command } => {
-            format!(
-                "{} is? {}",
-                key_for_expression(subject),
-                key_for_command_expression(command)
-            )
-        }
-        ExpressionKind::IsNotPredicate { subject, command } => format!(
-            "{} is_not? {}",
-            key_for_expression(subject),
-            key_for_command_expression(command)
-        ),
-        ExpressionKind::IsBuiltinPredicate { subject, ty } => format!(
+        ExpressionKind::IsPredicate { subjects, ty } => format!(
             "{} is? {}",
-            key_for_expression(subject),
+            subjects
+                .iter()
+                .map(key_for_expression)
+                .collect::<Vec<_>>()
+                .join(", "),
             key_for_type_expression(ty)
                 .map(|(key, _)| key)
                 .unwrap_or_else(|| key_for_non_command_type_expression(ty))
         ),
-        ExpressionKind::IsNotBuiltinPredicate { subject, ty } => format!(
+        ExpressionKind::IsNotPredicate { subjects, ty } => format!(
             "{} is_not? {}",
-            key_for_expression(subject),
+            subjects
+                .iter()
+                .map(key_for_expression)
+                .collect::<Vec<_>>()
+                .join(", "),
             key_for_type_expression(ty)
                 .map(|(key, _)| key)
                 .unwrap_or_else(|| key_for_non_command_type_expression(ty))
-        ),
-        ExpressionKind::IsRefinedPredicate { subject, command } => format!(
-            "{} is? {}",
-            key_for_expression(subject),
-            key_for_refined_command_expression(command)
-        ),
-        ExpressionKind::IsNotRefinedPredicate { subject, command } => format!(
-            "{} is_not? {}",
-            key_for_expression(subject),
-            key_for_refined_command_expression(command)
         ),
         ExpressionKind::IsType { subject, ty } => format!(
             "{} is {}",
@@ -30513,6 +31003,14 @@ fn infix_header_forms(command: &InfixCommandHeader) -> Vec<&FormOrDeclaration> {
 
 fn infix_spec_header_forms(spec: &InfixSpecHeader) -> Vec<&FormOrDeclaration> {
     std::iter::once(&spec.left)
+        .chain(
+            spec.refinement
+                .iter()
+                .flat_map(|refinement| refinement.parts.iter())
+                .flat_map(|part| part.tail.iter())
+                .flat_map(|tail| tail.args.iter())
+                .flat_map(|args| args.forms.iter()),
+        )
         .chain(spec.head_args.iter().flat_map(|args| args.forms.iter()))
         .chain(
             spec.tail
@@ -30526,9 +31024,17 @@ fn infix_spec_header_forms(spec: &InfixSpecHeader) -> Vec<&FormOrDeclaration> {
 
 fn refined_header_forms(command: &RefinedCommandHeader) -> Vec<&FormOrDeclaration> {
     command
-        .head_args
+        .parts
         .iter()
+        .flat_map(|part| part.tail.iter())
+        .flat_map(|tail| tail.args.iter())
         .flat_map(|args| args.forms.iter())
+        .chain(
+            command
+                .head_args
+                .iter()
+                .flat_map(|args| args.forms.iter()),
+        )
         .chain(
             command
                 .tail

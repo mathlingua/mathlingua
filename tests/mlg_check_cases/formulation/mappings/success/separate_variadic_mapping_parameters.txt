@@ -9,7 +9,7 @@ Appendix:
 
 [P \.and./ Q]
 States:
-when: P, Q is \\statement
+when: P, Q is? \\statement
 that:
 . allOf:
   . P

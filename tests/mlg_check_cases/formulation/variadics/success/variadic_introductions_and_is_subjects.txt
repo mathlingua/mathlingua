@@ -27,34 +27,34 @@ Specify:
 
 [\mul{x, y}]
 Defines: z is \natural
-when: x, y is \natural
+when: x, y is? \natural
 Appendix:
 . called: "multiply"
 
 [\needs.set{S}]
 States:
-when: S is \set
+when: S is? \set
 that: S = S
 Appendix:
 . called: "needs set $S?$"
 
 [\needs.natural{n}]
 States:
-when: n is \natural
+when: n is? \natural
 that: n = n
 Appendix:
 . called: "needs natural $n?$"
 
 [\needs.whole{w}]
 States:
-when: w is \whole
+when: w is? \whole
 that: w = w
 Appendix:
 . called: "needs whole $w?$"
 
 [P \.and./ Q]
 States:
-when: P, Q is \\statement
+when: P, Q is? \\statement
 that:
 . allOf:
   . P

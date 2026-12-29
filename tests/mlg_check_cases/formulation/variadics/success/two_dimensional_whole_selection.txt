@@ -9,7 +9,7 @@ Appendix:
 
 [\matrix:of{x[(i_, j_) := (1,1)...(m,n)]}]
 Defines: X is \matrix
-when: x[..., ...] is \\statement
+when: x[..., ...] is? \\statement
 Appendix:
 . called: "matrix of"
 

@@ -535,8 +535,28 @@ pub(in crate::frontend::structural::parser) fn parse_required_clauses(
     label: &str,
     tracker: &mut EventLog,
 ) -> Option<OneOrMore<Clause>> {
+    parse_required_clauses_with_options(section, label, false, tracker)
+}
+
+/// Parses one or more required clauses from a top-level body/assertion section
+/// (`expresses:`, `satisfies:`, `that:`, or top-level `then:`), where direct
+/// child `forArbitrary:` clauses are permitted.
+pub(in crate::frontend::structural::parser) fn parse_required_body_clauses(
+    section: &ProtoSection,
+    label: &str,
+    tracker: &mut EventLog,
+) -> Option<OneOrMore<Clause>> {
+    parse_required_clauses_with_options(section, label, true, tracker)
+}
+
+fn parse_required_clauses_with_options(
+    section: &ProtoSection,
+    label: &str,
+    allow_for_arbitrary: bool,
+    tracker: &mut EventLog,
+) -> Option<OneOrMore<Clause>> {
     let starting_issue_count = tracker.issue_count();
-    let clauses = parse_optional_clauses(Some(section), label, tracker);
+    let clauses = parse_optional_clauses_with_options(Some(section), label, allow_for_arbitrary, tracker);
     one_or_more(clauses, || {
         if tracker.issue_count() == starting_issue_count {
             tracker.user_error_at_row(
@@ -555,6 +575,15 @@ pub(in crate::frontend::structural::parser) fn parse_required_clauses(
 pub(in crate::frontend::structural::parser) fn parse_optional_clauses(
     section: Option<&ProtoSection>,
     label: &str,
+    tracker: &mut EventLog,
+) -> ZeroOrMore<Clause> {
+    parse_optional_clauses_with_options(section, label, false, tracker)
+}
+
+fn parse_optional_clauses_with_options(
+    section: Option<&ProtoSection>,
+    label: &str,
+    allow_for_arbitrary: bool,
     tracker: &mut EventLog,
 ) -> ZeroOrMore<Clause> {
     let Some(section) = section else {
@@ -658,7 +687,7 @@ pub(in crate::frontend::structural::parser) fn parse_optional_clauses(
                 }
             }
             SectionEntry::Group { group, .. } => {
-                if let Some(clause) = parse_clause_group(group, tracker) {
+                if let Some(clause) = parse_clause_group_with_options(group, allow_for_arbitrary, tracker) {
                     result.push(clause);
                 }
             }
@@ -1449,6 +1478,40 @@ pub(super) fn parse_for_all_clause(
     })
 }
 
+/// Parses a `forArbitrary:` clause group.
+///
+/// Mirrors `forAll:` syntax (`forArbitrary:`, optional `where:`, required
+/// `then:`), expressing an arbitrary choice-independent witness.
+pub(super) fn parse_for_arbitrary_clause(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<ForArbitraryGroup> {
+    let heading = parse_optional_label_heading(group, tracker)?;
+    let sections = identify_sections(
+        "forArbitrary",
+        &group.sections,
+        tracker,
+        &["forArbitrary", "where?", "then"],
+    )?;
+    Some(ForArbitraryGroup {
+        heading,
+        for_arbitrary: ForArbitrarySection {
+            arguments: parse_required_bindings(
+                section(&sections, "forArbitrary")?,
+                "forArbitrary",
+                tracker,
+            )?,
+        },
+        where_: sections.get("where").copied().and_then(|section| {
+            parse_required_clauses(section, "where", tracker)
+                .map(|arguments| WhereSection { arguments })
+        }),
+        then: ThenSection {
+            arguments: parse_required_clauses(section(&sections, "then")?, "then", tracker)?,
+        },
+    })
+}
+
 /// Parses a `let:` clause group.
 ///
 /// The leading section introduces local bindings that are available only while
@@ -1916,6 +1979,14 @@ pub(super) fn parse_resource_item_group(
 /// Inline formulation clauses are handled by [`parse_optional_clauses`]; this
 /// function only handles group-shaped clauses.
 pub(super) fn parse_clause_group(group: &ProtoGroup, tracker: &mut EventLog) -> Option<Clause> {
+    parse_clause_group_with_options(group, false, tracker)
+}
+
+fn parse_clause_group_with_options(
+    group: &ProtoGroup,
+    allow_for_arbitrary: bool,
+    tracker: &mut EventLog,
+) -> Option<Clause> {
     match first_section_label(group)? {
         "not" => parse_not_clause(group, tracker).map(Clause::Not),
         "allOf" => parse_all_of_clause(group, tracker).map(Clause::AllOf),
@@ -1924,6 +1995,17 @@ pub(super) fn parse_clause_group(group: &ProtoGroup, tracker: &mut EventLog) -> 
         "exists" => parse_exists_clause(group, tracker).map(Clause::Exists),
         "existsUnique" => parse_exists_unique_clause(group, tracker).map(Clause::ExistsUnique),
         "forAll" => parse_for_all_clause(group, tracker).map(Clause::ForAll),
+        "forArbitrary" => {
+            if !allow_for_arbitrary {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    group.metadata.row,
+                    "`forArbitrary:` is only allowed directly inside `expresses:`, `satisfies:`, `that:`, or top-level `then:`",
+                );
+                return None;
+            }
+            parse_for_arbitrary_clause(group, tracker).map(Clause::ForArbitrary)
+        }
         "let" => parse_let_clause(group, tracker).map(Clause::Let),
         "if" => parse_if_clause(group, tracker).map(Clause::If),
         "have" => parse_have_or_assertion(group, tracker),
@@ -2947,7 +3029,6 @@ pub(in crate::frontend::structural::parser) fn parse_declares(
             "Declares",
             "using?",
             "when?",
-            "where?",
             "extends?",
             "specifies?",
             "satisfies?",
@@ -2996,16 +3077,12 @@ pub(in crate::frontend::structural::parser) fn parse_declares(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        where_: sections.get("where").copied().and_then(|section| {
-            parse_required_clauses(section, "where", tracker)
-                .map(|arguments| WhereSection { arguments })
-        }),
         specifies: sections.get("specifies").copied().and_then(|section| {
             parse_required_specify_items(section, tracker)
                 .map(|arguments| DeclaresSpecifiesSection { arguments })
         }),
         satisfies: sections.get("satisfies").copied().and_then(|section| {
-            parse_required_clauses(section, "satisfies", tracker)
+            parse_required_body_clauses(section, "satisfies", tracker)
                 .map(|arguments| SatisfiesSection { arguments })
         }),
         requires: sections.get("Requires").copied().and_then(|section| {
@@ -3044,7 +3121,6 @@ pub(in crate::frontend::structural::parser) fn parse_defines(
             "abstractly?",
             "using?",
             "when?",
-            "where?",
             "specifies?",
             "expresses?",
             "Requires?",
@@ -3078,16 +3154,12 @@ pub(in crate::frontend::structural::parser) fn parse_defines(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        where_: sections.get("where").copied().and_then(|section| {
-            parse_required_clauses(section, "where", tracker)
-                .map(|arguments| WhereSection { arguments })
-        }),
         specifies: sections.get("specifies").copied().and_then(|section| {
             parse_required_specify_items(section, tracker)
                 .map(|arguments| DefinesSpecifiesSection { arguments })
         }),
         expresses: sections.get("expresses").copied().and_then(|section| {
-            parse_required_clauses(section, "expresses", tracker)
+            parse_required_body_clauses(section, "expresses", tracker)
                 .map(|arguments| ExpressesSection { arguments })
         }),
         requires: sections.get("Requires").copied().and_then(|section| {
@@ -3126,7 +3198,6 @@ pub(in crate::frontend::structural::parser) fn parse_realizes(
             "Realizes",
             "using?",
             "when?",
-            "where?",
             "specifies?",
             "expresses?",
             "Requires?",
@@ -3159,16 +3230,12 @@ pub(in crate::frontend::structural::parser) fn parse_realizes(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        where_: sections.get("where").copied().and_then(|section| {
-            parse_required_clauses(section, "where", tracker)
-                .map(|arguments| WhereSection { arguments })
-        }),
         specifies: sections.get("specifies").copied().and_then(|section| {
             parse_required_specify_items(section, tracker)
                 .map(|arguments| DefinesSpecifiesSection { arguments })
         }),
         expresses: sections.get("expresses").copied().and_then(|section| {
-            parse_required_clauses(section, "expresses", tracker)
+            parse_required_body_clauses(section, "expresses", tracker)
                 .map(|arguments| ExpressesSection { arguments })
         }),
         requires: sections.get("Requires").copied().and_then(|section| {
@@ -3208,7 +3275,6 @@ pub(in crate::frontend::structural::parser) fn parse_refines(
             "explicitly?",
             "using?",
             "when?",
-            "where?",
             "specifies?",
             "satisfies?",
             "Requires?",
@@ -3244,10 +3310,6 @@ pub(in crate::frontend::structural::parser) fn parse_refines(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        where_: sections.get("where").copied().and_then(|section| {
-            parse_required_clauses(section, "where", tracker)
-                .map(|arguments| WhereSection { arguments })
-        }),
         specifies: sections.get("specifies").copied().and_then(|section| {
             parse_required_formulation(
                 section,
@@ -3258,7 +3320,7 @@ pub(in crate::frontend::structural::parser) fn parse_refines(
             .map(|argument| RefinesSpecifiesSection { argument })
         }),
         satisfies: sections.get("satisfies").copied().and_then(|section| {
-            parse_required_clauses(section, "satisfies", tracker)
+            parse_required_body_clauses(section, "satisfies", tracker)
                 .map(|arguments| SatisfiesSection { arguments })
         }),
         requires: sections.get("Requires").copied().and_then(|section| {
@@ -3295,7 +3357,6 @@ pub(in crate::frontend::structural::parser) fn parse_states(
             "States",
             "using?",
             "when?",
-            "where?",
             "that",
             "Requires?",
             "Enables?",
@@ -3321,12 +3382,8 @@ pub(in crate::frontend::structural::parser) fn parse_states(
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
         }),
-        where_: sections.get("where").copied().and_then(|section| {
-            parse_required_clauses(section, "where", tracker)
-                .map(|arguments| WhereSection { arguments })
-        }),
         that: ThatSection {
-            arguments: parse_required_clauses(section(&sections, "that")?, "that", tracker)?,
+            arguments: parse_required_body_clauses(section(&sections, "that")?, "that", tracker)?,
         },
         requires: sections.get("Requires").copied().and_then(|section| {
             parse_required_groups(section, "Requires", tracker, parse_requires_item_group)
@@ -3363,7 +3420,6 @@ pub(in crate::frontend::structural::parser) fn parse_equivalent(
             "Equivalent",
             "using?",
             "when?",
-            "where?",
             "to",
             "Appendix?",
             "Id?",
@@ -3386,10 +3442,6 @@ pub(in crate::frontend::structural::parser) fn parse_equivalent(
         when: sections.get("when").copied().and_then(|section| {
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
-        }),
-        where_: sections.get("where").copied().and_then(|section| {
-            parse_required_clauses(section, "where", tracker)
-                .map(|arguments| WhereSection { arguments })
         }),
         to: EquivalentToSection {
             arguments: parse_required_formulations(
@@ -3426,7 +3478,6 @@ pub(in crate::frontend::structural::parser) fn parse_relation(
             "from",
             "to",
             "when?",
-            "where?",
             "specifies?",
             "Appendix?",
             "Id?",
@@ -3438,7 +3489,6 @@ pub(in crate::frontend::structural::parser) fn parse_relation(
             "between",
             "and",
             "when?",
-            "where?",
             "specifies?",
             "Appendix?",
             "Id?",
@@ -3499,10 +3549,6 @@ pub(in crate::frontend::structural::parser) fn parse_relation(
         when: sections.get("when").copied().and_then(|section| {
             parse_required_clauses(section, "when", tracker)
                 .map(|arguments| WhenSection { arguments })
-        }),
-        where_: sections.get("where").copied().and_then(|section| {
-            parse_required_clauses(section, "where", tracker)
-                .map(|arguments| WhereSection { arguments })
         }),
         specifies: sections.get("specifies").copied().and_then(|section| {
             parse_required_relation_specifies(section, tracker)
@@ -3771,7 +3817,7 @@ pub(in crate::frontend::structural::parser) fn parse_argument_theorem_like(
                 .map(|arguments| WhereSection { arguments })
         }),
         ThenSection {
-            arguments: parse_required_clauses(section(&sections, "then")?, "then", tracker)?,
+            arguments: parse_required_body_clauses(section(&sections, "then")?, "then", tracker)?,
         },
         sections.get("iff").copied().and_then(|section| {
             parse_required_clauses(section, "iff", tracker)

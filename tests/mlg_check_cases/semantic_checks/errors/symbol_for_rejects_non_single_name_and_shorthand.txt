@@ -9,13 +9,13 @@ Appendix:
 
 [\add{a, b}]
 Defines: c is \real
-when: a, b is \real
+when: a, b is? \real
 Appendix:
 . written: "a? + b?"
 
 [a_ + b_]
 Disambiguates:
-when: a_, b_ is \real
+when: a_, b_ is? \real
 to: \add{a_, b_}
 
 Theorem:

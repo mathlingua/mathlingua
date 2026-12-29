@@ -9,13 +9,13 @@ Appendix:
 
 [\prefix.real{x}]
 Defines: y is \real
-when: x is \real
+when: x is? \real
 Appendix:
 . called: "prefix real"
 
 [f| x_]
 Disambiguates:
-when: x_ is \real
+when: x_ is? \real
 to: \prefix.real{x_}
 Appendix:
 . written: "f| x_?"

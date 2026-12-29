@@ -88,6 +88,19 @@ pub(in crate::backend::semantic) fn walk_clause(
                 walk_clause(clause, visit);
             }
         }
+        Clause::ForArbitrary(group) => {
+            for item in &group.for_arbitrary.arguments {
+                walk_binding_or_spec(item, visit);
+            }
+            if let Some(section) = &group.where_ {
+                for clause in &section.arguments {
+                    walk_clause(clause, visit);
+                }
+            }
+            for clause in &group.then.arguments {
+                walk_clause(clause, visit);
+            }
+        }
         Clause::Let(group) => {
             for item in &group.let_.arguments {
                 walk_binding_or_spec(item, visit);

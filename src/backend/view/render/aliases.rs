@@ -1147,14 +1147,20 @@ fn expand_aliases_inner(
                 name: stmt.name.clone(),
             }),
         ),
-        ExpressionKind::SpecPredicate(stmt) => Expression::new(
+        ExpressionKind::SpecPredicate {
+            subjects,
+            operator,
+            target,
+        } => Expression::new(
             expression.span,
-            ExpressionKind::SpecPredicate(SpecStatement {
-                span: stmt.span,
-                subject: Box::new(expand_aliases_inner(&stmt.subject, aliases, active)),
-                operator: stmt.operator.clone(),
-                name: stmt.name.clone(),
-            }),
+            ExpressionKind::SpecPredicate {
+                subjects: subjects
+                    .iter()
+                    .map(|subject| expand_aliases_inner(subject, aliases, active))
+                    .collect(),
+                operator: operator.clone(),
+                target: Box::new(expand_aliases_inner(target, aliases, active)),
+            },
         ),
         ExpressionKind::SpecStatementExpr {
             subject,
@@ -1168,7 +1174,11 @@ fn expand_aliases_inner(
                 target: Box::new(expand_aliases_inner(target, aliases, active)),
             },
         ),
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
             let mut expanded_spec = spec.clone();
             for group in &mut expanded_spec.head_args {
                 for expr in &mut group.expressions {
@@ -1185,7 +1195,10 @@ fn expand_aliases_inner(
             Expression::new(
                 expression.span,
                 ExpressionKind::InfixSpecStatement {
-                    left: Box::new(expand_aliases_inner(left, aliases, active)),
+                    subjects: subjects
+                        .iter()
+                        .map(|subject| expand_aliases_inner(subject, aliases, active))
+                        .collect(),
                     spec: expanded_spec,
                     right: Box::new(expand_aliases_inner(right, aliases, active)),
                 },
@@ -1263,16 +1276,13 @@ fn expand_aliases_inner(
             }
             Expression::new(expression.span, ExpressionKind::BuiltinCommand(result))
         }
-        ExpressionKind::InferredName(_)
+        ExpressionKind::Operator(_)
+        | ExpressionKind::InferredName(_)
         | ExpressionKind::VariadicSlice(_)
         | ExpressionKind::SubsetCall(_)
         | ExpressionKind::SpecLiteral(_)
         | ExpressionKind::IsPredicate { .. }
         | ExpressionKind::IsNotPredicate { .. }
-        | ExpressionKind::IsBuiltinPredicate { .. }
-        | ExpressionKind::IsNotBuiltinPredicate { .. }
-        | ExpressionKind::IsRefinedPredicate { .. }
-        | ExpressionKind::IsNotRefinedPredicate { .. }
         | ExpressionKind::IsType { .. } => expression.clone(),
     }
 }

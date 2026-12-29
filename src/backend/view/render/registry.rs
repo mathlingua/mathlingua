@@ -457,8 +457,15 @@ fn equivalent_to_render_member(expression: &Expression) -> Option<(String, Vec<S
             let args = render_bare_name_arguments(&arg_exprs)?;
             Some((infix_command_signature(command), args))
         }
-        ExpressionKind::InfixSpecStatement { left, spec, right } => {
-            let arg_exprs: Vec<&Expression> = std::iter::once(left.as_ref())
+        ExpressionKind::InfixSpecStatement {
+            subjects,
+            spec,
+            right,
+        } => {
+            let [left] = subjects.as_slice() else {
+                return None;
+            };
+            let arg_exprs: Vec<&Expression> = std::iter::once(left)
                 .chain(
                     spec.head_args
                         .iter()

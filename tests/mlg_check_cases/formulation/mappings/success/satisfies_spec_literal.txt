@@ -9,7 +9,7 @@ Appendix:
 
 [\collect{S}]
 Declares: y
-when: S is \\expression
+when: S is? \\expression
 Appendix:
 . called: "collect"
 

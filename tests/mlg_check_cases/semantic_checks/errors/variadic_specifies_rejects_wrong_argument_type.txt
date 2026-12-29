@@ -14,7 +14,7 @@ Appendix:
 
 [\needs.statement{P}]
 States:
-when: P is \\statement
+when: P is? \\statement
 that: P = P
 Appendix:
 . called: "needs statement $P?$"

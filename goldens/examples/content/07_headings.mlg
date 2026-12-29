@@ -8,8 +8,8 @@
 [\module:over{R ::= (K, +_R, *_R, 0_R, 1_R)}:with{S}]
 Declares: M ::= (X, +_M, 0, s) is \(abelian)::group via (X, +_M, 0)
 when:
-. R is \ring
-. S is \set
+. R is? \ring
+. S is? \set
 specifies: s is (_ "in" K, _ "in" X) -> (_ "in" X)
 satisfies:
 . forAll: r "in" K
@@ -27,8 +27,8 @@ Id: "c259c92b-6f91-4b41-95d6-ad435836be8c"
 [\norm:?on{V}:?with{p}]
 Declares: N(v_) is \function:on{V}:to{\reals.set}
 when:
-. V is \set
-. p is \real
+. V is? \set
+. p is? \real
 satisfies:
 . forAll: v "in" V
   then: \\not{N(v) < \natural.to.real{\zero}}
@@ -43,7 +43,7 @@ Id: "fe2341bc-c21b-4a78-8cec-1089da4af4f2"
 -- and therefore may not appear in `when:`.
 [A \:subset:/ B]
 Declares: A is \set
-when: B is \set
+when: B is? \set
 satisfies:
 . forAll: x "in" A
   then: x "in"? B
@@ -55,15 +55,14 @@ Appendix:
 Id: "2acb059b-46d8-4cca-a4fc-aaae4bf9b135"
 
 
--- An optional tail on a spec-infix heading, plus `where:` demonstrating an
--- implicit type-checking assertion after `when:`.
+-- An optional tail on a spec-infix heading, using predicate forms in `when:`.
 [A \:contained:?within{U}:/ B]
 Declares: A is \set
 when:
-. U is \set
-. B \:subset:/ U
-where: A \:subset?:/ B
+. U is? \set
+. B \:subset?:/ U
 satisfies:
+. A \:subset?:/ B
 . A \:subset?:/ U
 Appendix:
 . written: "A? \subseteq@[U]{_{U?}} B?"
@@ -76,8 +75,8 @@ Id: "07e8e611-08e0-490d-8f62-030af8f9e7e8"
 [\magma.product:in{M ::= (X, *)}:of{x[i_ := 1...n]}]
 Defines: p := \\leftReduce{`*`}:on{x[1...n]} is \element:of{X}
 when:
-. M is \magma
-. x[1...n] "in" M
+. M is? \magma
+. x[1...n] "in"? M
 Appendix:
 . called: "product of $x?$ in $M?$"
 . written: "x?{...*...}"
@@ -87,7 +86,7 @@ Id: "f1a2b3c4-5555-4aaa-8bbb-000000000001"
 -- A 2D variadic command declaring an `m`-by-`n` real matrix.
 [\real.matrix{a[(i_, j_) := (1,1)...(m,n)]}]
 Declares: M
-when: a[..., ...] is \real
+when: a[..., ...] is? \real
 Appendix:
 . called: "real matrix"
 . written: "\left[ a?{{...,...}\\} \right]"
@@ -98,7 +97,7 @@ Id: "f1a2b3c4-5555-4aaa-8bbb-000000000002"
 -- curly group, so `\partial:of{f(x_)}:in{f.x_}` names a partial derivative.
 [\partial:of{f(x_)}:in{f.x_}]
 Defines: df(t_) is \function:on{\reals.set}:to{\reals.set}
-when: f is \function:on{\reals.set}:to{\reals.set}
+when: f is? \function:on{\reals.set}:to{\reals.set}
 Appendix:
 . called: "derivative of $f?$ with respect to $x_?$"
 . written: "\frac{d}{d x_?} f?"

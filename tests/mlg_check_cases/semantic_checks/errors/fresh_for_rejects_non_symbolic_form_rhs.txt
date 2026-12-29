@@ -10,8 +10,8 @@ Appendix:
 [x \.free.in./ P]
 States:
 when:
-. x is \\symbol
-. P is \\symbolicForm
+. x is? \\symbol
+. P is? \\symbolicForm
 that:
 . not:
   . x freshFor P

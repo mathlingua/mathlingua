@@ -23,21 +23,21 @@ Specify:
 
 [\needs.set{S}]
 States:
-when: S is \set
+when: S is? \set
 that: S = S
 Appendix:
 . called: "needs set $S?$"
 
 [\needs.statement{P}]
 States:
-when: P is \\statement
+when: P is? \\statement
 that: P
 Appendix:
 . called: "needs statement $P?$"
 
 [\only.variadic{x...}]
 States:
-when: x... is \set
+when: x... is? \set
 that: x... = x...
 Appendix:
 . called: "only variadic"
@@ -45,8 +45,8 @@ Appendix:
 [\combine{a, x...}]
 States:
 when:
-. a is \set
-. x... is \set
+. a is? \set
+. x... is? \set
 that: a = a
 Appendix:
 . called: "combine"
@@ -54,9 +54,9 @@ Appendix:
 [\same.mixed{a, x...n}:and{b, y...n}]
 States:
 when:
-. a, b is \set
-. x[1...n] is \set
-. y[1...n] is \set
+. a, b is? \set
+. x[1...n] is? \set
+. y[1...n] is? \set
 that: x[1...n] = y[1...n]
 Appendix:
 . called: "same mixed"

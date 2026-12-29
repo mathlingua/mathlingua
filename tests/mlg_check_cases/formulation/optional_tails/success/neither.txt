@@ -9,7 +9,7 @@ Appendix:
 
 [\foo:?baz{A}:?bar{B}]
 Defines: A ::= B "defines" B
-when: A, B is \thing
+when: A, B is? \thing
 Appendix:
 . called: "foo"
 

@@ -4,7 +4,7 @@ Rejects one extra curly-argument value in a command reference whose parenthesize
 == begin:input ==
 [\some.function{A}(x, y)]
 States:
-when: A is \\anything
+when: A is? \\anything
 that: 1 = 1
 Appendix:
 . called: "some function"

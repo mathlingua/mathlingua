@@ -2212,3 +2212,63 @@ Appendix:
         Some(r#"\textrm{Set Theory}"#.to_string())
     );
 }
+
+#[test]
+fn renders_stage1_extended_predicates_with_valid_katex() {
+    let registry = registry_for(
+        r#"[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[A \:subset:/ B]
+Declares: A is \set
+when: B is? \set
+Appendix:
+. written: "A? \subseteq B?"
+"#,
+    );
+
+    assert_eq!(
+        render_formulation_latex(r#"A, B is? \set"#, &registry),
+        Some(r#"A, B \textrm{ is } \textrm{set}"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"a, b "in"? X"#, &registry),
+        Some(r#"a, b \in X"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"A, B \:subset?:/ U"#, &registry),
+        Some(r#"A, B \subseteq U"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"x is? T"#, &registry),
+        Some(r#"x \textrm{ is } T"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"f is? (_ "in" A) -> (_ "in" B)"#, &registry),
+        Some(r#"f \textrm{ is } \left(\cdot \in A\right) \to \left(\cdot \in B\right)"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"* is? \set"#, &registry),
+        Some(r#"\ast \textrm{ is } \textrm{set}"#.to_string())
+    );
+
+    for input in [
+        r#"A, B is? \set"#,
+        r#"a, b "in"? X"#,
+        r#"A, B \:subset?:/ U"#,
+        r#"x is? T"#,
+        r#"f is? (_ "in" A) -> (_ "in" B)"#,
+        r#"x[1...n] is? \set"#,
+        r#"x[1...n] "in"? X"#,
+        r#"x_[i := 1...n] is? \set"#,
+        r#"A[..., ...] is? \set"#,
+        r#"* is? \set"#,
+    ] {
+        let rendered = render_formulation_latex(input, &registry)
+            .unwrap_or_else(|| panic!("expected LaTeX for `{input}`"));
+        crate::backend::view::latex::validate_latex(&rendered)
+            .unwrap_or_else(|error| panic!("KaTeX rejected `{rendered}` for `{input}`: {error}"));
+    }
+}

@@ -1025,7 +1025,7 @@ Id: "11111111-1111-4111-8111-111111111112"
 
 [a \.num.minus./ b]
 Defines: c is \number
-when: a, b is \number
+when: a, b is? \number
 Appendix:
 . called: "difference"
 Id: "11111111-1111-4111-8111-111111111113"
@@ -1033,14 +1033,14 @@ Id: "11111111-1111-4111-8111-111111111113"
 
 [x_ - y_]
 Disambiguates:
-when: x_, y_ is \number
+when: x_, y_ is? \number
 to: x_ \.num.minus./ y_
 Id: "11111111-1111-4111-8111-111111111114"
 
 
 [A \.set.minus./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "set minus"
 Id: "11111111-1111-4111-8111-111111111115"
@@ -1048,7 +1048,7 @@ Id: "11111111-1111-4111-8111-111111111115"
 
 [A \.set.union./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "set union"
 Id: "11111111-1111-4111-8111-111111111116"
@@ -1056,7 +1056,7 @@ Id: "11111111-1111-4111-8111-111111111116"
 
 [A \.set.intersect./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "set intersect"
 Id: "11111111-1111-4111-8111-111111111117"
@@ -1064,7 +1064,7 @@ Id: "11111111-1111-4111-8111-111111111117"
 
 [A \.cap./ B]
 Defines: C is \number
-when: A, B is \number
+when: A, B is? \number
 Appendix:
 . called: "numeric cap"
 Id: "11111111-1111-4111-8111-111111111118"
@@ -1072,7 +1072,7 @@ Id: "11111111-1111-4111-8111-111111111118"
 
 [\combine{x, y}]
 Defines: z is \set
-when: x, y is \set
+when: x, y is? \set
 Appendix:
 . called: "combine"
 Id: "11111111-1111-4111-8111-111111111119"
@@ -1080,7 +1080,7 @@ Id: "11111111-1111-4111-8111-111111111119"
 
 [\comp{x}]
 Defines: z is \set
-when: x is \set
+when: x is? \set
 Appendix:
 . called: "complement"
 Id: "11111111-1111-4111-8111-111111111120"
@@ -1126,7 +1126,7 @@ Id: "11111111-1111-4111-8111-111111111101"
 
 [A \.set.minus./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "set minus"
 Id: "11111111-1111-4111-8111-111111111102"
@@ -1145,7 +1145,7 @@ Id: "11111111-1111-4111-8111-111111111103"
 
 [\id{x}]
 Defines: y is \set
-when: x is \set
+when: x is? \set
 Appendix:
 . called: "identity"
 Id: "11111111-1111-4111-8111-111111111104"
@@ -1230,7 +1230,7 @@ Id: "22222222-2222-4222-8222-222222222204"
         check_conflict(
             r#"[\foo{A}]
 Defines: B := \id{A}
-when: A is \set
+when: A is? \set
 Appendix:
 . called: "foo"
 . aliases:
@@ -1286,7 +1286,7 @@ Id: "22222222-2222-4222-8222-222222222208"
         check_conflict(
             r#"[x_ - y_]
 Disambiguates:
-when: x_, y_ is \set
+when: x_, y_ is? \set
 to: x_ \.set.minus./ y_
 Appendix:
 . aliases:
@@ -1315,7 +1315,7 @@ Id: "11111111-1111-4111-8111-111111111102"
 
 [A \.set.minus./ B]
 Defines: C is \set
-when: A, B is \set
+when: A, B is? \set
 Appendix:
 . called: "set minus"
 Id: "11111111-1111-4111-8111-111111111103"
@@ -1323,7 +1323,7 @@ Id: "11111111-1111-4111-8111-111111111103"
 
 [\pair{x, y}]
 Defines: p is \set
-when: x, y is \set
+when: x, y is? \set
 Appendix:
 . called: "pair"
 Id: "11111111-1111-4111-8111-111111111104"

@@ -15,7 +15,7 @@ Appendix:
 
 [\ordered.pair:of{A}]
 Defines: p is \ordered.pair#using{A := A}
-when: A is \set
+when: A is? \set
 Appendix:
 . called: "ordered pair of $A?$"
 == end:input ==

@@ -1,0 +1,59 @@
+== begin:description ==
+Accepts branch-sensitive propositional flow, negated piecewise guards, library-driven States short-circuiting, and EUF equality congruence.
+== end:description ==
+== begin:input ==
+[\real]
+Declares: r
+Appendix:
+. called: "real"
+
+[\needs.real{x}]
+States:
+when: x is? \real
+that: x = x
+Appendix:
+. called: "needs real"
+
+[P \.and./ Q]
+States:
+when: P, Q is? \\statement
+that:
+. allOf:
+  . P
+  . Q
+Appendix:
+. written: "P? \land Q?"
+
+[P \.or./ Q]
+States:
+when: P, Q is? \\statement
+that:
+. anyOf:
+  . P
+  . Q
+Appendix:
+. written: "P? \lor Q?"
+
+[\not{P}]
+States:
+when: P is? \\statement
+that:
+. not: P
+Appendix:
+. written: "\neg P?"
+
+Theorem:
+given: a, b, x is \\anything
+where:
+. (a = b) \.and./ (b is? \real)
+then:
+. \needs.real{a}
+. piecewise:
+  if:
+  . not: x is? \real
+  then: x = x
+  else: \needs.real{x}
+. (\not{x is? \real}) \.or./ (\needs.real{x})
+== end:input ==
+== begin:output ==
+== end:output ==

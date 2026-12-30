@@ -80,6 +80,13 @@ pub(super) fn collect_definition_type_metadata(
     collect_provided_symbol_rules(item, &info, registry);
     collect_cast_as_rules(item, &info, registry);
     collect_view_rules(item, &info, registry);
+    if let TopLevelItem::States(group) = item
+        && let Some(connective) = classify_states_connective(group, &info.parameters)
+    {
+        registry
+            .states_connectives
+            .insert(info.signature.clone(), connective);
+    }
     collect_collection_type_signature(item, &info, registry);
     collect_abstract_declaration(item, header_shape, registry);
     let mut info = info;
@@ -270,8 +277,12 @@ struct ImplicitRefinedInfixSpecResolution {
 }
 
 #[derive(Clone, Default)]
-struct TypeContext {
+pub(super) struct TypeContext {
     facts: Vec<TypeFact>,
+    /// Stage 3 generalized alpha-equivalent propositional fact store.
+    pub(super) prop_facts: FactStore,
+    /// Stage 3 EUF equality congruence-closure store.
+    pub(super) euf: EufStore,
     substitutions: Vec<(String, String)>,
     /// The same equivalence edges as `substitutions`, indexed once so the very
     /// frequent normalization path does not rebuild this map for every key.
@@ -301,7 +312,7 @@ struct TypeContext {
     /// across the entire enclosing top-level item (including clauses and prose)
     /// and override global scope while conflicting with symbols/commands defined
     /// inside the item itself.
-    local_expression_aliases: Rc<Vec<ExpressionAlias>>,
+    pub(super) local_expression_aliases: Rc<Vec<ExpressionAlias>>,
     /// Whether `?`-inferred parameters (`A?`, `U?`) are permitted in the
     /// current expression position (`when:` predicates and binding declarations).
     allow_inferred_names: bool,
@@ -317,15 +328,108 @@ impl TypeContext {
     }
 
     fn add_fact(&mut self, fact: TypeFact) {
+        let norm = self.normalize_fact(&fact);
         self.facts.push(fact);
+        if self.prop_facts.has_compound_rules() {
+            self.assume_prop_fact(PropFact::Type(norm));
+        } else {
+            self.prop_facts.push_direct_type_fact(norm);
+        }
     }
 
     fn add_substitution(&mut self, left: String, right: String) {
+        self.euf.merge_keys(&left, &right);
         let representative = std::cmp::min(&left, &right).clone();
         self.substitution_map
             .insert(left.clone(), representative.clone());
         self.substitution_map.insert(right.clone(), representative);
         self.substitutions.push((left, right));
+    }
+
+    /// Assumes a generalized `PropFact`, updating EUF and propositional unit
+    /// propagation and materializing any newly derived positive `TypeFact`s.
+    pub(super) fn assume_prop_fact(&mut self, fact: PropFact) {
+        let derived_types = self.prop_facts.assume_fact(fact, &mut self.euf);
+        for tf in derived_types {
+            let norm = self.normalize_fact(&tf);
+            if !self.facts.contains(&norm) {
+                self.facts.push(norm);
+            }
+        }
+    }
+
+    /// Registers any `Views:` `through:` / `Equivalent:` EUF equations inside
+    /// `clause` and assumes its lowered `PropFact` into this context.
+    pub(super) fn assume_clause_props(&mut self, clause: &Clause, registry: &SignatureRegistry) {
+        register_clause_euf_equations(clause, self, registry);
+        if let Some(prop) = lower_clause_to_prop_fact(clause, self, registry) {
+            self.assume_prop_fact(prop);
+        }
+    }
+
+    /// Assumes the negation of the conjunction of `clauses` (used for `elseIf:`
+    /// / `else:` branches in `piecewise:` and disjunctive short-circuiting).
+    pub(super) fn assume_negated_clauses(
+        &mut self,
+        clauses: &[Clause],
+        registry: &SignatureRegistry,
+    ) {
+        let mut lowered = Vec::new();
+        for clause in clauses {
+            register_clause_euf_equations(clause, self, registry);
+            if let Some(prop) = lower_clause_to_prop_fact(clause, self, registry) {
+                lowered.push(prop);
+            }
+        }
+        if !lowered.is_empty() {
+            let negated = conjunction(lowered).negate();
+            self.assume_prop_fact(negated);
+        }
+    }
+
+    /// Assumes a single expression as a proposition (used for `States:`
+    /// short-circuit flow on `x \.op./ y`).
+    pub(super) fn assume_expression_prop(
+        &mut self,
+        expression: &Expression,
+        registry: &SignatureRegistry,
+    ) {
+        register_expression_euf_equations(expression, self, registry);
+        if let Some(prop) = lower_expression_to_prop_fact(expression, self, registry) {
+            self.assume_prop_fact(prop);
+        }
+    }
+
+    /// Assumes the negation of a single expression (used for `States:`
+    /// disjunctive short-circuit flow `anyOf:`).
+    pub(super) fn assume_negated_expression_prop(
+        &mut self,
+        expression: &Expression,
+        registry: &SignatureRegistry,
+    ) {
+        register_expression_euf_equations(expression, self, registry);
+        if let Some(prop) = lower_expression_to_prop_fact(expression, self, registry) {
+            self.assume_prop_fact(prop.negate());
+        }
+    }
+
+    /// Stage 3 generalized proposition prover (combines `FactStore`, EUF
+    /// congruence closure, alpha-equivalence, `Views:` `through:`, `Equivalent:`,
+    /// and the full `TypeFact` prover).
+    #[allow(dead_code)]
+    pub(super) fn prove_proposition(
+        &self,
+        clause: &Clause,
+        registry: &SignatureRegistry,
+    ) -> bool {
+        let mut scratch = self.clone();
+        register_clause_euf_equations(clause, &mut scratch, registry);
+        let Some(goal) = lower_clause_to_prop_fact(clause, &scratch, registry) else {
+            return false;
+        };
+        scratch
+            .prop_facts
+            .prove(&goal, &scratch.euf, &|tf| prove_fact(tf, &scratch, registry))
     }
 
     fn add_collection_literal(&mut self, subject: String, literal: SetExpression) {
@@ -358,7 +462,7 @@ impl TypeContext {
             .cloned()
     }
 
-    fn reduce_value_for_in_key(&self, key: &str) -> String {
+    pub(super) fn reduce_value_for_in_key(&self, key: &str) -> String {
         const PREFIX: &str = "\\\\value:for{";
         if !key.contains(PREFIX) {
             return key.to_owned();
@@ -460,7 +564,7 @@ impl TypeContext {
         self.local_expression_aliases = Rc::new(aliases);
     }
 
-    fn clear_local_expression_aliases(&mut self) {
+    pub(super) fn clear_local_expression_aliases(&mut self) {
         self.local_expression_aliases = Rc::new(Vec::new());
     }
 
@@ -478,7 +582,7 @@ impl TypeContext {
         Some(child)
     }
 
-    fn normalize_fact(&self, fact: &TypeFact) -> TypeFact {
+    pub(super) fn normalize_fact(&self, fact: &TypeFact) -> TypeFact {
         match fact {
             TypeFact::Is {
                 subject,
@@ -559,7 +663,7 @@ impl TypeContext {
         }
     }
 
-    fn normalize_key(&self, key: &str) -> String {
+    pub(super) fn normalize_key(&self, key: &str) -> String {
         let mut result = self.reduce_value_for_in_key(key);
         let max_steps = self
             .substitutions
@@ -7617,6 +7721,7 @@ fn assume_asserted_clause(
                 let fact = context.normalize_fact(&fact);
                 context.add_fact(fact);
             }
+            context.assume_expression_prop(expression, registry);
         }
         _ => {
             assume_clause(clause, context, path, locator, registry, event_log);
@@ -7624,7 +7729,7 @@ fn assume_asserted_clause(
     }
 }
 
-fn is_asserted_predicate_expression(expression: &Expression) -> bool {
+pub(super) fn is_asserted_predicate_expression(expression: &Expression) -> bool {
     match &expression.kind {
         ExpressionKind::Grouped { expression, .. }
         | ExpressionKind::Labeled { expression, .. } => {
@@ -7758,7 +7863,7 @@ fn check_asserted_predicate_expression_inner(
 /// `A \:subset?:/ B`, `a, b "in"? X`, `P is? \\statement`, `f is? \function.injective`,
 /// `f is? (_ "in" A) -> (_ "in" B)`, `x is? T`) yield their underlying facts
 /// rather than being ignored as mere predicates.
-fn asserted_facts_from_expression(
+pub(super) fn asserted_facts_from_expression(
     expression: &Expression,
     context: &TypeContext,
 ) -> Vec<TypeFact> {
@@ -8058,6 +8163,7 @@ fn assume_when_clause(
                 let fact = context.normalize_fact(&fact);
                 context.add_fact(fact);
             }
+            context.assume_expression_prop(expression, registry);
         }
         Clause::Expression(Expression {
             kind: ExpressionKind::BuiltinCommand(command),
@@ -8111,6 +8217,7 @@ fn assume_when_clause(
         _ => {
             check_clause(clause, context, path, locator, registry, event_log);
             collect_when_clause_assumptions(clause, context);
+            context.assume_clause_props(clause, registry);
         }
     }
 }
@@ -10791,12 +10898,14 @@ fn assume_clause(
             if let Some(fact) = fact_from_expression_in_context(expression, context) {
                 context.add_fact(fact);
             }
+            context.assume_expression_prop(expression, registry);
         }
         Clause::Expression(Expression {
             kind: ExpressionKind::BuiltinCommand(command),
             ..
         }) => {
             assume_builtin_command_expression(command, context, path, locator, registry, event_log);
+            context.assume_clause_props(clause, registry);
         }
         Clause::AllOf(group) => {
             for clause in &group.all_of.arguments {
@@ -10807,10 +10916,12 @@ fn assume_clause(
             for clause in &group.equivalently.arguments {
                 assume_clause(clause, context, path, locator, registry, event_log);
             }
+            context.assume_clause_props(clause, registry);
         }
         _ => {
             check_clause(clause, context, path, locator, registry, event_log);
             collect_clause_assumptions(clause, context);
+            context.assume_clause_props(clause, registry);
         }
     }
 }
@@ -10839,8 +10950,10 @@ fn check_clause(
             event_log,
         ),
         Clause::AllOf(group) => {
+            let mut child = context.clone();
             for clause in &group.all_of.arguments {
-                check_clause(clause, context, path, locator, registry, event_log);
+                check_clause(clause, &child, path, locator, registry, event_log);
+                child.assume_clause_props(clause, registry);
             }
         }
         Clause::Equivalently(group) => {
@@ -10849,8 +10962,10 @@ fn check_clause(
             }
         }
         Clause::AnyOf(group) => {
+            let mut child = context.clone();
             for clause in &group.any_of.arguments {
-                check_clause(clause, context, path, locator, registry, event_log);
+                check_clause(clause, &child, path, locator, registry, event_log);
+                child.assume_negated_clauses(std::slice::from_ref(clause), registry);
             }
         }
         Clause::OneOf(group) => {
@@ -10948,17 +11063,21 @@ fn check_clause(
             }
         }
         Clause::Piecewise(group) => {
-            let mut child = context.clone();
-            reject_specification_clauses(&group.if_.arguments, path, locator, event_log);
-            for clause in &group.if_.arguments {
-                assume_clause(clause, &mut child, path, locator, registry, event_log);
-            }
-            reject_specification_clauses(&group.then.arguments, path, locator, event_log);
-            for clause in &group.then.arguments {
-                check_clause(clause, &child, path, locator, registry, event_log);
+            let mut negated_prior = context.clone();
+            {
+                let mut child = negated_prior.clone();
+                reject_specification_clauses(&group.if_.arguments, path, locator, event_log);
+                for clause in &group.if_.arguments {
+                    assume_clause(clause, &mut child, path, locator, registry, event_log);
+                }
+                reject_specification_clauses(&group.then.arguments, path, locator, event_log);
+                for clause in &group.then.arguments {
+                    check_clause(clause, &child, path, locator, registry, event_log);
+                }
+                negated_prior.assume_negated_clauses(&group.if_.arguments, registry);
             }
             for branch in &group.else_if {
-                let mut child = context.clone();
+                let mut child = negated_prior.clone();
                 reject_specification_clauses(&branch.else_if.arguments, path, locator, event_log);
                 for clause in &branch.else_if.arguments {
                     assume_clause(clause, &mut child, path, locator, registry, event_log);
@@ -10967,11 +11086,12 @@ fn check_clause(
                 for clause in &branch.then.arguments {
                     check_clause(clause, &child, path, locator, registry, event_log);
                 }
+                negated_prior.assume_negated_clauses(&branch.else_if.arguments, registry);
             }
             if let Some(else_) = &group.else_ {
                 reject_specification_clauses(&else_.arguments, path, locator, event_log);
                 for clause in &else_.arguments {
-                    check_clause(clause, context, path, locator, registry, event_log);
+                    check_clause(clause, &negated_prior, path, locator, registry, event_log);
                 }
             }
         }
@@ -11027,7 +11147,63 @@ fn check_builtin_command_expression(
             }
             check_builtin_tail_names(command, &[], path, locator, event_log);
         }
-        "and" | "allOf" | "or" | "anyOf" | "oneOf" => {
+        "and" | "allOf" => {
+            let clauses = parse_builtin_clause_arguments(
+                command,
+                &builtin_head_arguments(command),
+                path,
+                locator,
+                event_log,
+            );
+            if clauses.is_empty() {
+                emit_builtin_command_error(
+                    command,
+                    path,
+                    locator,
+                    event_log,
+                    format!(
+                        "`\\\\{}{}` expects at least one clause argument",
+                        format_chain(&command.chain),
+                        "{...}"
+                    ),
+                );
+            }
+            let mut child = context.clone();
+            for clause in &clauses {
+                check_clause(clause, &child, path, locator, registry, event_log);
+                child.assume_clause_props(clause, registry);
+            }
+            check_builtin_tail_names(command, &[], path, locator, event_log);
+        }
+        "or" | "anyOf" => {
+            let clauses = parse_builtin_clause_arguments(
+                command,
+                &builtin_head_arguments(command),
+                path,
+                locator,
+                event_log,
+            );
+            if clauses.is_empty() {
+                emit_builtin_command_error(
+                    command,
+                    path,
+                    locator,
+                    event_log,
+                    format!(
+                        "`\\\\{}{}` expects at least one clause argument",
+                        format_chain(&command.chain),
+                        "{...}"
+                    ),
+                );
+            }
+            let mut child = context.clone();
+            for clause in &clauses {
+                check_clause(clause, &child, path, locator, registry, event_log);
+                child.assume_negated_clauses(std::slice::from_ref(clause), registry);
+            }
+            check_builtin_tail_names(command, &[], path, locator, event_log);
+        }
+        "oneOf" => {
             check_builtin_clause_list(
                 command,
                 &builtin_head_arguments(command),
@@ -11199,14 +11375,15 @@ fn check_builtin_command_expression(
             check_builtin_tail_names(command, &["where", "then"], path, locator, event_log);
         }
         "piecewise" => {
-            let mut child = context.clone();
-            for clause in &parse_builtin_clause_arguments(
+            let if_clauses = parse_builtin_clause_arguments(
                 command,
                 &builtin_tail_arguments(command, "if"),
                 path,
                 locator,
                 event_log,
-            ) {
+            );
+            let mut child = context.clone();
+            for clause in &if_clauses {
                 assume_clause(clause, &mut child, path, locator, registry, event_log);
             }
             let then_clauses = parse_builtin_clause_arguments(
@@ -11228,6 +11405,8 @@ fn check_builtin_command_expression(
             for clause in &then_clauses {
                 check_clause(clause, &child, path, locator, registry, event_log);
             }
+            let mut else_ctx = context.clone();
+            else_ctx.assume_negated_clauses(&if_clauses, registry);
             for clause in &parse_builtin_clause_arguments(
                 command,
                 &builtin_tail_arguments(command, "else"),
@@ -11235,7 +11414,7 @@ fn check_builtin_command_expression(
                 locator,
                 event_log,
             ) {
-                check_clause(clause, context, path, locator, registry, event_log);
+                check_clause(clause, &else_ctx, path, locator, registry, event_log);
             }
             check_builtin_tail_names(command, &["if", "then", "else"], path, locator, event_log);
         }
@@ -12200,11 +12379,11 @@ fn parse_builtin_clause_arguments(
         .collect()
 }
 
-fn builtin_head_arguments(command: &BuiltinCommandExpression) -> Vec<&BuiltinCommandArgument> {
+pub(super) fn builtin_head_arguments(command: &BuiltinCommandExpression) -> Vec<&BuiltinCommandArgument> {
     builtin_args_arguments(&command.head_args)
 }
 
-fn builtin_tail_arguments<'a>(
+pub(super) fn builtin_tail_arguments<'a>(
     command: &'a BuiltinCommandExpression,
     name: &str,
 ) -> Vec<&'a BuiltinCommandArgument> {
@@ -12932,6 +13111,9 @@ fn assume_declaration_statement(
         check_declaration_definition(statement, context, path, locator, registry, event_log);
         context.allow_inferred_names = prev_inferred;
     }
+    if let Some(definition) = &statement.definition {
+        register_expression_euf_equations(definition, context, registry);
+    }
     register_declaration_collection_literal(statement, context);
     register_declaration_symbol_binding(statement, context);
     if let Some((left, right)) = declaration_substitution_in_context(statement, context) {
@@ -13078,6 +13260,9 @@ fn complete_introduced_declaration_statement(
     assume_function_declaration_parameter_specs(statement, context, registry);
     check_declaration_definition(statement, context, path, locator, registry, event_log);
     context.allow_inferred_names = prev_inferred;
+    if let Some(definition) = &statement.definition {
+        register_expression_euf_equations(definition, context, registry);
+    }
     register_declaration_collection_literal(statement, context);
     register_declaration_symbol_binding(statement, context);
     if let Some((left, right)) = declaration_substitution_in_context(statement, context) {
@@ -13974,15 +14159,57 @@ fn check_expression(
             command,
             right,
         } => {
-            check_expression(left, context, path, locator, registry, event_log);
-            check_infix_command(
-                left, command, right, context, path, locator, registry, event_log,
-            );
             let active_command = active_infix_command(command, context);
-            for expression in infix_command_arguments(&active_command) {
-                check_variadic_operand(expression, context, path, locator, registry, event_log);
+            let shape = shape_for_infix_command(&active_command);
+            let sig = resolved_command_signature(&shape, registry);
+            let connective = if infix_command_arguments(&active_command).is_empty() {
+                registry.states_connectives.get(&sig).copied()
+            } else {
+                None
+            };
+            match connective {
+                Some(StatesConnective::AllOf | StatesConnective::If { left_premise: true }) => {
+                    check_expression(left, context, path, locator, registry, event_log);
+                    let mut right_ctx = context.clone();
+                    right_ctx.assume_expression_prop(left, registry);
+                    check_expression(right, &right_ctx, path, locator, registry, event_log);
+                    check_infix_command(
+                        left, command, right, &right_ctx, path, locator, registry, event_log,
+                    );
+                }
+                Some(StatesConnective::AnyOf) => {
+                    check_expression(left, context, path, locator, registry, event_log);
+                    let mut right_ctx = context.clone();
+                    right_ctx.assume_negated_expression_prop(left, registry);
+                    check_expression(right, &right_ctx, path, locator, registry, event_log);
+                    check_infix_command(
+                        left, command, right, &right_ctx, path, locator, registry, event_log,
+                    );
+                }
+                Some(StatesConnective::If {
+                    left_premise: false,
+                }) => {
+                    check_expression(right, context, path, locator, registry, event_log);
+                    let mut left_ctx = context.clone();
+                    left_ctx.assume_expression_prop(right, registry);
+                    check_expression(left, &left_ctx, path, locator, registry, event_log);
+                    check_infix_command(
+                        left, command, right, &left_ctx, path, locator, registry, event_log,
+                    );
+                }
+                _ => {
+                    check_expression(left, context, path, locator, registry, event_log);
+                    check_infix_command(
+                        left, command, right, context, path, locator, registry, event_log,
+                    );
+                    for expression in infix_command_arguments(&active_command) {
+                        check_variadic_operand(
+                            expression, context, path, locator, registry, event_log,
+                        );
+                    }
+                    check_expression(right, context, path, locator, registry, event_log);
+                }
             }
-            check_expression(right, context, path, locator, registry, event_log);
         }
         ExpressionKind::InfixSpecStatement {
             subjects,
@@ -15567,7 +15794,7 @@ fn check_local_function_alias_arity_error(
 /// This allows nested uses of the same alias (e.g. `(A - B) - C` and `f(f(x))`)
 /// and composed aliases while guaranteeing termination on self- or mutually-
 /// recursive aliases. Returns `(expanded_expression, unused_argument_expressions)`.
-fn expand_local_aliases_in_expression(
+pub(super) fn expand_local_aliases_in_expression(
     expression: &Expression,
     context: &TypeContext,
 ) -> (Expression, Vec<Expression>) {
@@ -18236,9 +18463,10 @@ fn context_with_expression_result_facts(
     registry: &SignatureRegistry,
 ) -> TypeContext {
     let mut result = context.clone();
-    let subject = effective_key_for_expression(expression, context, registry);
+    register_expression_euf_equations(expression, &mut result, registry);
+    let subject = effective_key_for_expression(expression, &result, registry);
     let mut resolving = HashSet::new();
-    let inferred = expression_result_facts(expression, &subject, context, registry, &mut resolving);
+    let inferred = expression_result_facts(expression, &subject, &result, registry, &mut resolving);
     for fact in inferred {
         result.add_fact(fact);
     }
@@ -19870,7 +20098,7 @@ fn check_command_argument_expressions(
 /// Validation reports ambiguity and missing-reference errors; type checking uses
 /// the unresolved use-site shape as a harmless fallback so it does not duplicate
 /// those diagnostics.
-fn resolved_command_signature(shape: &SignatureShape, registry: &SignatureRegistry) -> String {
+pub(super) fn resolved_command_signature(shape: &SignatureShape, registry: &SignatureRegistry) -> String {
     resolve_definition_signature(shape, registry)
         .ok()
         .flatten()
@@ -20133,7 +20361,7 @@ fn check_refined_command_expression_inner(
     }
 }
 
-fn active_command_expression(
+pub(super) fn active_command_expression(
     command: &CommandExpression,
     context: &TypeContext,
 ) -> CommandExpression {
@@ -20142,7 +20370,7 @@ fn active_command_expression(
     active
 }
 
-fn active_infix_command(command: &InfixCommand, context: &TypeContext) -> InfixCommand {
+pub(super) fn active_infix_command(command: &InfixCommand, context: &TypeContext) -> InfixCommand {
     let mut active = command.clone();
     active.tail = active_expression_tail(&command.tail, context);
     active
@@ -23141,7 +23369,7 @@ fn prove_fact_threaded(
     if context
         .facts
         .iter()
-        .any(|fact| context.normalize_fact(fact) == required)
+        .any(|fact| type_facts_euf_equal(&context.normalize_fact(fact), &required, &context.euf))
     {
         return true;
     }
@@ -23160,31 +23388,58 @@ fn prove_fact_threaded(
     {
         return true;
     }
-    if defined_output_facts_for_key(fact_subject(&required), context, registry)
-        .iter()
-        .any(|fact| {
-            fact_implies_with_options(
-                fact,
-                &required,
-                context,
-                registry,
-                &mut seen,
-                allow_viewable,
-            )
-        })
-    {
-        return true;
+    let req_subject = fact_subject(&required).to_owned();
+    let equiv_subjects = context.euf.equivalent_keys(&req_subject);
+    for eq_subj in &equiv_subjects {
+        if defined_output_facts_for_key(eq_subj, context, registry)
+            .iter()
+            .any(|fact| {
+                let candidate = if eq_subj == &req_subject {
+                    fact.clone()
+                } else {
+                    rebind_fact_subject_direct(fact, &req_subject)
+                };
+                fact_implies_with_options(
+                    &candidate,
+                    &required,
+                    context,
+                    registry,
+                    &mut seen,
+                    allow_viewable,
+                )
+            })
+        {
+            return true;
+        }
     }
 
     if context.facts.iter().any(|fact| {
-        fact_implies_with_options(
-            fact,
+        let norm = context.normalize_fact(fact);
+        if fact_implies_with_options(
+            &norm,
             &required,
             context,
             registry,
             &mut seen,
             allow_viewable,
-        )
+        ) {
+            return true;
+        }
+        if !context.euf.is_empty()
+            && fact_subject(&norm) != req_subject
+            && context.euf.are_equal_keys(fact_subject(&norm), &req_subject)
+        {
+            let rebound = rebind_fact_subject_direct(&norm, &req_subject);
+            return fact_implies_with_options(
+                &rebound,
+                &required,
+                context,
+                registry,
+                &mut seen,
+                allow_viewable,
+            );
+        }
+        false
     }) {
         return true;
     }
@@ -23939,7 +24194,7 @@ fn fact_implies_with_options(
     allow_viewable: bool,
 ) -> bool {
     let fact = context.normalize_fact(fact);
-    if &fact == required {
+    if type_facts_euf_equal(&fact, required, &context.euf) {
         return true;
     }
     if !seen.insert(fact.clone()) {
@@ -24277,6 +24532,8 @@ struct MatchedViewEdge {
     target_fact: Option<TypeFact>,
     target_concrete: Option<String>,
     unbound_target_using: Vec<String>,
+    /// Instantiated `through:` expression key for EUF congruence (Q3.3).
+    instantiated_through: Option<String>,
 }
 
 fn match_view_rule_for_single_fact(
@@ -24598,11 +24855,424 @@ fn finalize_matched_view_edge(
     unbound_target_using.sort();
     unbound_target_using.dedup();
 
+    let instantiated_through = if unbound_target_using.is_empty() {
+        through_expr.map(|te| {
+            let expr_subs = substitutions
+                .iter()
+                .filter_map(|(k, v)| {
+                    crate::frontend::formulation::parse_expression(v)
+                        .ok()
+                        .map(|e| (k.clone(), e))
+                })
+                .collect::<HashMap<_, _>>();
+            let inst = substitute_expression(te, &expr_subs);
+            context.normalize_key(&key_for_expression(&inst))
+        })
+    } else {
+        None
+    };
+
     Some(MatchedViewEdge {
         target_fact,
         target_concrete,
         unbound_target_using,
+        instantiated_through,
     })
+}
+
+/// Registers EUF equalities for `Views:` `through:` equations (Q3.3 — skipping
+/// warned diamond paths!) and `Equivalent:` classes occurring anywhere inside
+/// `clause`.
+fn register_clause_euf_equations(
+    clause: &Clause,
+    context: &mut TypeContext,
+    registry: &SignatureRegistry,
+) {
+    match clause {
+        Clause::Expression(expr) => register_expression_euf_equations(expr, context, registry),
+        Clause::Declaration(stmt) => {
+            if let Some(def) = &stmt.definition {
+                register_expression_euf_equations(def, context, registry);
+            }
+        }
+        Clause::Not(g) => register_clause_euf_equations(&g.not.argument, context, registry),
+        Clause::AllOf(g) => {
+            for c in &g.all_of.arguments {
+                register_clause_euf_equations(c, context, registry);
+            }
+        }
+        Clause::AnyOf(g) => {
+            for c in &g.any_of.arguments {
+                register_clause_euf_equations(c, context, registry);
+            }
+        }
+        Clause::OneOf(g) => {
+            for c in &g.one_of.arguments {
+                register_clause_euf_equations(c, context, registry);
+            }
+        }
+        Clause::Equivalently(g) => {
+            for c in &g.equivalently.arguments {
+                register_clause_euf_equations(c, context, registry);
+            }
+        }
+        Clause::If(g) => {
+            for c in g.if_.arguments.iter().chain(&g.then.arguments) {
+                register_clause_euf_equations(c, context, registry);
+            }
+        }
+        Clause::Iff(g) => {
+            for c in g.iff.arguments.iter().chain(&g.then.arguments) {
+                register_clause_euf_equations(c, context, registry);
+            }
+        }
+        Clause::Have(g) => {
+            for c in &g.have.arguments {
+                register_clause_euf_equations(c, context, registry);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Walks an expression and registers EUF equalities for:
+/// 1. `Views:` `through:` equations (`x as \foo`, `x through \view`, `x as \bar through \view`),
+///    skipping warned diamond paths (Q3.3).
+/// 2. `Equivalent:` command applications (equating the command with its instantiated `to:` members).
+fn register_expression_euf_equations(
+    expression: &Expression,
+    context: &mut TypeContext,
+    registry: &SignatureRegistry,
+) {
+    if registry.view_rules.is_empty() && registry.equivalence_classes.is_empty() {
+        return;
+    }
+    let expr = unwrap_grouped_expression(expression);
+    match &expr.kind {
+        ExpressionKind::ViewAs {
+            expression: inner,
+            target,
+            through,
+        } => {
+            register_expression_euf_equations(inner, context, registry);
+            if let Some(cmd) = through {
+                for arg in command_expression_arguments(cmd) {
+                    register_expression_euf_equations(arg, context, registry);
+                }
+            }
+            if let Some(through_key) = view_as_euf_through_key(
+                inner,
+                target.as_ref(),
+                through.as_ref(),
+                context,
+                registry,
+            ) {
+                let view_key = context.normalize_key(&key_for_expression(expr));
+                context.euf.merge_keys(&view_key, &through_key);
+            }
+        }
+        ExpressionKind::Command(command) => {
+            for arg in command_expression_arguments(command) {
+                register_expression_euf_equations(arg, context, registry);
+            }
+            if !registry.equivalence_classes.is_empty() {
+                let active = active_command_expression(command, context);
+                let shape = shape_for_command_expression(&active);
+                let sig = resolved_command_signature(&shape, registry);
+                let actuals: Vec<String> = command_expression_arguments(&active)
+                    .into_iter()
+                    .map(|a| effective_key_for_expression(a, context, registry))
+                    .collect();
+                register_equivalent_command_euf_equations(expr, &sig, &actuals, context, registry);
+            }
+        }
+        ExpressionKind::InfixCommand {
+            left,
+            command,
+            right,
+        } => {
+            register_expression_euf_equations(left, context, registry);
+            for mid in infix_command_arguments(command) {
+                register_expression_euf_equations(mid, context, registry);
+            }
+            register_expression_euf_equations(right, context, registry);
+            if !registry.equivalence_classes.is_empty() {
+                let active = active_infix_command(command, context);
+                let shape = shape_for_infix_command(&active);
+                let sig = resolved_command_signature(&shape, registry);
+                let mut actuals = vec![effective_key_for_expression(left, context, registry)];
+                actuals.extend(
+                    infix_command_arguments(&active)
+                        .into_iter()
+                        .map(|a| effective_key_for_expression(a, context, registry)),
+                );
+                actuals.push(effective_key_for_expression(right, context, registry));
+                register_equivalent_command_euf_equations(expr, &sig, &actuals, context, registry);
+            }
+        }
+        ExpressionKind::Binary { left, right, .. } => {
+            register_expression_euf_equations(left, context, registry);
+            register_expression_euf_equations(right, context, registry);
+        }
+        ExpressionKind::Prefix { expression: e, .. }
+        | ExpressionKind::Postfix { expression: e, .. }
+        | ExpressionKind::Coercion { value: e, .. } => {
+            register_expression_euf_equations(e, context, registry);
+        }
+        ExpressionKind::FunctionCall { arguments, .. } => {
+            for arg in arguments {
+                register_expression_euf_equations(arg, context, registry);
+            }
+        }
+        ExpressionKind::MemberAccess { owner, .. } => {
+            register_expression_euf_equations(owner, context, registry);
+        }
+        ExpressionKind::MemberCall {
+            owner, arguments, ..
+        } => {
+            register_expression_euf_equations(owner, context, registry);
+            for arg in arguments {
+                register_expression_euf_equations(arg, context, registry);
+            }
+        }
+        ExpressionKind::IndexedCall(call) => {
+            for idx in &call.indices {
+                register_expression_euf_equations(idx, context, registry);
+            }
+        }
+        ExpressionKind::Tuple(elements) => {
+            for elem in elements {
+                if let TupleExpressionElement::Expression(inner) = elem {
+                    register_expression_euf_equations(inner, context, registry);
+                }
+            }
+        }
+        ExpressionKind::IsPredicate { subjects, .. }
+        | ExpressionKind::IsNotPredicate { subjects, .. } => {
+            for s in subjects {
+                register_expression_euf_equations(s, context, registry);
+            }
+        }
+        ExpressionKind::IsType { subject, .. } => {
+            register_expression_euf_equations(subject, context, registry);
+        }
+        ExpressionKind::SpecPredicate {
+            subjects, target, ..
+        } => {
+            for s in subjects {
+                register_expression_euf_equations(s, context, registry);
+            }
+            register_expression_euf_equations(target, context, registry);
+        }
+        ExpressionKind::InfixSpecStatement {
+            subjects, right, ..
+        } => {
+            for s in subjects {
+                register_expression_euf_equations(s, context, registry);
+            }
+            register_expression_euf_equations(right, context, registry);
+        }
+        _ => {}
+    }
+}
+
+fn register_equivalent_command_euf_equations(
+    expr: &Expression,
+    signature: &str,
+    actuals: &[String],
+    context: &mut TypeContext,
+    registry: &SignatureRegistry,
+) {
+    let expr_key = context.normalize_key(&key_for_expression(expr));
+    for class in &registry.equivalence_classes {
+        let Some(from_member) = class.member(signature) else {
+            continue;
+        };
+        if from_member.params.len() != actuals.len() {
+            continue;
+        }
+        let param_map: HashMap<&str, String> = from_member
+            .params
+            .iter()
+            .zip(actuals)
+            .map(|(param, actual)| (param.as_str(), context.normalize_key(actual)))
+            .collect();
+        for other in &class.members {
+            if other.signature == signature {
+                continue;
+            }
+            let Some(other_info) = registry.type_infos.get(&other.signature) else {
+                continue;
+            };
+            let subst: HashMap<String, String> = other
+                .params
+                .iter()
+                .filter_map(|param| {
+                    param_map
+                        .get(param.as_str())
+                        .map(|val| (param.clone(), val.clone()))
+                })
+                .collect();
+            let other_key = context.normalize_key(&substitute_key(&other_info.type_key, &subst));
+            if other_key != expr_key {
+                context.euf.merge_keys(&expr_key, &other_key);
+            }
+        }
+    }
+}
+
+/// Computes the instantiated `through:` expression key for `x as \foo`,
+/// `x through \view`, or `x as \bar through \view` to equate in EUF (Q3.3).
+/// Returns `None` on warned canonical diamond paths (`paths.len() >= 2`).
+fn view_as_euf_through_key(
+    expression: &Expression,
+    target: Option<&TypeExpression>,
+    through: Option<&CommandExpression>,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Option<String> {
+    let lhs_key = effective_key_for_expression(expression, context, registry);
+    let mut lhs_ctx = context.clone();
+    let mut resolving = HashSet::new();
+    for fact in expression_result_facts(expression, &lhs_key, context, registry, &mut resolving) {
+        lhs_ctx.add_fact(fact);
+    }
+    lhs_ctx = context_with_cast_expression_facts(std::iter::once(expression), &lhs_ctx);
+
+    if let Some(command) = through {
+        let active_command = active_command_expression(command, context);
+        let shape = shape_for_command_expression(&active_command);
+        let signature = resolved_command_signature(&shape, registry);
+        let rule = registry.view_rules.iter().find(|r| r.signature == signature)?;
+        let info = registry.type_infos.get(&signature)?;
+        let actual_args: Vec<String> = command_expression_arguments(&active_command)
+            .into_iter()
+            .map(|arg| effective_key_for_expression(arg, context, registry))
+            .collect();
+        let (mut substitutions, _) = command_parameter_substitutions(
+            info,
+            &actual_args,
+            Some(&shape.arg_groups),
+            &lhs_ctx,
+        );
+        if let Some(cmd_ctx) = &active_command.context {
+            for argument in &cmd_ctx.arguments {
+                if let CommandContextArgument::Assignment { name, value, .. } = argument {
+                    substitutions.insert(
+                        name.clone(),
+                        effective_key_for_expression(value, &lhs_ctx, registry),
+                    );
+                }
+            }
+        }
+        let initial_holes = collect_unbound_holes(info, &substitutions);
+        let _ = solve_command_holes(
+            info,
+            &initial_holes,
+            &mut substitutions,
+            &lhs_ctx,
+            registry,
+            true,
+        );
+        let explicit_target = target.and_then(|ty| {
+            let lhs_expr = Expression::new(expression.span, ExpressionKind::Name(lhs_key.clone()));
+            fact_from_type_assertion_in_context(&lhs_expr, ty, &lhs_ctx)
+        });
+        let matched = match_explicit_view_directions(
+            rule,
+            &lhs_key,
+            &substitutions,
+            explicit_target.as_ref(),
+            &lhs_ctx,
+            registry,
+        );
+        if matched.len() == 1 && matched[0].1.unbound_target_using.is_empty() {
+            return matched[0].1.instantiated_through.clone();
+        }
+        return None;
+    }
+
+    let ty = target?;
+    let lhs_expr = Expression::new(expression.span, ExpressionKind::Name(lhs_key.clone()));
+    let required = fact_from_type_assertion_in_context(&lhs_expr, ty, &lhs_ctx)?;
+    canonical_view_chain_through_key(&lhs_key, &required, &lhs_ctx, registry)
+}
+
+/// Composes `through:` expressions along a UNIQUE canonical `Views:` path.
+/// Returns `None` if 0 paths exist, if >= 2 paths exist (diamond — Q3.3), or if
+/// any step on the chain omits `through:`.
+fn canonical_view_chain_through_key(
+    lhs_key: &str,
+    required: &TypeFact,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Option<String> {
+    let paths = find_canonical_view_paths(required, context, registry);
+    if paths.len() != 1 {
+        return None;
+    }
+    let path = &paths[0];
+    if path.is_empty() {
+        return None;
+    }
+
+    let mut cur_key = context.normalize_key(lhs_key);
+    let mut cur_facts = non_view_facts_for_subject(&cur_key, context, registry);
+    let mut cur_concrete = infix_command_signature_and_actuals_from_key(&cur_key)
+        .or_else(|| command_signature_and_actuals_from_key(&cur_key))
+        .filter(|(sig, _)| signature_is_defined_value(sig, registry))
+        .map(|(sig, actuals)| vec![(sig, actuals)])
+        .unwrap_or_default();
+
+    for step in path {
+        let rule = registry
+            .view_rules
+            .iter()
+            .find(|r| r.signature == step.signature)?;
+        let mut edge = None;
+        if !cur_concrete.is_empty() {
+            edge = match_view_rule_for_concrete_targets(
+                rule,
+                step.direction,
+                &cur_key,
+                &cur_concrete,
+                &HashMap::new(),
+                None,
+                context,
+                registry,
+            );
+        }
+        if edge.is_none() {
+            for fact in &cur_facts {
+                if let Some(found) = match_view_rule_for_single_fact(
+                    rule,
+                    step.direction,
+                    &cur_key,
+                    fact,
+                    &HashMap::new(),
+                    None,
+                    context,
+                    registry,
+                ) {
+                    edge = Some(found);
+                    break;
+                }
+            }
+        }
+        let edge = edge?;
+        let next_key = edge.instantiated_through?;
+        cur_key = next_key;
+        cur_concrete.clear();
+        cur_facts = edge
+            .target_fact
+            .map(|tf| {
+                let rebound = rebind_fact_subject_direct(&tf, &cur_key);
+                expand_non_view_closure(vec![rebound], context, registry)
+            })
+            .unwrap_or_default();
+    }
+
+    Some(cur_key)
 }
 
 /// Collects all facts directly derivable for `subject` WITHOUT firing any
@@ -24873,7 +25543,15 @@ fn format_view_as_expression(
     target: Option<&TypeExpression>,
     through: Option<&CommandExpression>,
 ) -> String {
-    let base = key_for_expression(expression);
+    let raw_base = key_for_expression(expression);
+    let base = if matches!(
+        unwrap_grouped_expression(expression).kind,
+        ExpressionKind::ViewAs { .. }
+    ) {
+        format!("({raw_base})")
+    } else {
+        raw_base
+    };
     match (target, through) {
         (Some(ty), Some(cmd)) => format!(
             "{base} as {} through {}",
@@ -25619,6 +26297,7 @@ fn assume_optional_where_clauses(
     for clause in &where_.arguments {
         check_clause(clause, context, path, locator, registry, event_log);
         collect_when_clause_assumptions(clause, context);
+        context.assume_clause_props(clause, registry);
     }
 }
 
@@ -29923,7 +30602,7 @@ fn expression_as_type_expression(expression: &Expression) -> Option<TypeExpressi
     }
 }
 
-fn substitute_fact(fact: &TypeFact, substitutions: &HashMap<String, String>) -> TypeFact {
+pub(super) fn substitute_fact(fact: &TypeFact, substitutions: &HashMap<String, String>) -> TypeFact {
     match fact {
         TypeFact::Is {
             subject,
@@ -30357,7 +31036,7 @@ fn facts_from_declaration_statement(statement: &DeclarationStatement) -> Vec<Typ
     }
 }
 
-fn facts_from_declaration_statement_in_context(
+pub(super) fn facts_from_declaration_statement_in_context(
     statement: &DeclarationStatement,
     context: &TypeContext,
 ) -> Vec<TypeFact> {
@@ -30918,7 +31597,7 @@ fn fact_from_spec_literal(literal: &SpecLiteral) -> Option<TypeFact> {
     }
 }
 
-fn fact_from_expression_in_context(
+pub(super) fn fact_from_expression_in_context(
     expression: &Expression,
     context: &TypeContext,
 ) -> Option<TypeFact> {
@@ -31047,7 +31726,7 @@ fn fact_from_type_assertion(subject: &Expression, ty: &TypeExpression) -> Option
     })
 }
 
-fn fact_from_type_assertion_in_context(
+pub(super) fn fact_from_type_assertion_in_context(
     subject: &Expression,
     ty: &TypeExpression,
     context: &TypeContext,
@@ -31689,7 +32368,7 @@ fn subject_keys_for_is_subject(subject: &IsSubject) -> Vec<String> {
     }
 }
 
-fn declaration_subject_keys(statement: &DeclarationStatement) -> Vec<String> {
+pub(super) fn declaration_subject_keys(statement: &DeclarationStatement) -> Vec<String> {
     match &statement.subject.kind {
         IsSubjectKind::Forms(forms) => forms
             .iter()
@@ -31705,7 +32384,7 @@ fn declaration_subject_keys(statement: &DeclarationStatement) -> Vec<String> {
     }
 }
 
-fn primary_subject_key(subject: &IsSubject) -> String {
+pub(super) fn primary_subject_key(subject: &IsSubject) -> String {
     match &subject.kind {
         IsSubjectKind::Forms(forms) => forms
             .iter()
@@ -31767,7 +32446,7 @@ fn key_for_spec_subject(subject: &SpecSubject) -> String {
     }
 }
 
-fn key_for_type_expression(ty: &TypeExpression) -> Option<(String, String)> {
+pub(super) fn key_for_type_expression(ty: &TypeExpression) -> Option<(String, String)> {
     match ty {
         TypeExpression::Builtin { chain, .. } => {
             let signature = format!("\\\\{}", format_chain(chain));
@@ -31809,7 +32488,7 @@ fn key_for_type_expression_in_context(
     }
 }
 
-fn key_for_expression(expression: &Expression) -> String {
+pub(super) fn key_for_expression(expression: &Expression) -> String {
     match &expression.kind {
         ExpressionKind::Name(name) | ExpressionKind::InferredName(name) => unstropped_name(name),
         ExpressionKind::Operator(operator) => operator.text.clone(),
@@ -32174,7 +32853,7 @@ fn key_for_binary_operator_parts(symbol: &str, kind: NamedOperatorKind, named: b
     }
 }
 
-fn key_for_non_command_type_expression(ty: &TypeExpression) -> String {
+pub(super) fn key_for_non_command_type_expression(ty: &TypeExpression) -> String {
     match ty {
         TypeExpression::Parameter { name, .. } => name.clone(),
         TypeExpression::Builtin { chain, .. } => format!("\\\\{}", format_chain(chain)),
@@ -32852,7 +33531,7 @@ fn key_for_declaration_statement(statement: &DeclarationStatement) -> String {
     key
 }
 
-fn command_expression_arguments(command: &CommandExpression) -> Vec<&Expression> {
+pub(super) fn command_expression_arguments(command: &CommandExpression) -> Vec<&Expression> {
     command
         .head_args
         .iter()
@@ -32873,7 +33552,7 @@ fn command_expression_arguments(command: &CommandExpression) -> Vec<&Expression>
         .collect()
 }
 
-fn infix_command_arguments(command: &InfixCommand) -> Vec<&Expression> {
+pub(super) fn infix_command_arguments(command: &InfixCommand) -> Vec<&Expression> {
     command
         .head_args
         .iter()

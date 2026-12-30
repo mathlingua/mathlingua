@@ -17405,6 +17405,628 @@ then:
             );
         }
     }
+
+    #[test]
+    fn stage3_euf_equality_propagates_types_refinements_specs_and_congruence() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage3-euf.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"
+[\set]
+Declares: X
+Requires:
+. capability: x_ "in" X :-> \\abstract
+Appendix:
+. called: "set"
+
+[\(finite)::set]
+Refines: X
+Appendix:
+. adjective: "finite"
+
+[\real]
+Declares: r
+Appendix:
+. called: "real"
+
+[\function:on{A}:to{B}]
+Declares: f(x_) ::= y_
+when: A, B is? \set
+specifies:
+. x_ "in" A
+. y_ "in" B
+Appendix:
+. called: "function"
+
+[\needs.real{x}]
+Declares: y
+when: x is? \real
+Appendix:
+. called: "needs real"
+
+[\needs.finite{S}]
+Declares: y
+when: S is? \(finite)::set
+Appendix:
+. called: "needs finite"
+
+[\needs.elem:in{S}{x}]
+Declares: y
+when:
+. S is? \set
+. x "in"? S
+Appendix:
+. called: "needs element"
+
+-- 1. Equality in `where:` propagates types, refinements, and specs across equal terms
+Theorem:
+given:
+. a is \real
+. b is \\anything
+. A is \(finite)::set
+. B is \set
+. x "in" A
+. f is \function:on{A}:to{B}
+where:
+. a = b
+. A = B
+then:
+. \needs.real{b}
+. \needs.finite{B}
+. \needs.elem:in{B}{x}
+. f(x) "in"? A
+
+-- 2. Equality in `when:` flows left-to-right to later clauses and body
+[\uses.when.eq{a, b}]
+Defines: y is \real
+when:
+. a, b is? \\anything
+. a = b
+. b is? \real
+expresses: y = a
+Appendix:
+. called: "uses when equality"
+
+-- 3. Function congruence in EUF propagates facts from f(a) to f(b)
+Theorem:
+given:
+. A is \set
+. f is \function:on{A}:to{A}
+. a, b "in" A
+where:
+. a = b
+. f(a) is? \real
+then:
+. \needs.real{f(b)}
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage3-euf.mlg")],
+            &mut event_log,
+        );
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+    }
+
+    #[test]
+    fn stage3_branch_sensitive_flow_piecewise_and_short_circuiting() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage3-flow.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"
+[\real]
+Declares: r
+Appendix:
+. called: "real"
+
+[\needs.real{x}]
+Declares: y
+when: x is? \real
+Appendix:
+. called: "needs real"
+
+-- 1. `piecewise:` negates prior `if:` and `elseIf:` guards into subsequent branches
+Theorem:
+given: x, y is \\anything
+then:
+. piecewise:
+  if:
+  . not: x is? \real
+  then: x = x
+  elseIf:
+  . not: y is? \real
+  then: \needs.real{x}
+  else:
+  . \needs.real{x}
+  . \needs.real{y}
+
+-- 2. Inline `\\piecewise` negates `if` guard in `else`
+Theorem:
+given: x is \\anything
+then: \\piecewise:if{\\not{x is? \real}}:then{x = x}:else{\needs.real{x}}
+
+-- 3. Left-to-right short-circuiting in `allOf:`, `anyOf:`, `suchThat:`, `\\and`, `\\or`
+Theorem:
+given: x, y is \\anything
+then:
+. allOf:
+  . x is? \real
+  . \needs.real{x}
+. anyOf:
+  . not: x is? \real
+  . \needs.real{x}
+. \\and{x is? \real; \needs.real{x}}
+. \\or{\\not{x is? \real}; \needs.real{x}}
+. exists: z is \\anything
+  suchThat:
+  . z = y
+  . y is? \real
+  . \needs.real{z}
+
+-- 4. Modus Ponens, biconditional, and disjunctive elimination in `where:`
+Theorem:
+given: a, b, c, d is \\anything
+where:
+. if: a is? \real
+  then: b is? \real
+. a is? \real
+. have: b is? \real
+  iff: c is? \real
+. anyOf:
+  . not: a is? \real
+  . d is? \real
+then:
+. \needs.real{b}
+. \needs.real{c}
+. \needs.real{d}
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage3-flow.mlg")],
+            &mut event_log,
+        );
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+    }
+
+    #[test]
+    fn stage3_library_driven_states_short_circuit_and_propositional_connectives() {
+        let temp_dir = TestDir::new();
+        let good_file = temp_dir.path().join("stage3-states-good.mlg");
+
+        // Deliberately use completely non-standard operator names (`\.my.conj./`,
+        // `\.my.impl./`, `\.my.disj./`, `\my.neg`) to prove zero names are hardcoded!
+        write_mlg_fixture(
+            &good_file,
+            r#"
+[\real]
+Declares: r
+Appendix:
+. called: "real"
+
+[\needs.real{x}]
+States:
+when: x is? \real
+that: x = x
+Appendix:
+. called: "needs real"
+
+[P \.my.conj./ Q]
+States:
+when: P, Q is? \\statement
+that:
+. allOf:
+  . P
+  . Q
+Appendix:
+. written: "P? \land Q?"
+
+[P \.my.impl./ Q]
+States:
+when: P, Q is? \\statement
+that:
+. if: P
+  then: Q
+Appendix:
+. written: "P? \Rightarrow Q?"
+
+[P \.my.disj./ Q]
+States:
+when: P, Q is? \\statement
+that:
+. anyOf:
+  . P
+  . Q
+Appendix:
+. written: "P? \lor Q?"
+
+[\my.neg{P}]
+States:
+when: P is? \\statement
+that:
+. not: P
+Appendix:
+. written: "\neg P?"
+
+Theorem:
+given: x, y, a, b is \\anything
+where:
+. (a = b) \.my.conj./ (b is? \real)
+. (x is? \real) \.my.disj./ (y is? \real)
+. \my.neg{x is? \real}
+then:
+. \needs.real{a}
+. \needs.real{y}
+. (x is? \real) \.my.conj./ (\needs.real{x})
+. (x is? \real) \.my.impl./ (\needs.real{x})
+. (\my.neg{x is? \real}) \.my.disj./ (\needs.real{x})
+"#,
+        )
+        .unwrap();
+
+        let mut good_log = EventLog::new();
+        let good_res = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage3-states-good.mlg")],
+            &mut good_log,
+        );
+        assert_eq!(good_res.files_checked, 1);
+        assert_eq!(
+            user_events(&good_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+
+        // A `have:`/`iff:` `States:` operator MUST check both sides independently
+        // (does NOT assume left when checking right — Q3.2).
+        let bad_dir = TestDir::new();
+        let bad_file = bad_dir.path().join("stage3-states-iff-independent.mlg");
+        write_mlg_fixture(
+            &bad_file,
+            r#"
+[\real]
+Declares: r
+Appendix:
+. called: "real"
+
+[\needs.real{x}]
+States:
+when: x is? \real
+that: x = x
+Appendix:
+. called: "needs real"
+
+[P \.my.equiv./ Q]
+States:
+when: P, Q is? \\statement
+that:
+. have: P
+  iff: Q
+Appendix:
+. written: "P? \iff Q?"
+
+Theorem:
+given: x is \\anything
+then: (x is? \real) \.my.equiv./ (\needs.real{x})
+"#,
+        )
+        .unwrap();
+
+        let mut bad_log = EventLog::new();
+        check_in(
+            bad_dir.path(),
+            &[PathBuf::from("stage3-states-iff-independent.mlg")],
+            &mut bad_log,
+        );
+        assert!(
+            user_events(&bad_log).iter().any(|ev| {
+                ev.as_message().is_some_and(|m| {
+                    m.level == Level::Error
+                        && m.message.contains("Could not establish requirement")
+                })
+            }),
+            "`have:`/`iff:` States operator must check both sides independently, got: {:#?}",
+            user_events(&bad_log)
+        );
+    }
+
+    #[test]
+    fn stage3_views_through_and_equivalent_in_euf_and_diamond_skip() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage3-views-euf.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\(finite)::set]
+Refines: X
+Appendix:
+. adjective: "finite"
+
+[\metric.space]
+Declares: M ::= (X, d)
+specifies:
+. X is \set
+. d is \set
+Appendix:
+. called: "metric space"
+
+[\metric.as.set]
+Views:
+canonically:
+from: M ::= (X, d) is \metric.space
+to: S is \set
+through: S := X
+Appendix:
+. called: "underlying set of metric space"
+
+[\needs.finite{A}]
+Declares: y
+when: A is? \(finite)::set
+Appendix:
+. called: "needs finite"
+
+-- Chained canonical views A -> B -> C with `through:`
+[\ta]
+Declares: a
+Appendix:
+. called: "A"
+
+[\tb]
+Declares: b
+Appendix:
+. called: "B"
+
+[\tc]
+Declares: c
+Appendix:
+. called: "C"
+
+[\(special)::tc]
+Refines: c
+Appendix:
+. adjective: "special"
+
+[\embed.b{a}]
+Defines: b is \tb
+when: a is? \ta
+Appendix:
+. written: "\iota_1(a?)"
+
+[\embed.c{b}]
+Defines: c is \tc
+when: b is? \tb
+Appendix:
+. written: "\iota_2(b?)"
+
+[\ta.to.tb]
+Views:
+canonically:
+from: a is \ta
+to: b is \tb
+through: b := \embed.b{a}
+Appendix:
+. called: "A -> B"
+
+[\tb.to.tc]
+Views:
+canonically:
+from: b is \tb
+to: c is \tc
+through: c := \embed.c{b}
+Appendix:
+. called: "B -> C"
+
+[\needs.special{c}]
+Declares: y
+when: c is? \(special)::tc
+Appendix:
+. called: "needs special"
+
+-- Equivalent commands in EUF
+[A \.op1./ B]
+Defines: C is \set
+when: A, B is? \set
+Appendix:
+. written: "A? \cap_1 B?"
+
+[A \.op2./ B]
+Defines: C is \set
+when: A, B is? \set
+Appendix:
+. written: "A? \cap_2 B?"
+
+[A \.op./ B]
+Equivalent:
+when: A, B is? \set
+to:
+. A \.op1./ B
+. A \.op2./ B
+
+Theorem:
+given:
+. M ::= (X, d) is \metric.space
+. a is \ta
+. A, B is \set
+where:
+. X is? \(finite)::set
+. \embed.c{\embed.b{a}} is? \(special)::tc
+. (A \.op1./ B) is? \(finite)::set
+then:
+. \needs.finite{M as \set}
+. \needs.special{a as \tc}
+. \needs.finite{A \.op./ B}
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage3-views-euf.mlg")],
+            &mut event_log,
+        );
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+
+        // Diamond canonical view skips automatic EUF equating on `a as \td`
+        // until explicitly disambiguated with `through` (Q3.3).
+        let diamond_dir = TestDir::new();
+        let diamond_file = diamond_dir.path().join("stage3-diamond-euf-skip.mlg");
+        write_mlg_fixture(
+            &diamond_file,
+            r#"
+[\ta]
+Declares: a
+Appendix:
+. called: "A"
+
+[\tb]
+Declares: b
+Appendix:
+. called: "B"
+
+[\tc]
+Declares: c
+Appendix:
+. called: "C"
+
+[\td]
+Declares: d
+Appendix:
+. called: "D"
+
+[\(special)::td]
+Refines: d
+Appendix:
+. adjective: "special"
+
+[\ab{a}]
+Defines: b is \tb
+when: a is? \ta
+Appendix:
+. written: "ab(a?)"
+
+[\bd{b}]
+Defines: d is \td
+when: b is? \tb
+Appendix:
+. written: "bd(b?)"
+
+[\ac{a}]
+Defines: c is \tc
+when: a is? \ta
+Appendix:
+. written: "ac(a?)"
+
+[\cd{c}]
+Defines: d is \td
+when: c is? \tc
+Appendix:
+. written: "cd(c?)"
+
+[\v.ab]
+Views:
+canonically:
+from: a is \ta
+to: b is \tb
+through: b := \ab{a}
+Appendix:
+. called: "A -> B"
+
+[\v.bd]
+Views:
+canonically:
+from: b is \tb
+to: d is \td
+through: d := \bd{b}
+Appendix:
+. called: "B -> D"
+
+[\v.ac]
+Views:
+canonically:
+from: a is \ta
+to: c is \tc
+through: c := \ac{a}
+Appendix:
+. called: "A -> C"
+
+[\v.cd]
+Views:
+canonically:
+from: c is \tc
+to: d is \td
+through: d := \cd{c}
+Appendix:
+. called: "C -> D"
+
+[\needs.special{d}]
+Declares: y
+when: d is? \(special)::td
+Appendix:
+. called: "needs special"
+
+-- Unambiguous explicit `through` equates with `\bd{\ab{a}}` and SUCCEEDS,
+-- while ambiguous diamond `a as \td` skips EUF equating and FAILS `\needs.special{a as \td}`.
+Theorem:
+given: a is \ta
+where: \bd{\ab{a}} is? \(special)::td
+then:
+. \needs.special{(a through \v.ab) through \v.bd}
+. \needs.special{a as \td}
+"#,
+        )
+        .unwrap();
+
+        let mut d_log = EventLog::new();
+        check_in(
+            diamond_dir.path(),
+            &[PathBuf::from("stage3-diamond-euf-skip.mlg")],
+            &mut d_log,
+        );
+        let errors: Vec<String> = user_events(&d_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .filter(|m| m.level == Level::Error)
+            .map(|m| m.message.clone())
+            .collect();
+        assert_eq!(
+            errors.len(),
+            1,
+            "expected ONLY ambiguous diamond `a as \\td` to fail (not explicit `through`), got: {errors:#?}"
+        );
+        assert!(
+            errors[0].contains("a as \\td"),
+            "expected error on `a as \\td`, got: {}",
+            errors[0]
+        );
+    }
 }
 
 #[cfg(test)]

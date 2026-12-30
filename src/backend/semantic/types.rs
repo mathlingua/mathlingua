@@ -456,6 +456,9 @@ pub(super) struct SignatureRegistry {
     pub(super) provided_symbols: Vec<ProvidedSymbolRule>,
     pub(super) cast_as_rules: Vec<CastAsRule>,
     pub(super) view_rules: Vec<ViewRule>,
+    /// Propositional connective / short-circuit flow derived directly from each
+    /// `States:` item's `that:` block (zero hardcoded operator names — Q3.2).
+    pub(super) states_connectives: HashMap<String, StatesConnective>,
     pub(super) collection_type_signatures: Vec<String>,
     /// Maps an abstract `Defines:` signature — one marked `abstractly:` — to the
     /// symbols it specifies but leaves for a `Realizes:` to supply.

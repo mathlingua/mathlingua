@@ -4,6 +4,8 @@ use crate::events::{EventLocation, EventLog, EventPosition, EventSpan, Level};
 use crate::frontend::*;
 mod check;
 mod definition;
+mod euf;
+mod facts;
 mod locator;
 mod rename;
 mod shapes;
@@ -24,6 +26,8 @@ pub use rename::{
 };
 pub use typeinfo::{CollectionTypeInfo, DocumentTypeInfo, TypeEntry};
 pub(crate) use uses::{collect_definition_locations, command_occurrences};
+use euf::*;
+use facts::*;
 use locator::*;
 use shapes::*;
 use typecheck::*;

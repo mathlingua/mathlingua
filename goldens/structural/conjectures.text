@@ -20,9 +20,9 @@ Appendix:
 . called: "A plausible result"
 . justification:
   . [conjecture.evidence]
-    for: (:logic.not:)
     have: x = x
-    asserting: x = x
+    for: (:logic.not:)
+    by: \some.thm
 . aliases:
   . [conjecture.alias]
     alias: conjecture(x_) :=> x

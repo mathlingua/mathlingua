@@ -156,6 +156,7 @@ pub(super) fn validate_document_types(
         begin_type_info_item(file, index, registry);
         validate_top_level_item_types(
             item,
+            index,
             proto_groups.get(index),
             file.path.as_path(),
             &mut locator,
@@ -202,6 +203,7 @@ struct TheoremLikeSections<'a> {
     where_: Option<&'a WhereSection>,
     then: &'a ThenSection,
     iff: Option<&'a IffSection>,
+    justification: Option<&'a JustificationSection>,
     aliases: Option<&'a AliasesSection>,
     proto_group: Option<&'a ProtoGroup>,
 }
@@ -214,6 +216,7 @@ impl<'a> TheoremLikeSections<'a> {
         where_: Option<&'a WhereSection>,
         then: &'a ThenSection,
         iff: Option<&'a IffSection>,
+        justification: Option<&'a JustificationSection>,
         aliases: Option<&'a AliasesSection>,
         proto_group: Option<&'a ProtoGroup>,
     ) -> Self {
@@ -223,6 +226,7 @@ impl<'a> TheoremLikeSections<'a> {
             where_,
             then,
             iff,
+            justification,
             aliases,
             proto_group,
         }
@@ -302,10 +306,20 @@ pub(super) struct TypeContext {
     /// Maps a symbol variable name (e.g. `xs` from `xs := \\symbol:for{x}`) to
     /// the underlying variable name (`x`) so `\\value:for{xs}` resolves to `x`.
     symbol_targets: HashMap<String, String>,
-    /// Maps a `Justification:` entry label (its `[label]` heading, dot-joined) to
-    /// its `have:`/`asserting:` group. A labeled specification `(.x.)[:label:]`
-    /// whose label is present here is established via the referenced group.
-    justifications: Rc<HashMap<String, HaveGroup>>,
+    /// Maps a `Justification:` entry label (from `for: (:label:)` or `[label]` heading)
+    /// to the ordered list of `JustificationEntry` items targeting that label.
+    justifications: Rc<HashMap<String, Vec<JustificationEntry>>>,
+    /// Maps in-scope labeled clauses/declarations (`[:label:]`) to their lowered
+    /// `PropFact` so `by: (:label:)` citations can verify directly against them.
+    labeled_facts: HashMap<String, PropFact>,
+    /// Index of the current top-level item in its document (for `mlg justify`).
+    pub(super) current_item_index: usize,
+    /// Primary heading signature of the current top-level item (for self/cycle checks).
+    pub(super) current_item_signature: Option<String>,
+    /// Symbols in the item's outer scope before entering nested quantifiers/bindings.
+    pub(super) outer_symbols: Rc<HashSet<String>>,
+    /// Active label of the enclosing labeled clause/spec/expression (if any).
+    pub(super) active_label: Option<String>,
     /// Labels declared in the enclosing group's `References:` section.
     reference_labels: Rc<HashSet<String>>,
     /// Item-local expression aliases from `Appendix: . aliases:`. These apply
@@ -427,9 +441,38 @@ impl TypeContext {
         let Some(goal) = lower_clause_to_prop_fact(clause, &scratch, registry) else {
             return false;
         };
-        scratch
-            .prop_facts
-            .prove(&goal, &scratch.euf, &|tf| prove_fact(tf, &scratch, registry))
+        scratch.prove_prop_fact(&goal, registry)
+    }
+
+    /// Proves a lowered `PropFact` against this context's `FactStore`, EUF,
+    /// and the full `TypeFact` prover.
+    pub(super) fn prove_prop_fact(
+        &self,
+        goal: &PropFact,
+        registry: &SignatureRegistry,
+    ) -> bool {
+        self.prop_facts
+            .prove(goal, &self.euf, &|tf| prove_fact(tf, self, registry))
+    }
+
+    pub(super) fn facts_slice(&self) -> &[TypeFact] {
+        &self.facts
+    }
+
+    pub(super) fn has_symbol(&self, name: &str) -> bool {
+        self.has_name(name)
+    }
+
+    pub(super) fn snapshot_outer_symbols(&mut self) {
+        self.outer_symbols = Rc::new(self.symbols.clone());
+    }
+
+    pub(super) fn record_labeled_fact(&mut self, label: &str, fact: PropFact) {
+        self.labeled_facts.insert(label.to_owned(), fact);
+    }
+
+    pub(super) fn labeled_fact(&self, label: &str) -> Option<&PropFact> {
+        self.labeled_facts.get(label)
     }
 
     fn add_collection_literal(&mut self, subject: String, literal: SetExpression) {
@@ -556,11 +599,11 @@ impl TypeContext {
         self.symbols.contains(name) || self.symbols.contains(&unstropped_name(name))
     }
 
-    fn set_justifications(&mut self, justifications: HashMap<String, HaveGroup>) {
+    fn set_justifications(&mut self, justifications: HashMap<String, Vec<JustificationEntry>>) {
         self.justifications = Rc::new(justifications);
     }
 
-    fn set_local_expression_aliases(&mut self, aliases: Vec<ExpressionAlias>) {
+    pub(super) fn set_local_expression_aliases(&mut self, aliases: Vec<ExpressionAlias>) {
         self.local_expression_aliases = Rc::new(aliases);
     }
 
@@ -568,8 +611,8 @@ impl TypeContext {
         self.local_expression_aliases = Rc::new(Vec::new());
     }
 
-    fn justification(&self, label: &str) -> Option<&HaveGroup> {
-        self.justifications.get(label)
+    fn justifications_for(&self, label: &str) -> Option<&[JustificationEntry]> {
+        self.justifications.get(label).map(Vec::as_slice)
     }
 
     fn activate_disambiguation(&self, key: &DisambiguationKey) -> Option<Self> {
@@ -862,7 +905,7 @@ fn specifies_item_statement(item: &IsOrViaItem) -> Option<&DeclarationStatement>
     match item {
         IsOrViaItem::Declaration(statement) => Some(statement),
         IsOrViaItem::Labeled { item, .. } => specifies_item_statement(item),
-        IsOrViaItem::IsVia(_) | IsOrViaItem::Have(_) => None,
+        IsOrViaItem::IsVia(_) => None,
     }
 }
 
@@ -2347,7 +2390,7 @@ fn facts_from_is_or_via_views(
     match item {
         IsOrViaItem::IsVia(statement) => facts_from_is_via_view(statement, context, registry),
         IsOrViaItem::Labeled { item, .. } => facts_from_is_or_via_views(item, context, registry),
-        IsOrViaItem::Declaration(_) | IsOrViaItem::Have(_) => Vec::new(),
+        IsOrViaItem::Declaration(_) => Vec::new(),
     }
 }
 
@@ -2757,7 +2800,7 @@ fn collect_specifies_subtype_facts(item: &IsOrViaItem, facts: &mut Vec<TypeFact>
             facts.extend(facts_from_is_statement(&statement.is_statement));
         }
         IsOrViaItem::Labeled { item, .. } => collect_specifies_subtype_facts(item, facts),
-        IsOrViaItem::Declaration(_) | IsOrViaItem::Have(_) => {}
+        IsOrViaItem::Declaration(_) => {}
     }
 }
 
@@ -3990,8 +4033,27 @@ fn validate_references_section(
     }
 }
 
+fn top_level_item_primary_signature(item: &TopLevelItem) -> Option<String> {
+    let heading = match item {
+        TopLevelItem::Declares(group) => Some(&group.heading),
+        TopLevelItem::Defines(group) => Some(&group.heading),
+        TopLevelItem::Realizes(group) => Some(&group.heading),
+        TopLevelItem::Refines(group) => Some(&group.heading),
+        TopLevelItem::States(group) => Some(&group.heading),
+        TopLevelItem::Axiom(group) => group.heading.as_ref(),
+        TopLevelItem::Theorem(group) => group.heading.as_ref(),
+        TopLevelItem::Conjecture(group) => group.heading.as_ref(),
+        TopLevelItem::Example(group) => group.heading.as_ref(),
+        TopLevelItem::Equivalent(group) => Some(&group.heading),
+        TopLevelItem::Views(group) => Some(&group.heading),
+        _ => None,
+    }?;
+    Some(shape_for_header(heading).signature)
+}
+
 fn validate_top_level_item_types(
     item: &TopLevelItem,
+    item_index: usize,
     proto_group: Option<&ProtoGroup>,
     path: &Path,
     locator: &mut SourceLocator<'_>,
@@ -4010,7 +4072,16 @@ fn validate_top_level_item_types(
         locator,
         event_log,
     );
+    validate_item_justification_labels(
+        item,
+        top_level_item_justification(item),
+        path,
+        locator,
+        event_log,
+    );
     let mut base_context = TypeContext::default();
+    base_context.current_item_index = item_index;
+    base_context.current_item_signature = top_level_item_primary_signature(item);
     base_context.set_reference_labels(defined_labels);
     base_context.set_justifications(build_justification_map(
         &top_level_item_justification(item).cloned(),
@@ -4091,6 +4162,14 @@ fn validate_top_level_item_types(
                 &mut context,
                 registry,
             );
+            apply_top_level_justifications(
+                group.justification.as_ref(),
+                &mut context,
+                path,
+                locator,
+                registry,
+                event_log,
+            );
             assume_optional_declares_specifies(
                 &group.specifies,
                 &mut context,
@@ -4104,7 +4183,6 @@ fn validate_top_level_item_types(
                 &group.specifies,
                 &mut context,
             );
-            validate_declares_justification_usage(group, path, locator, event_log);
             // The target and its `extends:` clauses are checked here, rather
             // than where the target's symbols are declared, because the type a
             // definition extends may name symbols that only `using:`/`when:`
@@ -4203,6 +4281,14 @@ fn validate_top_level_item_types(
                 event_log,
             );
             assume_destructured_parameter_components(&group.heading, &mut context, registry);
+            apply_top_level_justifications(
+                group.justification.as_ref(),
+                &mut context,
+                path,
+                locator,
+                registry,
+                event_log,
+            );
             complete_introduced_declaration_statement(
                 &group.defines.argument,
                 &mut context,
@@ -4303,6 +4389,14 @@ fn validate_top_level_item_types(
             );
             assume_destructured_parameter_components(&group.heading, &mut context, registry);
             assume_realized_declaration_components(group, &mut context, registry);
+            apply_top_level_justifications(
+                group.justification.as_ref(),
+                &mut context,
+                path,
+                locator,
+                registry,
+                event_log,
+            );
             assume_optional_specifies(
                 &group.specifies,
                 &mut context,
@@ -4402,6 +4496,14 @@ fn validate_top_level_item_types(
                 &mut context,
                 registry,
             );
+            apply_top_level_justifications(
+                group.justification.as_ref(),
+                &mut context,
+                path,
+                locator,
+                registry,
+                event_log,
+            );
             complete_introduced_declaration_statement(
                 &group.refines.argument,
                 &mut context,
@@ -4482,6 +4584,14 @@ fn validate_top_level_item_types(
                 registry,
                 event_log,
             );
+            apply_top_level_justifications(
+                group.justification.as_ref(),
+                &mut context,
+                path,
+                locator,
+                registry,
+                event_log,
+            );
             reject_specification_clauses(&group.that.arguments, path, locator, event_log);
             for clause in &group.that.arguments {
                 check_clause(clause, &context, path, locator, registry, event_log);
@@ -4515,6 +4625,7 @@ fn validate_top_level_item_types(
                 group.where_.as_ref(),
                 &group.then,
                 group.iff.as_ref(),
+                group.justification.as_ref(),
                 group.aliases.as_ref(),
                 proto_group,
             ),
@@ -4531,6 +4642,7 @@ fn validate_top_level_item_types(
                 group.where_.as_ref(),
                 &group.then,
                 group.iff.as_ref(),
+                group.justification.as_ref(),
                 group.aliases.as_ref(),
                 proto_group,
             ),
@@ -4547,6 +4659,7 @@ fn validate_top_level_item_types(
                 group.where_.as_ref(),
                 &group.then,
                 group.iff.as_ref(),
+                group.justification.as_ref(),
                 group.aliases.as_ref(),
                 proto_group,
             ),
@@ -4569,6 +4682,14 @@ fn validate_top_level_item_types(
                     event_log,
                 );
             }
+            apply_top_level_justifications(
+                group.justification.as_ref(),
+                &mut context,
+                path,
+                locator,
+                registry,
+                event_log,
+            );
             for item in &group.example.arguments {
                 if let ExampleItem::Clause(clause) = item {
                     check_clause(clause, &context, path, locator, registry, event_log);
@@ -4620,6 +4741,14 @@ fn validate_top_level_item_types(
             }
             assume_when_clauses(
                 &group.when,
+                &mut context,
+                path,
+                locator,
+                registry,
+                event_log,
+            );
+            apply_top_level_justifications(
+                group.justification.as_ref(),
                 &mut context,
                 path,
                 locator,
@@ -5105,7 +5234,7 @@ fn collect_direct_specifies_declarations<'a>(
         }
         // `is ... via ...` intentionally permits several subtype views over
         // different tuple slices; their overlap rules are validated separately.
-        IsOrViaItem::IsVia(_) | IsOrViaItem::Have(_) => {}
+        IsOrViaItem::IsVia(_) => {}
     }
 }
 
@@ -5116,41 +5245,10 @@ fn validate_nested_is_or_via_scopes(
     event_log: &mut EventLog,
 ) {
     match item {
-        IsOrViaItem::Have(group) => validate_have_group_scopes(group, path, locator, event_log),
         IsOrViaItem::Labeled { item, .. } => {
             validate_nested_is_or_via_scopes(item, path, locator, event_log)
         }
         IsOrViaItem::IsVia(_) | IsOrViaItem::Declaration(_) => {}
-    }
-}
-
-fn validate_have_group_scopes(
-    group: &HaveGroup,
-    path: &Path,
-    locator: &mut SourceLocator<'_>,
-    event_log: &mut EventLog,
-) {
-    validate_clause_scope(&group.have.arguments, "have:", path, locator, event_log);
-    validate_optional_clause_scope(
-        group
-            .asserting
-            .as_ref()
-            .map(|section| &section.arguments[..]),
-        "asserting:",
-        path,
-        locator,
-        event_log,
-    );
-    if let Some(section) = &group.because {
-        let clauses: Vec<Clause> = section
-            .arguments
-            .iter()
-            .filter_map(|item| match item {
-                BecauseItem::Clause(clause) => Some(clause.clone()),
-                BecauseItem::Text(_) => None,
-            })
-            .collect();
-        validate_optional_clause_scope(Some(&clauses), "because:", path, locator, event_log);
     }
 }
 
@@ -5420,9 +5518,6 @@ fn validate_nested_clause_scopes(
                 locator,
                 event_log,
             );
-        }
-        Clause::Have(group) => {
-            validate_have_group_scopes(group, path, locator, event_log);
         }
         Clause::Declaration(_) | Clause::Expression(_) => {}
     }
@@ -6404,6 +6499,15 @@ fn validate_theorem_like(
         }
     }
 
+    apply_top_level_justifications(
+        sections.justification,
+        &mut context,
+        path,
+        locator,
+        registry,
+        event_log,
+    );
+
     reject_specification_clauses(&sections.then.arguments, path, locator, event_log);
     for clause in &sections.then.arguments {
         check_clause(clause, &context, path, locator, registry, event_log);
@@ -6544,197 +6648,129 @@ fn assume_is_or_via_item(
         IsOrViaItem::Declaration(statement) => {
             assume_declaration_statement(statement, context, path, locator, registry, event_log);
         }
-        // Check the `have:` specification against its `asserting:` facts, then
-        // contribute its typing facts to the surrounding context (this is the
-        // sole pass over `specifies:` items, so the check happens here).
-        IsOrViaItem::Have(group) => {
-            check_have_group(group, context, path, locator, registry, event_log);
-            for statement in have_group_declarations(group) {
-                declare_declaration_statement_subjects(statement, context);
-                for fact in facts_from_declaration_statement_in_context(statement, context) {
-                    context.add_fact(fact);
-                }
-            }
-        }
-        // A labeled specification whose `[:label:]` matches a `Justification:`
-        // entry is established via that entry's `have:`/`asserting:`; then its
-        // facts are contributed. An unmatched label is checked inline as normal.
+        // A labeled specification whose `[:label:]` matches one or more
+        // `for: (:label:)` entries in `Appendix: . justification:` verifies and
+        // assumes those justifications into a local scope before checking `item`.
         IsOrViaItem::Labeled { label, item } => {
-            if establish_labeled_specification(
-                label, item, context, path, locator, registry, event_log,
-            ) {
-                assume_is_or_via_item_facts(item, context, registry);
-            } else {
-                assume_is_or_via_item(item, context, path, locator, registry, event_log);
+            let key = label.to_string();
+            let mut local_ctx = apply_justifications_for_label(
+                &key, context, path, locator, registry, event_log,
+            )
+            .unwrap_or_else(|| {
+                let mut c = context.clone();
+                c.active_label = Some(key.clone());
+                c
+            });
+            assume_is_or_via_item(item, &mut local_ctx, path, locator, registry, event_log);
+            assume_is_or_via_item_facts(item, context, registry);
+            if let Some(prop) = is_or_via_item_prop_fact(item, context, registry) {
+                context.record_labeled_fact(&key, prop);
             }
         }
     }
 }
 
-/// Checks a `have:` group. Any `asserting:` items are taken as true and used to
-/// check the `have:` items; `by:`/`because:` are justification whose command and
-/// theorem references are reference-validated elsewhere but which are never
-/// proven as logical consequences.
-fn check_have_group(
-    group: &HaveGroup,
+fn is_or_via_item_prop_fact(
+    item: &IsOrViaItem,
     context: &TypeContext,
-    path: &Path,
-    locator: &mut SourceLocator<'_>,
     registry: &SignatureRegistry,
-    event_log: &mut EventLog,
-) {
-    let mut asserted = context.clone();
-    if let Some(asserting) = &group.asserting {
-        for clause in &asserting.arguments {
-            assume_asserted_clause(clause, &mut asserted, path, locator, registry, event_log);
+) -> Option<PropFact> {
+    match item {
+        IsOrViaItem::Declaration(stmt) => {
+            lower_clause_to_prop_fact(&Clause::Declaration(stmt.clone()), context, registry)
         }
-    }
-    for clause in &group.have.arguments {
-        check_clause(clause, &asserted, path, locator, registry, event_log);
+        IsOrViaItem::Labeled { item, .. } => is_or_via_item_prop_fact(item, context, registry),
+        IsOrViaItem::IsVia(stmt) => {
+            let facts: Vec<PropFact> = facts_from_is_statement(&stmt.is_statement)
+                .into_iter()
+                .map(PropFact::Type)
+                .collect();
+            (!facts.is_empty()).then(|| conjunction(facts))
+        }
     }
 }
 
-/// Builds the `label -> have:/asserting: group` map for a `Justification:`
-/// section from each entry's `for:` label references (and optional `[label]` heading).
+/// Builds the `label -> ordered JustificationEntry list` map for an
+/// `Appendix: . justification:` section from each labeled entry's `for:` (and
+/// optional `[label]` heading). Label-free entries are evaluated at top level.
 fn build_justification_map(
     justification: &Option<JustificationSection>,
-) -> HashMap<String, HaveGroup> {
-    let mut map = HashMap::new();
+) -> HashMap<String, Vec<JustificationEntry>> {
+    let mut map: HashMap<String, Vec<JustificationEntry>> = HashMap::new();
     if let Some(section) = justification {
-        for group in &section.arguments {
-            if let Some(for_) = &group.for_ {
+        for entry in &section.arguments {
+            if let Some(for_) = &entry.for_ {
                 for label in &for_.arguments {
-                    map.insert(label.to_string(), group.clone());
+                    map.entry(label.to_string()).or_default().push(entry.clone());
                 }
             }
-            if let Some(heading) = &group.heading {
-                map.insert(heading.parts.join("."), group.clone());
+            if let Some(heading) = &entry.heading {
+                map.entry(heading.parts.join("."))
+                    .or_default()
+                    .push(entry.clone());
             }
         }
     }
     map
 }
 
-/// The canonical key of the specification an `IsOrViaItem` states, used to check
-/// that a labeled item and the `Justification:` entry it references restate the
-/// same specification. `None` for shapes without a simple key.
-fn spec_key_for_is_or_via_item(item: &IsOrViaItem) -> Option<String> {
-    match item {
-        IsOrViaItem::Declaration(statement) => Some(key_for_declaration_statement(statement)),
-        IsOrViaItem::Labeled { item, .. } => spec_key_for_is_or_via_item(item),
-        IsOrViaItem::IsVia(_) | IsOrViaItem::Have(_) => None,
-    }
-}
-
-/// The canonical key of the specification a `have:` clause states.
-fn spec_key_for_clause(clause: &Clause) -> Option<String> {
-    match clause {
-        Clause::Declaration(statement) => Some(key_for_declaration_statement(statement)),
-        Clause::Expression(expression) => Some(key_for_expression(expression)),
-        _ => None,
-    }
-}
-
-/// Whether a `Justification:` entry's `have:` restates exactly the labeled item it
-/// justifies (a single `have:` clause equal to the item). An item without a simple
-/// key is treated as matching so no spurious mismatch is reported.
-fn justification_have_matches_item(group: &HaveGroup, item: &IsOrViaItem) -> bool {
-    let Some(item_key) = spec_key_for_is_or_via_item(item) else {
-        return true;
-    };
-    justification_have_matches_key(group, &item_key)
-}
-
-fn justification_have_matches_key(group: &HaveGroup, item_key: &str) -> bool {
-    let have_keys: Vec<String> = group
-        .have
-        .arguments
-        .iter()
-        .filter_map(spec_key_for_clause)
-        .collect();
-    have_keys.len() == 1 && have_keys[0] == item_key
-}
-
-/// Resolves labels stored directly on a declaration statement. Statement
-/// parsers retain these labels in every declaration-bearing context, including
-/// ordinary clauses and quantifier bindings.
-fn establish_labeled_declaration_statement(
-    statement: &DeclarationStatement,
-    context: &TypeContext,
+/// Snapshots outer symbols and verifies/assumes every label-free top-level
+/// `Appendix: . justification:` entry in source order.
+fn apply_top_level_justifications(
+    justification: Option<&JustificationSection>,
+    context: &mut TypeContext,
     path: &Path,
     locator: &mut SourceLocator<'_>,
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
-) -> bool {
-    let item_key = key_for_declaration_statement(statement);
-    if let Some(label) = &statement.label {
-        let key = label.parts.join(".");
-        let Some(group) = context.justification(&key).cloned() else {
-            return false;
-        };
-        if !justification_have_matches_key(&group, &item_key) {
-            emit_error(
-                event_log,
+) {
+    context.snapshot_outer_symbols();
+    let Some(section) = justification else {
+        return;
+    };
+    for entry in &section.arguments {
+        if entry.for_.is_none() && entry.heading.is_none() {
+            verify_and_assume_justification_entry(
+                entry,
+                context,
                 path,
-                declaration_subject_keys(statement)
-                    .into_iter()
-                    .next()
-                    .and_then(|name| locator.locate_symbol(&name)),
-                format!(
-                    "The `have:` of `Justification:` entry `[{key}]` must restate the labeled specification exactly"
-                ),
+                locator,
+                registry,
+                event_log,
             );
         }
-        check_have_group(&group, context, path, locator, registry, event_log);
-        return true;
     }
-    false
 }
 
-/// Checks a labeled expression under the assertions supplied by its matching
-/// `Justification:` entry. This works at any expression depth because labeled
-/// expressions are ordinary primary expressions in the formulation grammar.
-fn establish_labeled_expression(
-    label: &Label,
-    expression: &Expression,
+/// Runs all `Appendix: . justification:` entries targeting `label` in source
+/// order against a clone of `context` and returns the enriched context.
+fn apply_justifications_for_label(
+    label: &str,
     context: &TypeContext,
     path: &Path,
     locator: &mut SourceLocator<'_>,
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
-) -> bool {
-    let key = label.parts.join(".");
-    let Some(group) = context.justification(&key).cloned() else {
-        return false;
-    };
-    if !justification_have_matches_key(&group, &key_for_expression(expression)) {
-        emit_error(
-            event_log,
+) -> Option<TypeContext> {
+    let entries = context.justifications_for(label)?.to_vec();
+    let mut enriched = context.clone();
+    enriched.active_label = Some(label.to_owned());
+    for entry in &entries {
+        verify_and_assume_justification_entry(
+            entry,
+            &mut enriched,
             path,
-            None,
-            format!(
-                "The `have:` of `Justification:` entry `[{key}]` must restate the labeled expression exactly"
-            ),
+            locator,
+            registry,
+            event_log,
         );
     }
-    check_have_group(&group, context, path, locator, registry, event_log);
-    true
+    Some(enriched)
 }
 
-/// The subject key of an `IsOrViaItem`, for locating diagnostics.
-fn is_or_via_item_subject_key(item: &IsOrViaItem) -> Option<String> {
-    match item {
-        IsOrViaItem::Declaration(statement) => {
-            declaration_subject_keys(statement).into_iter().next()
-        }
-        IsOrViaItem::Labeled { item, .. } => is_or_via_item_subject_key(item),
-        IsOrViaItem::IsVia(_) | IsOrViaItem::Have(_) => None,
-    }
-}
-
-/// Contributes the typing facts of an `IsOrViaItem` to `context` without checking
-/// it — used after a labeled item has already been established via a
-/// `Justification:` entry, so the specification is taken as given.
+/// Contributes the typing facts of an `IsOrViaItem` to `context` without
+/// re-checking it — used after a labeled item has already been checked under its
+/// local justification scope.
 fn assume_is_or_via_item_facts(
     item: &IsOrViaItem,
     context: &mut TypeContext,
@@ -6756,51 +6792,8 @@ fn assume_is_or_via_item_facts(
                 context.add_fact(fact);
             }
         }
-        IsOrViaItem::Have(group) => {
-            for statement in have_group_declarations(group) {
-                declare_declaration_statement_subjects(statement, context);
-                for fact in facts_from_declaration_statement_in_context(statement, context) {
-                    context.add_fact(fact);
-                }
-            }
-        }
         IsOrViaItem::Labeled { item, .. } => assume_is_or_via_item_facts(item, context, registry),
     }
-}
-
-/// Resolves a `[:label:]`-labeled specification against the `Justification:`
-/// entries in `context`. When the label matches an entry, verifies the entry
-/// restates `item`, establishes `item` via the entry's `have:`/`asserting:`, and
-/// returns `true`; a label with no matching entry returns `false` so the caller
-/// checks the item inline.
-fn establish_labeled_specification(
-    label: &Label,
-    item: &IsOrViaItem,
-    context: &TypeContext,
-    path: &Path,
-    locator: &mut SourceLocator<'_>,
-    registry: &SignatureRegistry,
-    event_log: &mut EventLog,
-) -> bool {
-    let key = label.to_string();
-    let Some(group) = context.justification(&key).cloned() else {
-        return false;
-    };
-    if !justification_have_matches_item(&group, item) {
-        let position =
-            is_or_via_item_subject_key(item).and_then(|name| locator.locate_symbol(&name));
-        emit_error(
-            event_log,
-            path,
-            position,
-            format!(
-                "The `have:` of `Justification:` entry `[{key}]` must restate the labeled \
-                 specification exactly"
-            ),
-        );
-    }
-    check_have_group(&group, context, path, locator, registry, event_log);
-    true
 }
 
 /// Collects the labels referenced by labeled specifications inside an
@@ -6814,7 +6807,7 @@ fn collect_is_or_via_referenced_labels(item: &IsOrViaItem, labels: &mut BTreeSet
         IsOrViaItem::Declaration(statement) => {
             collect_declaration_referenced_labels(statement, labels)
         }
-        IsOrViaItem::IsVia(_) | IsOrViaItem::Have(_) => {}
+        IsOrViaItem::IsVia(_) => {}
     }
 }
 
@@ -7151,7 +7144,6 @@ fn clause_heading(clause: &Clause) -> Option<&LabelHeader> {
         Clause::If(g) => g.heading.as_ref(),
         Clause::Iff(g) => g.heading.as_ref(),
         Clause::Piecewise(g) => g.heading.as_ref(),
-        Clause::Have(g) => g.heading.as_ref(),
         Clause::Declaration(_) | Clause::Expression(_) => None,
     }
 }
@@ -7289,16 +7281,6 @@ fn collect_clause_referenced_labels(clause: &Clause, labels: &mut BTreeSet<Strin
                 for clause in &section.arguments {
                     collect_clause_referenced_labels(clause, labels);
                 }
-            }
-        }
-        Clause::Have(group) => {
-            for clause in group.have.arguments.iter().chain(
-                group
-                    .asserting
-                    .iter()
-                    .flat_map(|section| section.arguments.iter()),
-            ) {
-                collect_clause_referenced_labels(clause, labels);
             }
         }
         Clause::Declaration(statement) => collect_declaration_referenced_labels(statement, labels),
@@ -7593,46 +7575,21 @@ fn collect_top_level_item_referenced_labels(
     }
 }
 
-/// Reports each `Justification:` entry of a `Declares:` group that no labeled
-/// specification references. Every entry must justify some labeled item.
-fn validate_declares_justification_usage(
-    group: &DeclaresGroup,
+/// Reports any `for: (:label:)` (or `[label]` heading) inside an item's
+/// `Appendix: . justification:` that does not match any label defined in the item.
+/// Label-free top-level justification entries are allowed on every item.
+fn validate_item_justification_labels(
+    item: &TopLevelItem,
+    justification: Option<&JustificationSection>,
     path: &Path,
     locator: &mut SourceLocator<'_>,
     event_log: &mut EventLog,
 ) {
-    let Some(justification) = &group.justification else {
+    let Some(justification) = justification else {
         return;
     };
     let mut referenced = BTreeSet::new();
-    if let DeclaresTarget::Declaration(statement) = &group.declares.argument {
-        collect_declaration_referenced_labels(statement, &mut referenced);
-    }
-    if let Some(extends) = &group.extends {
-        for item in &extends.arguments {
-            collect_declaration_referenced_labels(&item.statement, &mut referenced);
-        }
-    }
-    if let Some(specifies) = &group.specifies {
-        for item in &specifies.arguments {
-            collect_is_or_via_referenced_labels(item, &mut referenced);
-        }
-    }
-    if let Some(using) = &group.using {
-        for statement in &using.arguments {
-            collect_declaration_referenced_labels(statement, &mut referenced);
-        }
-    }
-    if let Some(when) = &group.when {
-        for clause in &when.arguments {
-            collect_clause_referenced_labels(clause, &mut referenced);
-        }
-    }
-    if let Some(satisfies) = &group.satisfies {
-        for clause in &satisfies.arguments {
-            collect_clause_referenced_labels(clause, &mut referenced);
-        }
-    }
+    collect_top_level_item_referenced_labels(item, &mut referenced);
     for entry in &justification.arguments {
         if let Some(for_) = &entry.for_ {
             for label in &for_.arguments {
@@ -7644,7 +7601,7 @@ fn validate_declares_justification_usage(
                         locator.locate_symbol(label.parts.last().map(String::as_str).unwrap_or("")),
                         format!(
                             "`Justification:` entry `[{key}]` is not referenced by any labeled \
-                             specification; every entry must justify a labeled item"
+                             item"
                         ),
                     );
                 }
@@ -7658,27 +7615,39 @@ fn validate_declares_justification_usage(
                     locator.locate_symbol(heading.parts.last().map(String::as_str).unwrap_or("")),
                     format!(
                         "`Justification:` entry `[{key}]` is not referenced by any labeled \
-                         specification; every entry must justify a labeled item"
+                         item"
                     ),
                 );
             }
-        } else {
-            emit_error(
-                event_log,
-                path,
-                None,
-                "Each `Justification:` entry must have a `for:` section so a labeled \
-                 specification can reference it",
-            );
         }
     }
 }
 
-/// Assumes an `asserting:`, `where:`, or `suchThat:` (on `exists:`/`existsUnique:`)
-/// clause as true. Unlike [`assume_clause`], predicate questions (`A \:subset?:/ B`,
-/// `x "in"? X`, `A is? \set`, `P is? \\statement`, `f is? \function.injective`) are
-/// validated and taken as their underlying facts so downstream type checks can rely
-/// on them without repeating them in `asserting:`.
+fn record_clause_labeled_fact(
+    clause: &Clause,
+    context: &mut TypeContext,
+    registry: &SignatureRegistry,
+) {
+    let label = match clause {
+        Clause::Declaration(stmt) => stmt.label.as_ref().map(|l| l.to_string()),
+        Clause::Expression(Expression {
+            kind: ExpressionKind::Labeled { label, .. },
+            ..
+        }) => Some(label.to_string()),
+        other => clause_heading(other).map(|h| h.parts.join(".")),
+    };
+    if let Some(key) = label
+        && let Some(prop) = lower_clause_to_prop_fact(clause, context, registry)
+    {
+        context.record_labeled_fact(&key, prop);
+    }
+}
+
+/// Assumes a `where:`, `when:`, or `suchThat:` (on `exists:`/`existsUnique:`)
+/// clause as true. Predicate questions (`A \:subset?:/ B`, `x "in"? X`,
+/// `A is? \set`, `P is? \\statement`, `f is? \function.injective`) are
+/// validated and taken as their underlying facts so downstream checks can rely
+/// on them.
 fn assume_asserted_clause(
     clause: &Clause,
     context: &mut TypeContext,
@@ -7687,6 +7656,7 @@ fn assume_asserted_clause(
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
+    record_clause_labeled_fact(clause, context, registry);
     match clause {
         Clause::AllOf(group) => {
             for clause in &group.all_of.arguments {
@@ -8596,7 +8566,7 @@ fn validate_is_or_via_view(
                 item, declared, described, context, path, locator, registry, event_log,
             );
         }
-        IsOrViaItem::Declaration(_) | IsOrViaItem::Have(_) => return,
+        IsOrViaItem::Declaration(_) => return,
     };
 
     let subject = primary_subject_key(&statement.is_statement.subject);
@@ -9026,11 +8996,6 @@ fn collect_is_or_via_site_symbols(item: &IsOrViaItem, symbols: &mut BTreeSet<Str
         IsOrViaItem::Declaration(statement) => {
             collect_declaration_statement_covered_symbols(statement, symbols)
         }
-        IsOrViaItem::Have(group) => {
-            for statement in have_group_declarations(group) {
-                collect_declaration_statement_covered_symbols(statement, symbols);
-            }
-        }
         IsOrViaItem::Labeled { item, .. } => collect_is_or_via_site_symbols(item, symbols),
     }
 }
@@ -9039,7 +9004,7 @@ fn is_or_via_item_is_subtype_view(item: &IsOrViaItem) -> bool {
     match item {
         IsOrViaItem::IsVia(_) => true,
         IsOrViaItem::Labeled { item, .. } => is_or_via_item_is_subtype_view(item),
-        IsOrViaItem::Declaration(_) | IsOrViaItem::Have(_) => false,
+        IsOrViaItem::Declaration(_) => false,
     }
 }
 
@@ -9340,11 +9305,6 @@ fn collect_is_or_via_covered_symbols(item: &IsOrViaItem, covered: &mut BTreeSet<
             if statement.definition.is_some() {
                 collect_is_subject_covered_symbols(&statement.subject, covered);
             } else {
-                collect_declaration_statement_covered_symbols(statement, covered);
-            }
-        }
-        IsOrViaItem::Have(group) => {
-            for statement in have_group_declarations(group) {
                 collect_declaration_statement_covered_symbols(statement, covered);
             }
         }
@@ -9901,7 +9861,6 @@ fn collect_clause_names(clause: &Clause, names: &mut BTreeSet<String>) {
                 }
             }
         }
-        Clause::Have(group) => collect_have_group_names(group, names),
         Clause::Declaration(statement) => collect_declaration_statement_names(statement, names),
         Clause::Expression(expression) => collect_expression_names(expression, names),
     }
@@ -9953,32 +9912,7 @@ fn collect_is_or_via_names(item: &IsOrViaItem, names: &mut BTreeSet<String>) {
         IsOrViaItem::Declaration(statement) => {
             collect_declaration_statement_names(statement, names)
         }
-        IsOrViaItem::Have(group) => collect_have_group_names(group, names),
         IsOrViaItem::Labeled { item, .. } => collect_is_or_via_names(item, names),
-    }
-}
-
-/// Collects the names referenced anywhere in a `have:` group.
-fn collect_have_group_names(group: &HaveGroup, names: &mut BTreeSet<String>) {
-    for clause in &group.have.arguments {
-        collect_clause_names(clause, names);
-    }
-    if let Some(asserting) = &group.asserting {
-        for clause in &asserting.arguments {
-            collect_clause_names(clause, names);
-        }
-    }
-    if let Some(section) = &group.by {
-        for expression in &section.arguments {
-            collect_expression_names(expression, names);
-        }
-    }
-    if let Some(section) = &group.because {
-        for item in &section.arguments {
-            if let BecauseItem::Clause(clause) = item {
-                collect_clause_names(clause, names);
-            }
-        }
     }
 }
 
@@ -10857,7 +10791,7 @@ fn reject_specification_clause(
 
 /// Applies [`reject_specification_clause`] to each clause in a statement-position
 /// clause list.
-fn reject_specification_clauses(
+pub(super) fn reject_specification_clauses(
     clauses: &[Clause],
     path: &Path,
     locator: &mut SourceLocator<'_>,
@@ -10926,7 +10860,7 @@ fn assume_clause(
     }
 }
 
-fn check_clause(
+pub(super) fn check_clause(
     clause: &Clause,
     context: &TypeContext,
     path: &Path,
@@ -10934,12 +10868,16 @@ fn check_clause(
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
-    if let Some(heading) = clause_heading(clause)
-        && let Some(group) = context.justification(&heading.parts.join(".")).cloned()
-    {
-        check_have_group(&group, context, path, locator, registry, event_log);
-        return;
-    }
+    let enriched = clause_heading(clause).map(|heading| {
+        let key = heading.parts.join(".");
+        apply_justifications_for_label(&key, context, path, locator, registry, event_log)
+            .unwrap_or_else(|| {
+                let mut c = context.clone();
+                c.active_label = Some(key);
+                c
+            })
+    });
+    let context = enriched.as_ref().unwrap_or(context);
     match clause {
         Clause::Not(group) => check_clause(
             &group.not.argument,
@@ -11094,9 +11032,6 @@ fn check_clause(
                     check_clause(clause, &negated_prior, path, locator, registry, event_log);
                 }
             }
-        }
-        Clause::Have(group) => {
-            check_have_group(group, context, path, locator, registry, event_log);
         }
         Clause::Declaration(statement) => {
             check_declaration_statement(statement, context, path, locator, registry, event_log);
@@ -12454,7 +12389,7 @@ fn assume_binding_or_spec(
     }
 }
 
-fn collect_clause_assumptions(clause: &Clause, context: &mut TypeContext) {
+pub(super) fn collect_clause_assumptions(clause: &Clause, context: &mut TypeContext) {
     match clause {
         Clause::Declaration(statement) => {
             declare_is_subject(&statement.subject, context);
@@ -12482,11 +12417,6 @@ fn collect_clause_assumptions(clause: &Clause, context: &mut TypeContext) {
         }
         Clause::Equivalently(group) => {
             for clause in &group.equivalently.arguments {
-                collect_clause_assumptions(clause, context);
-            }
-        }
-        Clause::Have(group) => {
-            for clause in &group.have.arguments {
                 collect_clause_assumptions(clause, context);
             }
         }
@@ -12542,11 +12472,16 @@ fn check_declaration_statement(
     event_log: &mut EventLog,
 ) {
     record_declaration_line_types(statement, context, registry);
-    if establish_labeled_declaration_statement(
-        statement, context, path, locator, registry, event_log,
-    ) {
-        return;
-    }
+    let enriched = statement.label.as_ref().map(|label| {
+        let key = label.to_string();
+        apply_justifications_for_label(&key, context, path, locator, registry, event_log)
+            .unwrap_or_else(|| {
+                let mut c = context.clone();
+                c.active_label = Some(key);
+                c
+            })
+    });
+    let context = enriched.as_ref().unwrap_or(context);
     check_is_subject(&statement.subject, context, path, locator, event_log);
     if let Some(expansion) = &statement.expansion {
         check_is_subject(expansion, context, path, locator, event_log);
@@ -13080,9 +13015,15 @@ fn assume_declaration_statement(
     // An assumed declaration — a `when: x is \real` line — is never checked, so
     // like `assume_fact_expression` it needs its own type-info hook.
     record_declaration_line_types(statement, context, registry);
-    let established = establish_labeled_declaration_statement(
-        statement, context, path, locator, registry, event_log,
-    );
+    let label_enriched = statement.label.as_ref().map(|label| {
+        let key = label.to_string();
+        apply_justifications_for_label(&key, context, path, locator, registry, event_log)
+            .unwrap_or_else(|| {
+                let mut c = context.clone();
+                c.active_label = Some(key);
+                c
+            })
+    });
     declare_inferred_parameters(statement, context, path, locator, registry, event_log);
     let preexisting_variadic_lengths = collect_preexisting_variadic_lengths(&statement.subject, context);
     declare_is_subject(&statement.subject, context);
@@ -13098,18 +13039,27 @@ fn assume_declaration_statement(
     if let Some(expansion) = &statement.expansion {
         declare_is_subject(expansion, context);
     }
-    if !established {
-        let prev_inferred = context.allow_inferred_names;
-        context.allow_inferred_names = true;
+    {
+        let mut check_ctx = label_enriched.unwrap_or_else(|| context.clone());
+        declare_is_subject(&statement.subject, &mut check_ctx);
+        if let Some(expansion) = &statement.expansion {
+            declare_is_subject(expansion, &mut check_ctx);
+        }
+        check_ctx.allow_inferred_names = true;
         if let Some(relation) = &statement.relation {
-            check_declaration_relation(relation, context, path, locator, registry, event_log);
+            check_declaration_relation(relation, &check_ctx, path, locator, registry, event_log);
         }
         assume_function_declaration_parameter_specs(statement, context, registry);
         check_declaration_spec_facts_supported(
-            statement, context, path, locator, registry, event_log,
+            statement, &check_ctx, path, locator, registry, event_log,
         );
-        check_declaration_definition(statement, context, path, locator, registry, event_log);
-        context.allow_inferred_names = prev_inferred;
+        check_declaration_definition(statement, &check_ctx, path, locator, registry, event_log);
+    }
+    if let Some(label) = &statement.label
+        && let Some(prop) =
+            lower_clause_to_prop_fact(&Clause::Declaration(statement.clone()), context, registry)
+    {
+        context.record_labeled_fact(&label.to_string(), prop);
     }
     if let Some(definition) = &statement.definition {
         register_expression_euf_equations(definition, context, registry);
@@ -13938,7 +13888,7 @@ fn mapping_pattern_shared_type(expression: &Expression) -> Option<&TypeExpressio
     }
 }
 
-fn check_expression(
+pub(super) fn check_expression(
     expression: &Expression,
     context: &TypeContext,
     path: &Path,
@@ -14092,11 +14042,16 @@ fn check_expression(
             check_expression(expression, context, path, locator, registry, event_log);
         }
         ExpressionKind::Labeled { expression, label } => {
-            if !establish_labeled_expression(
-                label, expression, context, path, locator, registry, event_log,
-            ) {
-                check_expression(expression, context, path, locator, registry, event_log);
-            }
+            let key = label.to_string();
+            let enriched = apply_justifications_for_label(
+                &key, context, path, locator, registry, event_log,
+            )
+            .unwrap_or_else(|| {
+                let mut c = context.clone();
+                c.active_label = Some(key);
+                c
+            });
+            check_expression(expression, &enriched, path, locator, registry, event_log);
         }
         ExpressionKind::Prefix {
             operator,
@@ -15179,9 +15134,6 @@ fn collect_defined_symbols_from_is_or_via_item(
             collect_defined_symbols_from_type(&statement.is_statement.ty, symbols);
             collect_defined_symbols_from_form(&statement.via, symbols);
         }
-        IsOrViaItem::Have(group) => {
-            collect_defined_symbols_from_have_group(group, symbols);
-        }
         IsOrViaItem::Labeled { item, .. } => {
             collect_defined_symbols_from_is_or_via_item(item, symbols);
         }
@@ -15206,29 +15158,49 @@ fn collect_defined_symbols_from_justification(
     let Some(justification) = justification else {
         return;
     };
-    for group in &justification.arguments {
-        collect_defined_symbols_from_have_group(group, symbols);
+    for entry in &justification.arguments {
+        collect_defined_symbols_from_clause(&entry.have, symbols);
+        collect_defined_symbols_from_proof_body(&entry.proof, symbols);
     }
 }
 
-fn collect_defined_symbols_from_have_group(group: &HaveGroup, symbols: &mut HashSet<String>) {
-    for clause in &group.have.arguments {
-        collect_defined_symbols_from_clause(clause, symbols);
-    }
-    if let Some(asserting) = &group.asserting {
-        for clause in &asserting.arguments {
-            collect_defined_symbols_from_clause(clause, symbols);
+fn collect_defined_symbols_from_proof_body(
+    proof: &JustificationProofBody,
+    symbols: &mut HashSet<String>,
+) {
+    match proof {
+        JustificationProofBody::By { by, because } => {
+            if let JustificationCitation::Expression(expr) = &by.citation {
+                collect_defined_symbols_from_expression(expr, symbols);
+            }
+            if let Some(because) = because {
+                for sub in &because.arguments {
+                    collect_defined_symbols_from_sub_proof(sub, symbols);
+                }
+            }
         }
-    }
-    if let Some(by) = &group.by {
-        for expr in &by.arguments {
-            collect_defined_symbols_from_expression(expr, symbols);
+        JustificationProofBody::Because(because) => {
+            for sub in &because.arguments {
+                collect_defined_symbols_from_sub_proof(sub, symbols);
+            }
         }
+        JustificationProofBody::Unverified { .. } => {}
     }
-    if let Some(because) = &group.because {
-        for item in &because.arguments {
-            if let BecauseItem::Clause(clause) = item {
-                collect_defined_symbols_from_clause(clause, symbols);
+}
+
+fn collect_defined_symbols_from_sub_proof(
+    sub: &JustificationSubProof,
+    symbols: &mut HashSet<String>,
+) {
+    match sub {
+        JustificationSubProof::Have { have, proof } => {
+            collect_defined_symbols_from_clause(have, symbols);
+            collect_defined_symbols_from_proof_body(proof, symbols);
+        }
+        JustificationSubProof::ForwardChain(steps) => {
+            for step in steps {
+                collect_defined_symbols_from_clause(&step.statement, symbols);
+                collect_defined_symbols_from_proof_body(&step.proof, symbols);
             }
         }
     }
@@ -15359,7 +15331,6 @@ fn collect_defined_symbols_from_clause(clause: &Clause, symbols: &mut HashSet<St
                 }
             }
         }
-        Clause::Have(group) => collect_defined_symbols_from_have_group(group, symbols),
     }
 }
 
@@ -17600,6 +17571,15 @@ fn check_builtin_type_predicate(
     if (!negated && holds) || (negated && !holds) {
         return;
     }
+    if !negated {
+        record_failed_obligation(
+            registry,
+            path,
+            position,
+            context,
+            PropFact::Type(required.clone()),
+        );
+    }
 
     let predicate = if negated { "is_not?" } else { "is?" };
     emit_error(
@@ -17697,10 +17677,18 @@ fn check_function_call_inputs(
         for (input, argument_subject) in input_checks {
             let required = instantiate_function_type_spec(input, &argument_subject);
             if !prove_fact(&required, &requirement_context, registry) {
+                let pos = locator.locate_symbol(name);
+                record_failed_obligation(
+                    registry,
+                    path,
+                    pos,
+                    &requirement_context,
+                    PropFact::Type(required.clone()),
+                );
                 emit_error(
                     event_log,
                     path,
-                    locator.locate_symbol(name),
+                    pos,
                     format!(
                         "Could not establish requirement `{}` for function `{name}`",
                         format_fact(&required)
@@ -19183,7 +19171,7 @@ fn bind_provided_symbol_owner_type_parameters(
     }
 }
 
-fn effective_key_for_expression(
+pub(super) fn effective_key_for_expression(
     expression: &Expression,
     context: &TypeContext,
     registry: &SignatureRegistry,
@@ -21476,6 +21464,13 @@ fn check_command_requirements(
             &variadic_actuals,
         ) {
             if !prove_fact_or_literal(&instantiated, &requirement_context, registry, 0) {
+                record_failed_obligation(
+                    registry,
+                    path,
+                    position,
+                    &requirement_context,
+                    PropFact::Type(instantiated.clone()),
+                );
                 let missing_conditions =
                     missing_membership_conditions(&instantiated, &requirement_context, registry);
                 let condition_note = if missing_conditions.is_empty() {
@@ -24926,11 +24921,6 @@ fn register_clause_euf_equations(
                 register_clause_euf_equations(c, context, registry);
             }
         }
-        Clause::Have(g) => {
-            for c in &g.have.arguments {
-                register_clause_euf_equations(c, context, registry);
-            }
-        }
         _ => {}
     }
 }
@@ -26045,7 +26035,7 @@ fn validate_views_item(
     assume_optional_where_clauses(right_where, &mut right_ctx, path, locator, registry, event_log);
 
     // Build combined context for `means:` and prose checking.
-    let means_ctx = if bidirectional {
+    let mut means_ctx = if bidirectional {
         let mut combined = left_ctx.clone();
         assume_views_endpoint_silent(right_decl, &mut combined, registry);
         if let Some(w) = right_where {
@@ -26057,6 +26047,31 @@ fn validate_views_item(
     } else {
         right_ctx.clone()
     };
+    apply_top_level_justifications(
+        group.justification.as_ref(),
+        &mut left_ctx,
+        path,
+        locator,
+        registry,
+        event_log,
+    );
+    if bidirectional {
+        // Also apply top-level justifications to `right_ctx` / `means_ctx` silently if needed.
+        if let Some(section) = &group.justification {
+            for entry in &section.arguments {
+                if entry.for_.is_none() && entry.heading.is_none() {
+                    assume_verified_clause(&entry.have, &mut right_ctx, registry);
+                    assume_verified_clause(&entry.have, &mut means_ctx, registry);
+                }
+            }
+        }
+    } else if let Some(section) = &group.justification {
+        for entry in &section.arguments {
+            if entry.for_.is_none() && entry.heading.is_none() {
+                assume_verified_clause(&entry.have, &mut means_ctx, registry);
+            }
+        }
+    }
 
     // Validate `through:` equations.
     if let Some(through) = &group.through {
@@ -29488,10 +29503,18 @@ fn check_variadic_index_expression(
     if prove_fact(&required, &child, registry) {
         return;
     }
+    let pos = locator.locate_symbol(target);
+    record_failed_obligation(
+        registry,
+        path,
+        pos,
+        &child,
+        PropFact::Type(required.clone()),
+    );
     emit_error(
         event_log,
         path,
-        locator.locate_symbol(target),
+        pos,
         format!(
             "Could not establish index requirement `{subject} is {}` for variadic parameter `{target}`",
             specification.ty
@@ -30766,25 +30789,8 @@ fn facts_from_is_or_via_item_in_context(
         IsOrViaItem::Declaration(statement) => {
             facts_from_declaration_statement_in_context(statement, context)
         }
-        IsOrViaItem::Have(group) => have_group_declarations(group)
-            .flat_map(|statement| facts_from_declaration_statement_in_context(statement, context))
-            .collect(),
         IsOrViaItem::Labeled { item, .. } => facts_from_is_or_via_item_in_context(item, context),
     }
-}
-
-/// The declaration statements a `have:` group's `have:` clauses stand for — the
-/// specification the group provides. Non-declaration `have:` clauses (bare
-/// statements or expressions) contribute no typing facts.
-fn have_group_declarations(group: &HaveGroup) -> impl Iterator<Item = &DeclarationStatement> {
-    group
-        .have
-        .arguments
-        .iter()
-        .filter_map(|clause| match clause {
-            Clause::Declaration(statement) => Some(statement),
-            _ => None,
-        })
 }
 
 fn function_form_variadic_input(form: &FunctionForm) -> FunctionVariadicInput {

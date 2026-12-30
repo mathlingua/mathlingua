@@ -51,20 +51,19 @@ Appendix:
 Id: "80bdeb53-b07a-411c-b7e2-7bd81e2059cb"
 
 
--- `Appendix:` `. justification:` holds labeled `have:` groups. A `[:label:]`
--- on a specification or clause points at a matching `for: (:label:)` entry.
+-- `Appendix:` `. justification:` holds verified `have:` entries (`have:` first,
+-- optional `for: (:label:)` targeting a labeled item in nested scope).
 [\product.pair.set]
 Declares: P ::= (A, B)
 specifies:
-. A is \set
+. (.A is \set.)[:first_factor:]
 . (.B is \set.)[:second_factor:]
 Appendix:
 . called: "ordered pair of sets"
 . justification:
-  . for: (:second_factor:)
-    have: B is \set
-    asserting: B is \set
-    because: "Both factors of the pair are assumed to be sets."
+  . have: A is? \set
+    for: (:second_factor:)
+    by: (:first_factor:)
 Id: "decbcbc2-aa62-430f-aa16-d044ea928c10"
 
 

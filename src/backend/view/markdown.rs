@@ -169,6 +169,7 @@ mod tests {
             proof_source: None,
             page: None,
             source: String::new(),
+            has_unverified_justifications: false,
             sections: vec![
                 SectionView {
                     label: "when".to_string(),

@@ -25,11 +25,9 @@ Appendix:
   . "axiom"
 . justification:
   . [axiom.justified]
+    have: x = x
     for: (:logic.if:)
-    have:
-    . x = x
-    asserting:
-    . x = x
+    by: \some.thm
 . aliases:
   . [axiom.alias]
     alias: axiom(x_) :=> x

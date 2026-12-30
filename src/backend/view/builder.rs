@@ -396,6 +396,7 @@ fn description_page_group(source_id: &str, text: String, registry: &RenderRegist
             text: render_scoped_text_markdown(&text, registry),
         }),
         source: String::new(),
+        has_unverified_justifications: false,
         sections: Vec::new(),
     }
 }
@@ -440,6 +441,7 @@ fn group_view(
     let parameter_destructurings =
         render_group_parameter_destructurings(&kind, group.heading.as_deref(), registry);
     let section_heading = group.heading.clone();
+    let has_unverified_justifications = group_has_unverified_justifications(&group.sections);
     let sections = group
         .sections
         .into_iter()
@@ -469,8 +471,26 @@ fn group_view(
         heading: group.heading,
         page,
         source,
+        has_unverified_justifications,
         sections,
     }
+}
+
+fn group_has_unverified_justifications(sections: &[ProtoSection]) -> bool {
+    let Some(justification) = appendix_sub_section(sections, "justification") else {
+        return false;
+    };
+    proto_section_has_unverified(justification)
+}
+
+fn proto_section_has_unverified(section: &ProtoSection) -> bool {
+    if section.label == "unverified" {
+        return true;
+    }
+    section.arguments.iter().any(|arg| match arg {
+        ProtoArgument::Group(group) => group.sections.iter().any(proto_section_has_unverified),
+        _ => false,
+    })
 }
 
 /// A theorem's optional proof, rendered as prose outside the statement card.

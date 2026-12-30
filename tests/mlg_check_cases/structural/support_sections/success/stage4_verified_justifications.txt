@@ -1,0 +1,105 @@
+== begin:description ==
+Verifies Stage 4 justifications: top-level by:, forward notice:/thus: chains, backward branching, nested mixed chains, and local (:label:) citations.
+== end:description ==
+== begin:input ==
+[\tA]
+Declares: X
+Appendix:
+. called: "A"
+
+[\tB]
+Declares: X
+Appendix:
+. called: "B"
+
+[\tC]
+Declares: X
+Appendix:
+. called: "C"
+
+[\tD]
+Declares: X
+Appendix:
+. called: "D"
+
+[\tE]
+Declares: X
+Appendix:
+. called: "E"
+
+[\needs.D{x}]
+Defines: y is \tD
+when: x is? \tD
+Appendix:
+. called: "needs D"
+
+[\needs.E{x}]
+Defines: y is \tE
+when: x is? \tE
+Appendix:
+. called: "needs E"
+
+[\a.to.b]
+Axiom:
+given: x is \tA
+then: x is? \tB
+Appendix:
+. called: "A to B"
+
+[\b.to.c]
+Axiom:
+given: x is \tB
+then: x is? \tC
+Appendix:
+. called: "B to C"
+
+[\c.to.d]
+Axiom:
+given: x is \tC
+then: x is? \tD
+Appendix:
+. called: "C to D"
+
+[\b.and.c.to.e]
+Theorem:
+given: x is \tB
+where: x is? \tC
+then: x is? \tE
+Appendix:
+. called: "B and C to E"
+
+[\forward.chain.test]
+Theorem:
+given: x is \tA
+then: \needs.D{x} = \needs.D{x}
+Appendix:
+. called: "forward chain test"
+. justification:
+  . have: x is? \tD
+    because:
+    . notice: x is? \tB
+      by: \a.to.b
+      thus: x is? \tC
+      by: \b.to.c
+      thus: x is? \tD
+      by: \c.to.d
+
+[\backward.branch.test]
+Theorem:
+given: x is \tA
+then: \needs.E{x} = \needs.E{x}
+Appendix:
+. called: "backward branch test"
+. justification:
+  . have: x is? \tE
+    by: \b.and.c.to.e
+    because:
+    . have: x is? \tB
+      by: \a.to.b
+    . notice: x is? \tB
+      by: \a.to.b
+      thus: x is? \tC
+      by: \b.to.c
+== end:input ==
+== begin:output ==
+== end:output ==

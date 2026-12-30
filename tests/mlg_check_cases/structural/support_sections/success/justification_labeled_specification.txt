@@ -1,18 +1,18 @@
 == begin:description ==
-Accepts a labeled specifies item backed by the matching labeled entry in Justification.
+Accepts a labeled specifies item backed by a verified justification entry citing an earlier labeled spec.
 == end:description ==
 == begin:input ==
 [\pair]
 Declares: P ::= (A, B)
 specifies:
-. A is \\anything
+. (.A is \\anything.)[:first:]
 . (.B is \\anything.)[:second:]
 Appendix:
 . called: "pair"
 . justification:
-  . for: (:second:)
-    have: B is \\anything
-    asserting: B is \\anything
+  . have: A is? \\anything
+    for: (:second:)
+    by: (:first:)
 == end:input ==
 == begin:output ==
 == end:output ==

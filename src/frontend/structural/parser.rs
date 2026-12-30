@@ -704,145 +704,447 @@ fn parse_optional_clauses_with_options(
     result.into()
 }
 
-/// Parses one or more required because items (clauses or quoted text) from a section.
-pub(in crate::frontend::structural::parser) fn parse_required_because_items(
+/// Parses a single required clause from a section (rejecting empty or multi-clause sections).
+fn parse_single_required_clause(
     section: &ProtoSection,
+    label: &str,
     tracker: &mut EventLog,
-) -> Option<OneOrMore<BecauseItem>> {
+) -> Option<Clause> {
     let starting_issue_count = tracker.issue_count();
-    let items = parse_optional_because_items(Some(section), tracker);
-    one_or_more(items, || {
+    let clauses = parse_optional_clauses(Some(section), label, tracker);
+    if clauses.is_empty() {
         if tracker.issue_count() == starting_issue_count {
             tracker.user_error_at_row(
                 Some(ORIGIN),
                 section.metadata.row,
-                "Expected clauses or text in `because`",
+                format!("Expected a clause in `{label}`"),
             );
         }
-    })
+        None
+    } else if clauses.len() > 1 {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            section.metadata.row,
+            format!("Expected a single clause in `{label}`"),
+        );
+        None
+    } else {
+        Some(clauses.into_iter().next().expect("non-empty clauses"))
+    }
 }
 
-/// Parses zero or more because items from an optional section.
-pub(in crate::frontend::structural::parser) fn parse_optional_because_items(
-    section: Option<&ProtoSection>,
+/// Parses a single `by:` citation: either a local label reference (`(:label:)`)
+/// or a theorem/axiom expression (`\thm`, `\thm{A}`, `\thm#given{...}`).
+fn parse_justification_citation(
+    section: &ProtoSection,
     tracker: &mut EventLog,
-) -> ZeroOrMore<BecauseItem> {
-    let Some(section) = section else {
-        return ZeroOrMore::default();
+) -> Option<JustificationBySection> {
+    let entries = section_entries(section);
+    if entries.is_empty() {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            section.metadata.row,
+            "Expected a theorem reference or label reference in `by`",
+        );
+        return None;
+    }
+    if entries.len() > 1 {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            section.metadata.row,
+            "Expected a single citation in `by`",
+        );
+        return None;
+    }
+    let (text, row) = match &entries[0] {
+        SectionEntry::Inline { text, row } => (*text, *row),
+        SectionEntry::Formulation {
+            text,
+            label: None,
+            row,
+        } => (*text, *row),
+        SectionEntry::Formulation { row, .. }
+        | SectionEntry::Text { row, .. }
+        | SectionEntry::Group { row, .. } => {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                *row,
+                "Expected a theorem reference or label reference in `by`",
+            );
+            return None;
+        }
     };
+    let trimmed = text.trim();
+    if trimmed.starts_with("(:") {
+        match parse_label_references(trimmed) {
+            Ok(mut labels) if labels.len() == 1 => Some(JustificationBySection {
+                citation: JustificationCitation::Label(labels.remove(0)),
+            }),
+            Ok(_) => {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    row,
+                    "Expected a single label reference in `by`",
+                );
+                None
+            }
+            Err(error) => {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    row,
+                    format!("Invalid label reference in `by`: {error}"),
+                );
+                None
+            }
+        }
+    } else {
+        match parse_expression(trimmed) {
+            Ok(expression) => Some(JustificationBySection {
+                citation: JustificationCitation::Expression(expression),
+            }),
+            Err(error) => {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    row,
+                    format!("Invalid citation expression in `by`: {error}"),
+                );
+                None
+            }
+        }
+    }
+}
 
-    let mut result = Vec::new();
-    for entry in section_entries(section) {
-        match entry {
-            SectionEntry::Inline { text, row } => {
-                if let Some(value) = strip_quoted_text(text) {
-                    result.push(BecauseItem::Text(OpenText(value)));
-                } else if let Ok(statement) = parse_refined_declaration_statement(text) {
-                    result.push(BecauseItem::Clause(Clause::Declaration(statement)));
-                } else {
-                    match parse_expression(text) {
-                        Ok(expression) => {
-                            result.push(BecauseItem::Clause(Clause::Expression(expression)))
-                        }
-                        Err(expression_error) => tracker.user_error_at_row(
-                            Some(ORIGIN),
-                            row,
-                            format!("Invalid because item in `because`: {expression_error}"),
-                        ),
-                    }
-                }
+enum ParsedBecauseBody {
+    SubProofs(JustificationBecauseSection),
+    Unverified(Option<OpenText>),
+}
+
+/// Parses `. unverified:` or `. unverified: "some reason"`.
+fn parse_justification_unverified(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<Option<OpenText>> {
+    ensure_no_heading(group, tracker)?;
+    let sections = identify_sections("unverified", &group.sections, tracker, &["unverified"])?;
+    let sec = section(&sections, "unverified")?;
+    let entries = section_entries(sec);
+    if entries.is_empty() {
+        return Some(None);
+    }
+    if entries.len() > 1 {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            sec.metadata.row,
+            "Expected at most one quoted reason string in `unverified`",
+        );
+        return None;
+    }
+    match &entries[0] {
+        SectionEntry::Inline { text, row } => match strip_quoted_text(text) {
+            Some(value) => Some(Some(OpenText(value))),
+            None => {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    *row,
+                    "Expected optional quoted text in `unverified`",
+                );
+                None
             }
-            SectionEntry::Text { text, .. } => {
-                let value = strip_quoted_text(text).unwrap_or_else(|| text.to_owned());
-                result.push(BecauseItem::Text(OpenText(value)));
-            }
-            SectionEntry::Formulation {
-                text,
-                label: entry_label,
+        },
+        SectionEntry::Text { text, .. } => {
+            let value = strip_quoted_text(text).unwrap_or_else(|| (*text).to_owned());
+            Some(Some(OpenText(value)))
+        }
+        SectionEntry::Formulation { row, .. } | SectionEntry::Group { row, .. } => {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                *row,
+                "Expected optional quoted text in `unverified`",
+            );
+            None
+        }
+    }
+}
+
+/// Parses a `because:` section inside `Appendix: . justification:`.
+fn parse_justification_because(
+    section: &ProtoSection,
+    allow_unverified: bool,
+    tracker: &mut EventLog,
+) -> Option<ParsedBecauseBody> {
+    let entries = section_entries(section);
+    if entries.is_empty() {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            section.metadata.row,
+            "Expected `. have:`, `. notice:`, or `. unverified:` items in `because`",
+        );
+        return None;
+    }
+
+    let has_unverified = entries.iter().any(|entry| {
+        matches!(
+            entry,
+            SectionEntry::Group { group, .. }
+                if first_section_label(group) == Some("unverified")
+        )
+    });
+
+    if has_unverified {
+        if !allow_unverified {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                section.metadata.row,
+                "`unverified:` cannot be combined with `by:`; wrap an individual unverified premise in `. have: <statement>` with `because: . unverified:`",
+            );
+            return None;
+        }
+        if entries.len() > 1 {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                section.metadata.row,
+                "`unverified:` must be the sole item in a `because:` section",
+            );
+            return None;
+        }
+        let SectionEntry::Group { group, .. } = &entries[0] else {
+            unreachable!();
+        };
+        let reason = parse_justification_unverified(group, tracker)?;
+        return Some(ParsedBecauseBody::Unverified(reason));
+    }
+
+    let mut sub_proofs = Vec::new();
+    for entry in entries {
+        let SectionEntry::Group { group, row } = entry else {
+            let row = match entry {
+                SectionEntry::Inline { row, .. }
+                | SectionEntry::Text { row, .. }
+                | SectionEntry::Formulation { row, .. } => row,
+                SectionEntry::Group { .. } => unreachable!(),
+            };
+            tracker.user_error_at_row(
+                Some(ORIGIN),
                 row,
-            } => {
-                if let Ok(mut statement) = parse_refined_declaration_statement(text) {
-                    if let Some(lbl) = entry_label {
-                        if statement.label.is_some() {
-                            tracker.user_error_at_row(
-                                Some(ORIGIN),
-                                row,
-                                format!("Declaration already has a label; multiple labels are not permitted"),
-                            );
-                        } else {
-                            match parse_label_header(lbl) {
-                                Ok(header) => {
-                                    statement.label = Some(Label {
-                                        span: header.span,
-                                        parts: header.parts,
-                                    });
-                                }
-                                Err(error) => {
-                                    tracker.user_error_at_row(
-                                        Some(ORIGIN),
-                                        row,
-                                        format!("Invalid label `{lbl}`: {error}"),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    result.push(BecauseItem::Clause(Clause::Declaration(statement)));
-                    continue;
-                }
-
-                match parse_expression(text) {
-                    Ok(mut expression) => {
-                        if let Some(lbl) = entry_label {
-                            if matches!(&expression.kind, ExpressionKind::Labeled { .. }) {
-                                tracker.user_error_at_row(
-                                    Some(ORIGIN),
-                                    row,
-                                    format!("Expression already has a label; multiple labels are not permitted"),
-                                );
-                            } else {
-                                match parse_label_header(lbl) {
-                                    Ok(header) => {
-                                        let span = expression.span;
-                                        expression = Expression {
-                                            span,
-                                            kind: ExpressionKind::Labeled {
-                                                expression: Box::new(expression),
-                                                label: Label {
-                                                    span: header.span,
-                                                    parts: header.parts,
-                                                },
-                                            },
-                                        };
-                                    }
-                                    Err(error) => {
-                                        tracker.user_error_at_row(
-                                            Some(ORIGIN),
-                                            row,
-                                            format!("Invalid label `{lbl}`: {error}"),
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                        result.push(BecauseItem::Clause(Clause::Expression(expression)));
-                    }
-                    Err(expression_error) => tracker.user_error_at_row(
-                        Some(ORIGIN),
-                        row,
-                        format!("Invalid because item in `because`: {expression_error}"),
-                    ),
+                "Expected a `. have:`, `. notice:`, or `. unverified:` group in `because`",
+            );
+            continue;
+        };
+        match first_section_label(group) {
+            Some("have") => {
+                if let Some(sub) = parse_justification_sub_have(group, tracker) {
+                    sub_proofs.push(sub);
                 }
             }
-            SectionEntry::Group { group, .. } => {
-                if let Some(clause) = parse_clause_group(group, tracker) {
-                    result.push(BecauseItem::Clause(clause));
+            Some("notice") => {
+                if let Some(sub) = parse_justification_forward_chain(group, tracker) {
+                    sub_proofs.push(sub);
                 }
+            }
+            Some("for") => {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    row,
+                    "`for:` is only allowed on top-level `justification:` entries, not inside `because:`",
+                );
+            }
+            Some(other) => {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    row,
+                    format!(
+                        "Unexpected group `{other}` in `because:`; expected `have:`, `notice:`, or `unverified:`"
+                    ),
+                );
+            }
+            None => {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    row,
+                    "Expected a `. have:`, `. notice:`, or `. unverified:` group in `because`",
+                );
             }
         }
     }
 
-    result.into()
+    let arguments = one_or_more(sub_proofs.into(), || {})?;
+    Some(ParsedBecauseBody::SubProofs(JustificationBecauseSection {
+        arguments,
+    }))
+}
+
+/// Parses a `<proof-body>` starting at `sections[start_index]`.
+/// Returns the parsed body and the index immediately after its consumed sections.
+fn parse_proof_body_from_sections(
+    sections: &[ProtoSection],
+    start_index: usize,
+    owner_row: usize,
+    owner_label: &str,
+    tracker: &mut EventLog,
+) -> Option<(JustificationProofBody, usize)> {
+    let Some(first) = sections.get(start_index) else {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            owner_row,
+            format!("Expected `by:` or `because:` after `{owner_label}:`"),
+        );
+        return None;
+    };
+
+    match first.label.as_str() {
+        "by" => {
+            let by = parse_justification_citation(first, tracker)?;
+            let mut next = start_index + 1;
+            let because = if let Some(sec) = sections.get(next)
+                && sec.label == "because"
+            {
+                next += 1;
+                match parse_justification_because(sec, false, tracker)? {
+                    ParsedBecauseBody::SubProofs(sub) => Some(sub),
+                    ParsedBecauseBody::Unverified(_) => unreachable!(),
+                }
+            } else {
+                None
+            };
+            Some((JustificationProofBody::By { by, because }, next))
+        }
+        "because" => match parse_justification_because(first, true, tracker)? {
+            ParsedBecauseBody::SubProofs(sub) => {
+                Some((JustificationProofBody::Because(sub), start_index + 1))
+            }
+            ParsedBecauseBody::Unverified(reason) => {
+                Some((JustificationProofBody::Unverified { reason }, start_index + 1))
+            }
+        },
+        "asserting" => {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                first.metadata.row,
+                "`asserting:` has been retired; use `by:` or `because:` (with `. unverified:` for unverified drafting steps)",
+            );
+            None
+        }
+        other => {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                first.metadata.row,
+                format!("Expected `by:` or `because:` after `{owner_label}:` but found `{other}:`"),
+            );
+            None
+        }
+    }
+}
+
+/// Parses a `. have: <clause> <proof-body>` sub-goal inside `because:`.
+fn parse_justification_sub_have(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<JustificationSubProof> {
+    ensure_no_heading(group, tracker)?;
+    let first = group.sections.first()?;
+    if first.label != "have" {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            first.metadata.row,
+            format!("Expected `have:` in `because:` but found `{}:`", first.label),
+        );
+        return None;
+    }
+    let have = parse_single_required_clause(first, "have", tracker)?;
+    if let Some(second) = group.sections.get(1)
+        && second.label == "for"
+    {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            second.metadata.row,
+            "`for:` is only allowed on top-level `justification:` entries, not inside `because:`",
+        );
+        return None;
+    }
+    let (proof, next_idx) =
+        parse_proof_body_from_sections(&group.sections, 1, first.metadata.row, "have", tracker)?;
+    if let Some(extra) = group.sections.get(next_idx) {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            extra.metadata.row,
+            format!("Unexpected section `{}:` in `have:` justification sub-goal", extra.label),
+        );
+        return None;
+    }
+    Some(JustificationSubProof::Have { have, proof })
+}
+
+/// Parses a contiguous `. notice: ... thus: ...` forward chain inside `because:`.
+fn parse_justification_forward_chain(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<JustificationSubProof> {
+    ensure_no_heading(group, tracker)?;
+    let first = group.sections.first()?;
+    if first.label != "notice" {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            first.metadata.row,
+            format!("Expected `notice:` to start forward chain but found `{}:`", first.label),
+        );
+        return None;
+    }
+
+    let mut steps = Vec::new();
+    let mut index = 0;
+    while let Some(sec) = group.sections.get(index) {
+        let kind = match sec.label.as_str() {
+            "notice" => JustificationForwardKind::Notice,
+            "thus" if !steps.is_empty() => JustificationForwardKind::Thus,
+            "thus" => {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    sec.metadata.row,
+                    "A forward chain must begin with `notice:`, not `thus:`",
+                );
+                return None;
+            }
+            other => {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    sec.metadata.row,
+                    format!(
+                        "Expected `notice:` or `thus:` in forward justification chain, found `{other}:`"
+                    ),
+                );
+                return None;
+            }
+        };
+        let statement = parse_single_required_clause(sec, &sec.label, tracker)?;
+        let (proof, next_idx) = parse_proof_body_from_sections(
+            &group.sections,
+            index + 1,
+            sec.metadata.row,
+            &sec.label,
+            tracker,
+        )?;
+        steps.push(JustificationForwardStep {
+            kind,
+            statement,
+            proof,
+        });
+        index = next_idx;
+    }
+
+    if steps.len() < 2
+        || steps
+            .last()
+            .is_none_or(|step| step.kind != JustificationForwardKind::Thus)
+    {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            first.metadata.row,
+            "A `notice:` forward chain must contain at least one `thus:` step and end with `thus:`",
+        );
+        return None;
+    }
+
+    Some(JustificationSubProof::ForwardChain(steps))
 }
 
 /// Parses exactly one required formulation from a section.
@@ -1569,73 +1871,64 @@ pub(super) fn parse_have_clause(group: &ProtoGroup, tracker: &mut EventLog) -> O
     })
 }
 
-/// Parses a `have:`/`asserting:`/`by?:`/`because?:` group.
-pub(super) fn parse_have_group(group: &ProtoGroup, tracker: &mut EventLog) -> Option<HaveGroup> {
-    let heading = parse_optional_label_heading(group, tracker)?;
-    let sections = identify_sections(
-        "have",
-        &group.sections,
-        tracker,
-        &["have", "asserting?", "by?", "because?"],
-    )?;
-    Some(HaveGroup {
-        heading,
-        for_: None,
-        have: HaveSection {
-            arguments: parse_required_clauses(section(&sections, "have")?, "have", tracker)?,
-        },
-        asserting: sections.get("asserting").copied().and_then(|section| {
-            parse_required_clauses(section, "asserting", tracker)
-                .map(|arguments| AssertingSection { arguments })
-        }),
-        by: sections.get("by").copied().and_then(|section| {
-            parse_required_formulations(section, "by", tracker, parse_expression)
-                .map(|arguments| HaveBySection { arguments })
-        }),
-        because: sections.get("because").copied().and_then(|section| {
-            parse_required_because_items(section, tracker)
-                .map(|arguments| BecauseSection { arguments })
-        }),
-    })
-}
-
-/// Parses a `for:`/`have:`/`asserting?:`/`by?:`/`because?:` group inside `Justification:`.
-pub(super) fn parse_justification_have_group(
+/// Parses a top-level `have:`/`for?:`/`<proof-body>` entry inside `Appendix: . justification:`.
+pub(super) fn parse_justification_entry(
     group: &ProtoGroup,
     tracker: &mut EventLog,
-) -> Option<HaveGroup> {
+) -> Option<JustificationEntry> {
     let heading = parse_optional_label_heading(group, tracker)?;
-    let sections = identify_sections(
-        "Justification",
+    let first = group.sections.first()?;
+    if first.label == "for" {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            first.metadata.row,
+            "In `justification:`, place `have:` before `for:`",
+        );
+        return None;
+    }
+    if first.label != "have" {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            first.metadata.row,
+            format!("Expected `have:` in `justification:` but found `{}:`", first.label),
+        );
+        return None;
+    }
+
+    let have = parse_single_required_clause(first, "have", tracker)?;
+    let mut index = 1;
+    let for_ = if let Some(sec) = group.sections.get(index)
+        && sec.label == "for"
+    {
+        index += 1;
+        Some(ForSection {
+            arguments: parse_required_label_references(sec, "for", tracker)?,
+        })
+    } else {
+        None
+    };
+
+    let (proof, next_idx) = parse_proof_body_from_sections(
         &group.sections,
+        index,
+        first.metadata.row,
+        "have",
         tracker,
-        &["for?", "have", "asserting?", "by?", "because?"],
     )?;
-    Some(HaveGroup {
+    if let Some(extra) = group.sections.get(next_idx) {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            extra.metadata.row,
+            format!("Unexpected section `{}:` in `justification:` entry", extra.label),
+        );
+        return None;
+    }
+
+    Some(JustificationEntry {
         heading,
-        for_: sections.get("for").copied().and_then(|section| {
-            parse_required_label_references(
-                section,
-                "for",
-                tracker,
-            )
-            .map(|arguments| ForSection { arguments })
-        }),
-        have: HaveSection {
-            arguments: parse_required_clauses(section(&sections, "have")?, "have", tracker)?,
-        },
-        asserting: sections.get("asserting").copied().and_then(|section| {
-            parse_required_clauses(section, "asserting", tracker)
-                .map(|arguments| AssertingSection { arguments })
-        }),
-        by: sections.get("by").copied().and_then(|section| {
-            parse_required_formulations(section, "by", tracker, parse_expression)
-                .map(|arguments| HaveBySection { arguments })
-        }),
-        because: sections.get("because").copied().and_then(|section| {
-            parse_required_because_items(section, tracker)
-                .map(|arguments| BecauseSection { arguments })
-        }),
+        have,
+        for_,
+        proof,
     })
 }
 
@@ -2005,7 +2298,7 @@ fn parse_clause_group_with_options(
         }
         "let" => parse_let_clause(group, tracker).map(Clause::Let),
         "if" => parse_if_clause(group, tracker).map(Clause::If),
-        "have" => parse_have_or_assertion(group, tracker),
+        "have" => parse_have_clause(group, tracker).map(Clause::Iff),
         "piecewise" => parse_piecewise_clause(group, tracker).map(Clause::Piecewise),
         "equivalently" => parse_equivalently_clause(group, tracker).map(Clause::Equivalently),
         other => {
@@ -4652,15 +4945,17 @@ fn parse_required_specify_items(
                 }
             }
             SectionEntry::Group { group, row } => {
-                if group.sections.first().map(|section| section.label.as_str()) == Some("have") {
-                    if let Some(have) = parse_have_group(group, tracker) {
-                        result.push(IsOrViaItem::Have(Box::new(have)));
-                    }
+                if first_section_label(group) == Some("have") {
+                    tracker.user_error_at_row(
+                        Some(ORIGIN),
+                        row,
+                        "Inline `have:` justifications in `specifies` have been retired; move justifications to `Appendix: . justification:`".to_owned(),
+                    );
                 } else {
                     tracker.user_error_at_row(
                         Some(ORIGIN),
                         row,
-                        "Expected a specification or a `have:` group in `specifies`".to_owned(),
+                        "Expected a specification formulation in `specifies`".to_owned(),
                     );
                 }
             }
@@ -4682,21 +4977,6 @@ fn parse_required_specify_items(
             );
         }
     })
-}
-
-/// Dispatches a `have:` clause group. `have:`/`iff:` is the shorthand iff
-/// clause; every other `have:` shape is the optionally-asserting escape hatch.
-fn parse_have_or_assertion(group: &ProtoGroup, tracker: &mut EventLog) -> Option<Clause> {
-    let has_assertion_section = group
-        .sections
-        .iter()
-        .any(|section| matches!(section.label.as_str(), "asserting" | "by" | "because"));
-    let has_iff = group.sections.iter().any(|section| section.label == "iff");
-    if has_assertion_section || !has_iff {
-        parse_have_group(group, tracker).map(|group| Clause::Have(Box::new(group)))
-    } else {
-        parse_have_clause(group, tracker).map(Clause::Iff)
-    }
 }
 
 fn parse_definition_requirement(
@@ -5050,7 +5330,7 @@ fn parse_appendix(
                         sec,
                         "justification",
                         tracker,
-                        parse_justification_have_group,
+                        parse_justification_entry,
                     )
                     .map(|arguments| JustificationSection { arguments });
                 }
@@ -5418,9 +5698,10 @@ mod tests {
     };
     use crate::frontend::structural::ast::{
         AliasItem, AliasKind, BindingOrSpec, Clause, DeclaresTarget, Document, DocumentedItem,
-        EnablesItem, ExampleItem, MetadataItem, ReferenceItem, RelationEndpoints,
-        RelationSpecifies, RelationSubject, RequiresItem, ResourceItem, SpecifyItem,
-        TopLevelItem, BecauseItem, ViewsEndpoints,
+        EnablesItem, ExampleItem, JustificationCitation, JustificationForwardKind,
+        JustificationProofBody, JustificationSubProof, MetadataItem, ReferenceItem,
+        RelationEndpoints, RelationSpecifies, RelationSubject, RequiresItem, ResourceItem,
+        SpecifyItem, TopLevelItem, ViewsEndpoints,
     };
 
     fn split_test_chunks(text: &str) -> Vec<String> {
@@ -5633,11 +5914,9 @@ Appendix:
   written:
   . "plus"
 . justification:
-  . for: (:proof.label:)
-    have:
-    . x = x
-    asserting:
-    . x = x
+  . have: x = x
+    for: (:proof.label:)
+    by: \some.thm
 . aliases:
   . [alias.expr]
     alias: plus(x_, y_) :=> x + y
@@ -5659,11 +5938,10 @@ Appendix:
   called:
   . "addition"
 . justification:
-  . for: (:proof.by:)
-    have:
-    . y = y
-    asserting:
-    . y = y
+  . have: y = y
+    for: (:proof.by:)
+    because:
+    . unverified:
 . aliases:
   . [alias.spec]
     alias: x_ "in" X :-> x is \element
@@ -6010,9 +6288,9 @@ satisfies:
 Appendix:
 . called: "thing"
 . justification:
-  . for: (:1:)
-    have: *' := `*`
-    asserting: t = t
+  . have: t = t
+    for: (:1:)
+    by: \some.thm
 "#,
         );
 
@@ -7815,11 +8093,9 @@ Appendix:
   written:
   . "axiom"
 . justification:
-  . for: (:axiom.justified:)
-    have:
-    . y = y
-    asserting:
-    . y = y
+  . have: y = y
+    for: (:axiom.justified:)
+    by: \some.thm
 . aliases:
   . [axiom.alias]
     alias: axiom(x_) :=> x
@@ -7984,8 +8260,8 @@ Enables:
 Appendix:
 . written: "\omega"
 . justification:
-  . for: (:1:)
-    have: A is \(inductive)::set
+  . have: A is? \(inductive)::set
+    for: (:1:)
     by: \axiom.of.infinity
 Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 "#,
@@ -8193,8 +8469,91 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
     }
 
     #[test]
-    fn parses_justification_with_because_text_and_clauses() {
+    fn parses_stage4_justification_forms() {
         let document = parse_ok(
+            r#"
+[\pair]
+Declares: P
+Appendix:
+. called: "pair"
+. justification:
+  . have: x = x
+    by: \some.thm
+  . have: A
+    for: (:step.1:)
+    because:
+    . notice: C
+      by: \thm.c
+      thus: B
+      by: \thm.b
+      thus: A
+      by: \thm.a
+      because:
+      . have: B2
+        by: (:1:)
+  . have: x > 0
+    for: (:step.2:)
+    because:
+    . unverified: "TODO: prove"
+  . have: y > 0
+    because:
+    . unverified:
+"#,
+        );
+
+        let TopLevelItem::Declares(group) = &document.items[0] else {
+            panic!("expected declares group");
+        };
+        let just = group.justification.as_ref().expect("expected justification");
+        assert_eq!(just.arguments.len(), 4);
+        assert!(just.arguments[0].for_.is_none());
+        assert!(matches!(
+            &just.arguments[0].proof,
+            JustificationProofBody::By { because: None, .. }
+        ));
+
+        assert!(just.arguments[1].for_.is_some());
+        let JustificationProofBody::Because(because) = &just.arguments[1].proof else {
+            panic!("expected because forward chain");
+        };
+        let JustificationSubProof::ForwardChain(steps) = &because.arguments[0] else {
+            panic!("expected forward chain");
+        };
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].kind, JustificationForwardKind::Notice);
+        assert_eq!(steps[1].kind, JustificationForwardKind::Thus);
+        assert_eq!(steps[2].kind, JustificationForwardKind::Thus);
+        let JustificationProofBody::By {
+            because: Some(inner),
+            ..
+        } = &steps[2].proof
+        else {
+            panic!("expected backward side-premise inside forward chain");
+        };
+        assert!(matches!(
+            &inner.arguments[0],
+            JustificationSubProof::Have {
+                proof: JustificationProofBody::By {
+                    by,
+                    because: None
+                },
+                ..
+            } if matches!(&by.citation, JustificationCitation::Label(lbl) if lbl.to_string() == "1")
+        ));
+
+        assert!(matches!(
+            &just.arguments[2].proof,
+            JustificationProofBody::Unverified { reason: Some(r) } if r.0 == "TODO: prove"
+        ));
+        assert!(matches!(
+            &just.arguments[3].proof,
+            JustificationProofBody::Unverified { reason: None }
+        ));
+    }
+
+    #[test]
+    fn rejects_legacy_for_before_have_and_inline_have_asserting() {
+        let (_, msgs1) = parse_with_diagnostics(
             r#"
 [\pair]
 Declares: P
@@ -8204,85 +8563,40 @@ Appendix:
   . for: (:step:)
     have: x = x
     by: \some.thm
-    because:
-    . "by reflexivity"
-    . x = x
 "#,
         );
+        assert!(msgs1.iter().any(|e| {
+            e.as_message()
+                .is_some_and(|m| m.message.contains("place `have:` before `for:`"))
+        }));
 
-        let TopLevelItem::Declares(group) = &document.items[0] else {
-            panic!("expected declares group");
-        };
-        let just = group.justification.as_ref().expect("expected justification");
-        let entry = &just.arguments[0];
-        assert!(entry.for_.is_some());
-        assert!(entry.by.is_some());
-        let because = entry.because.as_ref().expect("expected because");
-        assert_eq!(because.arguments.len(), 2);
-        assert!(matches!(&because.arguments[0], BecauseItem::Text(text) if text.0 == "by reflexivity"));
-        assert!(matches!(&because.arguments[1], BecauseItem::Clause(_)));
-    }
+        let (_, msgs2) = parse_with_diagnostics(
+            r#"
+Theorem:
+given: x is \natural
+then:
+. have: x = x
+  asserting: x = x
+"#,
+        );
+        assert!(!msgs2.is_empty());
 
-    #[test]
-    fn parses_justification_have_by_with_label_heading() {
-        let document = parse_ok(
+        let (_, msgs3) = parse_with_diagnostics(
             r#"
 [\pair]
 Declares: P
 Appendix:
 . called: "pair"
 . justification:
-  . [step]
-    have: x = x
+  . have: x = x
     by: \some.thm
-    because: "by assumption"
+    because:
+    . unverified:
 "#,
         );
-
-        let TopLevelItem::Declares(group) = &document.items[0] else {
-            panic!("expected declares group");
-        };
-        let just = group.justification.as_ref().expect("expected justification");
-        let entry = &just.arguments[0];
-        assert!(entry.for_.is_none());
-        assert_eq!(entry.heading.as_ref().unwrap().parts, vec!["step".to_string()]);
-        assert!(entry.by.is_some());
-        let because = entry.because.as_ref().expect("expected because");
-        assert_eq!(because.arguments.len(), 1);
-        assert!(matches!(&because.arguments[0], BecauseItem::Text(text) if text.0 == "by assumption"));
-    }
-
-    #[test]
-    fn parses_because_with_mixed_clause_groups_and_text() {
-        let document = parse_ok(
-            r#"
-Theorem:
-given: x is \natural
-then:
-. have: x = x
-  by: \some.thm
-  because:
-  . forAll: y is \natural
-    then: y = y
-  . "some text"
-  . exists: z is \natural
-    suchThat: z = z
-  . "some more text"
-"#,
-        );
-
-        let TopLevelItem::Theorem(group) = &document.items[0] else {
-            panic!("expected theorem group");
-        };
-        let Clause::Have(have_group) = &group.then.arguments[0] else {
-            panic!("expected have clause");
-        };
-        assert!(have_group.by.is_some());
-        let because = have_group.because.as_ref().expect("expected because");
-        assert_eq!(because.arguments.len(), 4);
-        assert!(matches!(&because.arguments[0], BecauseItem::Clause(Clause::ForAll(_))));
-        assert!(matches!(&because.arguments[1], BecauseItem::Text(text) if text.0 == "some text"));
-        assert!(matches!(&because.arguments[2], BecauseItem::Clause(Clause::Exists(_))));
-        assert!(matches!(&because.arguments[3], BecauseItem::Text(text) if text.0 == "some more text"));
+        assert!(msgs3.iter().any(|e| {
+            e.as_message()
+                .is_some_and(|m| m.message.contains("cannot be combined with `by:`"))
+        }));
     }
 }

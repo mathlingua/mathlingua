@@ -1,12 +1,13 @@
 == begin:description ==
-Accepts a for:have:by: Justification entry with because text.
+Accepts a have:/for:/by: justification entry in Appendix: . justification:.
 == end:description ==
 == begin:input ==
-[\thm]
-Theorem:
-then: 1 = 1
+[\eq.refl]
+Axiom:
+given: x
+then: x = x
 Appendix:
-. called: "thm"
+. called: "reflexivity"
 
 [\pair]
 Declares: P ::= (A, B)
@@ -16,10 +17,9 @@ specifies:
 Appendix:
 . called: "pair"
 . justification:
-  . for: (:second:)
-    have: B is \\anything
-    by: \thm
-    because: "by construction"
+  . have: A = A
+    for: (:second:)
+    by: \eq.refl
 == end:input ==
 == begin:output ==
 == end:output ==

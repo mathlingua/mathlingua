@@ -109,6 +109,8 @@ export type GroupView = {
   page: PageView | null;
   /** Original MathLingua source for this top-level group. */
   source: string;
+  /** True when the item's Appendix justification includes `. unverified:` steps. */
+  has_unverified_justifications?: boolean;
   /** Rendered sections belonging to the group. */
   sections: SectionView[];
 };

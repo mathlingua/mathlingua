@@ -1,27 +1,51 @@
 == begin:description ==
-Accepts a have:by: Justification entry with because clauses and text.
+Accepts a have:/for:/because: forward chain justification entry.
 == end:description ==
 == begin:input ==
-[\thm]
-Theorem:
-then: 1 = 1
+[\type.a]
+Declares: X
 Appendix:
-. called: "thm"
+. called: "type A"
+
+[\type.b]
+Declares: X
+Appendix:
+. called: "type B"
+
+[\type.c]
+Declares: X
+Appendix:
+. called: "type C"
+
+[\a.to.b]
+Axiom:
+given: x is \type.a
+then: x is? \type.b
+Appendix:
+. called: "A implies B"
+
+[\b.to.c]
+Axiom:
+given: x is \type.b
+then: x is? \type.c
+Appendix:
+. called: "B implies C"
 
 [\pair]
 Declares: P ::= (A, B)
 specifies:
-. A is \\anything
+. A is \type.a
 . (.B is \\anything.)[:second:]
 Appendix:
 . called: "pair"
 . justification:
-  . [second]
-    have: B is \\anything
-    by: \thm
+  . have: A is? \type.c
+    for: (:second:)
     because:
-    . B is \\anything
-    . "by construction"
+    . notice: A is? \type.b
+      by: \a.to.b
+      thus: A is? \type.c
+      by: \b.to.c
 == end:input ==
 == begin:output ==
 == end:output ==

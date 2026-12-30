@@ -1,29 +1,53 @@
 use super::*;
 
-/// Walks every clause and reference inside a `have:` group so that command
-/// references in `have:`, optional `asserting:`, `by:`, and `because:` sections
-/// are reference-validated.
-pub(in crate::backend::semantic) fn walk_have_group(
-    group: &HaveGroup,
+/// Walks every clause and theorem reference inside a `JustificationEntry` so
+/// command references in `have:`, `by:`, `because:`, `notice:`, and `thus:` are
+/// reference-validated.
+pub(in crate::backend::semantic) fn walk_justification_entry(
+    entry: &JustificationEntry,
     visit: &mut impl FnMut(&SignatureShape),
 ) {
-    for clause in &group.have.arguments {
-        walk_clause(clause, visit);
-    }
-    if let Some(asserting) = &group.asserting {
-        for clause in &asserting.arguments {
-            walk_clause(clause, visit);
+    walk_clause(&entry.have, visit);
+    walk_justification_proof_body(&entry.proof, visit);
+}
+
+fn walk_justification_proof_body(
+    proof: &JustificationProofBody,
+    visit: &mut impl FnMut(&SignatureShape),
+) {
+    match proof {
+        JustificationProofBody::By { by, because } => {
+            if let JustificationCitation::Expression(expression) = &by.citation {
+                walk_expression(expression, visit);
+            }
+            if let Some(section) = because {
+                for item in &section.arguments {
+                    walk_justification_sub_proof(item, visit);
+                }
+            }
         }
-    }
-    if let Some(section) = &group.by {
-        for expression in &section.arguments {
-            walk_expression(expression, visit);
+        JustificationProofBody::Because(section) => {
+            for item in &section.arguments {
+                walk_justification_sub_proof(item, visit);
+            }
         }
+        JustificationProofBody::Unverified { .. } => {}
     }
-    if let Some(section) = &group.because {
-        for item in &section.arguments {
-            if let BecauseItem::Clause(clause) = item {
-                walk_clause(clause, visit);
+}
+
+fn walk_justification_sub_proof(
+    sub: &JustificationSubProof,
+    visit: &mut impl FnMut(&SignatureShape),
+) {
+    match sub {
+        JustificationSubProof::Have { have, proof } => {
+            walk_clause(have, visit);
+            walk_justification_proof_body(proof, visit);
+        }
+        JustificationSubProof::ForwardChain(steps) => {
+            for step in steps {
+                walk_clause(&step.statement, visit);
+                walk_justification_proof_body(&step.proof, visit);
             }
         }
     }
@@ -151,7 +175,6 @@ pub(in crate::backend::semantic) fn walk_clause(
                 }
             }
         }
-        Clause::Have(group) => walk_have_group(group, visit),
         Clause::Declaration(statement) => walk_declaration_statement(statement, visit),
         Clause::Expression(expression) => walk_expression(expression, visit),
     }

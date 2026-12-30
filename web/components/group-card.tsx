@@ -178,6 +178,14 @@ export function GroupCard({
                     )
                   ) : null}
                 </h3>
+                {group.has_unverified_justifications ? (
+                  <span
+                    className={styles.unverifiedBadge}
+                    title="Contains unverified justification steps — expand Appendix to inspect"
+                  >
+                    Unverified
+                  </span>
+                ) : null}
                 {parameterDestructurings.length > 0 ? (
                   <div className={styles.parameterDestructurings}>
                     {parameterDestructurings.map((latex, index) => (

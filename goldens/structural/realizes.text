@@ -19,11 +19,9 @@ Appendix:
 . called: "naturals"
 . justification:
   . [proof.label]
+    have: x = x
     for: (:proof.label:)
-    have:
-    . x = x
-    asserting:
-    . x = x
+    by: \some.thm
 . aliases:
   . [alias.expr]
     alias: plus(x_, y_) :=> x + y
@@ -64,11 +62,9 @@ Appendix:
 . called: "von Neumann naturals"
 . justification:
   . [proof.label]
+    have: x = x
     for: (:proof.label:)
-    have:
-    . x = x
-    asserting:
-    . x = x
+    by: \some.thm
 . aliases:
   . [alias.expr]
     alias: plus(x_, y_) :=> x + y

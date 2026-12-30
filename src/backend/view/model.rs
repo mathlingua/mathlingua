@@ -59,6 +59,10 @@ pub struct GroupView {
     pub proof_source: Option<String>,
     pub page: Option<PageView>,
     pub source: String,
+    /// True when the item's `Appendix: . justification:` contains one or more
+    /// `. unverified:` steps so the viewer can render a visible warning badge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_unverified_justifications: bool,
     pub sections: Vec<SectionView>,
 }
 

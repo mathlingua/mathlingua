@@ -270,15 +270,15 @@ fn walk_optional_specifies(
     }
 }
 
-/// Walks the `have:`/`asserting:` groups of an optional `Justification:` section so
-/// their command references are reference-validated like any other clause content.
+/// Walks the `JustificationEntry` items of an optional `Appendix: . justification:`
+/// section so their command references are reference-validated like any other clause content.
 fn walk_optional_justification(
     justification: &Option<JustificationSection>,
     visit: &mut impl FnMut(&SignatureShape),
 ) {
     if let Some(section) = justification {
-        for group in &section.arguments {
-            walk_have_group(group, visit);
+        for entry in &section.arguments {
+            walk_justification_entry(entry, visit);
         }
     }
 }

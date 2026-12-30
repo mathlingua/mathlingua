@@ -676,6 +676,10 @@ pub(super) struct FactStore {
 }
 
 impl FactStore {
+    pub(super) fn facts(&self) -> &[PropFact] {
+        &self.facts
+    }
+
     pub(super) fn has_compound_rules(&self) -> bool {
         self.has_compound_rules
     }
@@ -1125,15 +1129,6 @@ fn lower_clause_inner(
         }
         Clause::Expression(expression) => {
             lower_expression_inner(expression, context, registry, renaming, counter)
-        }
-        Clause::Have(group) => {
-            let items: Vec<PropFact> = group
-                .have
-                .arguments
-                .iter()
-                .filter_map(|c| lower_clause_inner(c, context, registry, renaming, counter))
-                .collect();
-            (!items.is_empty()).then(|| conjunction(items))
         }
         Clause::Let(_) | Clause::Piecewise(_) => None,
     }

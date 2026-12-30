@@ -468,6 +468,15 @@ pub(super) struct SignatureRegistry {
     /// command can be reduced to the body's element condition.
     pub(super) collection_bodies: HashMap<String, SetExpression>,
     pub(super) numeric_specifications: NumericSpecifications,
+    /// Stage 4 registered `Axiom:` and `Theorem:` items for verified `by:` checking
+    /// and offline `mlg justify` search.
+    pub(super) theorem_items: HashMap<String, RegisteredTheorem>,
+    /// Stage 4 precomputed cycle diagnostics (`item_signature -> cycle chain`) for
+    /// cyclic justification graphs across theorems/axioms.
+    pub(super) justification_cycles: HashMap<String, String>,
+    /// Opt-in recorder populated only during `mlg justify` to collect failed
+    /// requirement obligations without overhead during normal `mlg check`.
+    pub(super) obligation_recorder: RefCell<Option<Vec<FailedObligation>>>,
     /// Set only while a type-info pass walks a document, to collect the type the
     /// checker resolves for each expression it visits. The registry is the one
     /// value already threaded through every check function, so hanging the

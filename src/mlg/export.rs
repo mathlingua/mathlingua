@@ -585,6 +585,7 @@ mod tests {
                             text: "Intro".to_string(),
                         }),
                         source: "Title: \"Intro\"".to_string(),
+                        has_unverified_justifications: false,
                         sections: Vec::new(),
                     },
                     GroupView {
@@ -599,6 +600,7 @@ mod tests {
                         proof_source: None,
                         page: None,
                         source: "[\\set]".to_string(),
+                        has_unverified_justifications: false,
                         sections: Vec::new(),
                     },
                 ],

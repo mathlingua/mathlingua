@@ -171,6 +171,7 @@ pub(super) fn collect_document_definitions(
             }
             collect_definition_type_metadata(item, &type_shape, registry);
         }
+        register_theorem_item(item, &file.path, registry);
     }
 }
 
@@ -318,6 +319,7 @@ fn check_documents_collecting_type_infos(
     for file in files {
         collect_document_definitions(file, &mut registry, event_log);
     }
+    registry.justification_cycles = compute_justification_cycles(&registry);
     collect_numeric_specifications(files, &mut registry, event_log);
 
     for file in files {

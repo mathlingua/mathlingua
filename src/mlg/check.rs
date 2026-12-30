@@ -7596,9 +7596,8 @@ Appendix:
 
     #[test]
     fn check_have_asserting_group_establishes_specification() {
-        // A `have:`/`asserting:` group lets an explicit assertion establish a
-        // specification the checker cannot reach on its own: `\wrap:of{P}:in{Q}`
-        // requires `P \:subset:/ Q`, which the `asserting:` item provides.
+        // A verified `Appendix: . justification:` entry using `by: \pair.thm`
+        // establishes `P \:subset?:/ Q` so `\wrap:of{P}:in{Q}` passes.
         let temp_dir = TestDir::new();
         let file = temp_dir.path().join("have.mlg");
 
@@ -7630,19 +7629,19 @@ Appendix:
     [\pair.thm]
     Theorem:
     given: P, Q is \set
-    then: P is? \set
+    then: P \:subset?:/ Q
     Id: "cccccccc-1111-4ccc-8ccc-cccccccccccc"
 
     [\thing:on{P}:and{Q}]
     Declares: t
     when: P, Q is? \set
     specifies:
-    . have: t is \wrap:of{P}:in{Q}
-      asserting: P \:subset?:/ Q
-      by: \pair.thm#given{P := P; Q := Q}
-      because: P is? \set
+    . t is \wrap:of{P}:in{Q}
     Appendix:
     . called: "thing"
+    . justification:
+      . have: P \:subset?:/ Q
+        by: \pair.thm#given{P := P; Q := Q}
     "#,
         )
         .unwrap();
@@ -7675,6 +7674,13 @@ Appendix:
     Appendix:
     . called: "set"
 
+    [\set.self]
+    Axiom:
+    given: S is \set
+    then: S is? \set
+    Appendix:
+    . called: "set reflexivity"
+
     [\thing]
     Declares: t
     using: x is \set
@@ -7683,15 +7689,17 @@ Appendix:
     Appendix:
     . called: "thing"
     . justification:
-      . for: (:known:)
-        have: x is \set
-        because: x is? \set
+      . have: x is? \set
+        for: (:known:)
+        by: \set.self
 
     Theorem:
     given: x is \set
-    then:
-    . have: x is? \set
-      because: x is? \set
+    then: x is? \set
+    Appendix:
+    . justification:
+      . have: x is? \set
+        by: \set.self
     "#,
         )
         .unwrap();
@@ -7712,8 +7720,8 @@ Appendix:
 
     #[test]
     fn check_have_asserting_group_requires_the_assertion_to_establish_have() {
-        // If the `asserting:` items do not establish the `have:` item, the
-        // requirement is still reported.
+        // If the `justification:` entry does not establish `P \:subset?:/ Q`,
+        // the requirement on `\wrap:of{P}:in{Q}` is still reported.
         let temp_dir = TestDir::new();
         let file = temp_dir.path().join("have-insufficient.mlg");
 
@@ -7742,14 +7750,23 @@ Appendix:
     Appendix:
     . called: "wrap"
 
+    [\set.self]
+    Axiom:
+    given: S is \set
+    then: S is? \set
+    Appendix:
+    . called: "set self"
+
     [\thing:on{P}:and{Q}]
     Declares: t
     when: P, Q is? \set
     specifies:
-    . have: t is \wrap:of{P}:in{Q}
-      asserting: P is? \set
+    . t is \wrap:of{P}:in{Q}
     Appendix:
     . called: "thing"
+    . justification:
+      . have: P is? \set
+        by: \set.self
     "#,
         )
         .unwrap();
@@ -7900,9 +7917,8 @@ Text:
 
     #[test]
     fn check_labeled_specification_is_established_by_a_justification_entry() {
-        // A labeled specification `(.t is \wrap:of{P}:in{Q}.)[:1:]` is established by
-        // the `Justification:` entry `[1]`, whose `have:` restates it and whose
-        // `asserting:` provides the `P \:subset:/ Q` the requirement needs.
+        // A labeled specification `(.t is \wrap:of{P}:in{Q}.)[:1:]` receives
+        // verified facts from `have: P \:subset?:/ Q / for: (:1:) / by: \subset.thm`.
         let temp_dir = TestDir::new();
         let file = temp_dir.path().join("justification.mlg");
 
@@ -7931,6 +7947,13 @@ Text:
     Appendix:
     . called: "wrap"
 
+    [\subset.thm]
+    Axiom:
+    given: A, B is \set
+    then: A \:subset?:/ B
+    Appendix:
+    . called: "subset axiom"
+
     [\thing:on{P}:and{Q}]
     Declares: t
     when: P, Q is? \set
@@ -7939,11 +7962,9 @@ Text:
     Appendix:
     . called: "thing"
     . justification:
-      . for: (:1:)
-        have:
-        . t is \wrap:of{P}:in{Q}
-        asserting:
-        . P \:subset?:/ Q
+      . have: P \:subset?:/ Q
+        for: (:1:)
+        by: \subset.thm
     "#,
         )
         .unwrap();
@@ -7964,8 +7985,7 @@ Text:
 
     #[test]
     fn check_reports_unreferenced_justification_entry() {
-        // Every `Justification:` entry must justify some labeled specification; an
-        // entry no label references is reported.
+        // A `for: (:1:)` entry whose label does not appear in the item is reported.
         let temp_dir = TestDir::new();
         let file = temp_dir.path().join("justification-unused.mlg");
 
@@ -7978,6 +7998,13 @@ Text:
     Appendix:
     . written: "\operatorname{set}"
 
+    [\set.self]
+    Axiom:
+    given: S is \set
+    then: S is? \set
+    Appendix:
+    . called: "set self"
+
     [\thing]
     Declares: t
     using:
@@ -7987,11 +8014,9 @@ Text:
     Appendix:
     . called: "thing"
     . justification:
-      . for: (:1:)
-        have:
-        . z is \set
-        asserting:
-        . z is \set
+      . have: z is? \set
+        for: (:1:)
+        by: \set.self
     "#,
         )
         .unwrap();
@@ -8028,6 +8053,13 @@ Text:
     Appendix:
     . written: "\operatorname{set}"
 
+    [\set.self]
+    Axiom:
+    given: S is \set
+    then: S is? \set
+    Appendix:
+    . called: "set self"
+
     [\thing]
     Declares: t
     using:
@@ -8035,17 +8067,17 @@ Text:
     . y is \set
     . z is \set
     satisfies:
-    . (.y := x.)[:1:]
-    . z := (.x.)[:2:]
+    . (.y = x.)[:1:]
+    . z = (.x.)[:2:]
     Appendix:
     . called: "thing"
     . justification:
-      . for: (:1:)
-        have: y := x
-        asserting: x is \set
-      . for: (:2:)
-        have: x
-        asserting: x is \set
+      . have: x is? \set
+        for: (:1:)
+        by: \set.self
+      . have: x is? \set
+        for: (:2:)
+        by: \set.self
     "#,
         )
         .unwrap();
@@ -13075,8 +13107,9 @@ Appendix:
 
 [\axiom.of.infinity]
 Axiom:
+given: A is \set
 then:
-. exists: A is \(inductive)::set
+. A is? \(inductive)::set
 Appendix:
 . called: "axiom of infinity"
 
@@ -13084,10 +13117,11 @@ Appendix:
 Defines: omega is \set
 expresses:
 . let:
-  . (.A is \(inductive)::set.)[:1:]
+  . A is \set
   . X is \set
   then:
-  . have: X "in"? omega
+  . [1]
+    have: X "in"? omega
     iff:
     . X "in"? A
     . forAll: I is \(inductive)::set
@@ -13097,8 +13131,8 @@ Enables:
 Appendix:
 . written: "\omega"
 . justification:
-  . for: (:1:)
-    have: A is \(inductive)::set
+  . have: A is? \(inductive)::set
+    for: (:1:)
     by: \axiom.of.infinity
 Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 "#,
@@ -15145,17 +15179,39 @@ expresses: \set@{c_ : c_ "in" U | c_ "in"? A}
 Appendix:
 . written: "A? \cup B?"
 
+[\rationals.subset.reals]
+Axiom:
+then: \rationals \:subset?:/ \reals
+Appendix:
+. called: "rationals are a subset of the reals"
+
+[\subset.transitive]
+Theorem:
+given: X, Y, Z is \set
+where:
+. X \:subset?:/ Y
+. Y \:subset?:/ Z
+then: X \:subset?:/ Z
+Appendix:
+. called: "transitivity of subset"
+
 Theorem:
 given:
 . A \:subset:/ \rationals
 . B \:subset:/ \reals
 then:
-. have:
-  . let:
-    . C := A \.union./ B
-    then:
-    . C is? \set
-  asserting: A \:subset?:/ \reals
+. let:
+  . C := A \.union./ B
+  then:
+  . C is? \set
+Appendix:
+. justification:
+  . have: A \:subset?:/ \reals
+    because:
+    . notice: \rationals \:subset?:/ \reals
+      by: \rationals.subset.reals
+      thus: A \:subset?:/ \reals
+      by: \subset.transitive
 "#,
         )
         .unwrap();
@@ -18025,6 +18081,256 @@ then:
             errors[0].contains("a as \\td"),
             "expected error on `a as \\td`, got: {}",
             errors[0]
+        );
+    }
+
+    #[test]
+    fn stage4_verified_justifications_reject_conjecture_self_and_cycles() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage4-guards.mlg");
+        write_mlg_fixture(
+            &file,
+            r#"[\tA]
+Declares: X
+Appendix:
+. called: "A"
+
+[\tB]
+Declares: X
+Appendix:
+. called: "B"
+
+[\conj.ab]
+Conjecture:
+given: x is \tA
+then: x is? \tB
+Appendix:
+. called: "conjecture"
+
+[\uses.conj]
+Theorem:
+given: x is \tA
+then: x is? \tB
+Appendix:
+. justification:
+  . have: x is? \tB
+    by: \conj.ab
+
+[\self.thm]
+Theorem:
+given: x is \tA
+then: x is? \tB
+Appendix:
+. justification:
+  . have: x is? \tB
+    by: \self.thm
+
+[\cyc.one]
+Theorem:
+given: x is \tA
+then: x is? \tB
+Appendix:
+. justification:
+  . have: x is? \tB
+    by: \cyc.two
+
+[\cyc.two]
+Theorem:
+given: x is \tA
+then: x is? \tB
+Appendix:
+. justification:
+  . have: x is? \tB
+    by: \cyc.one
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage4-guards.mlg")],
+            &mut event_log,
+        );
+        let errors: Vec<String> = user_events(&event_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .filter(|m| m.level == Level::Error)
+            .map(|m| m.message.clone())
+            .collect();
+        assert!(
+            errors.iter().any(|e| e.contains("Conjecture `\\conj.ab` cannot be used")),
+            "expected conjecture rejection, got: {errors:#?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("cannot justify itself")),
+            "expected self-justification rejection, got: {errors:#?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("Cyclic justification dependency")),
+            "expected cycle rejection, got: {errors:#?}"
+        );
+    }
+
+    #[test]
+    fn stage4_unverified_emits_warning_assumes_fact_and_flags_view_card() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage4-unverified.mlg");
+        write_mlg_fixture(
+            &file,
+            r#"[\tA]
+Declares: X
+Appendix:
+. called: "A"
+
+[\tB]
+Declares: X
+Appendix:
+. called: "B"
+
+[\needs.B{x}]
+Defines: y is \tB
+when: x is? \tB
+Appendix:
+. called: "needs B"
+
+[\draft.thm]
+Theorem:
+given: x is \tA
+then: \needs.B{x} = \needs.B{x}
+Appendix:
+. called: "draft theorem"
+. justification:
+  . have: x is? \tB
+    because:
+    . unverified: "TODO: prove A => B"
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage4-unverified.mlg")],
+            &mut event_log,
+        );
+        assert_eq!(result.files_checked, 1);
+        let errors: Vec<String> = user_events(&event_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .filter(|m| m.level == Level::Error)
+            .map(|m| m.message.clone())
+            .collect();
+        assert!(errors.is_empty(), "expected zero errors, got: {errors:#?}");
+        let warnings: Vec<String> = user_events(&event_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .filter(|m| m.level == Level::Warning)
+            .map(|m| m.message.clone())
+            .collect();
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("Unverified justification") && w.contains("TODO: prove A => B")),
+            "expected unverified warning, got: {warnings:#?}"
+        );
+
+        // Also check that `mlg view` marks the card with `has_unverified_justifications: true`.
+        let mut load_log = EventLog::new();
+        let mut collection =
+            crate::backend::collection::SourceCollection::load_allowing_missing_ids(
+                temp_dir.path(),
+                &mut load_log,
+                "test",
+            );
+        collection.parse_structural(&mut load_log, "test");
+        let parsed: Vec<_> = collection.all_parsed_files().cloned().collect();
+        let mut view_log = EventLog::new();
+        let view = crate::backend::view::build_collection_view(
+            temp_dir.path(),
+            &parsed,
+            &[],
+            &[],
+            &mut view_log,
+        )
+        .expect("expected collection view");
+        let draft_card = view.files[0]
+            .items
+            .iter()
+            .find(|item| item.heading.as_deref() == Some("\\draft.thm"))
+            .expect("expected draft theorem card");
+        assert!(
+            draft_card.has_unverified_justifications,
+            "expected viewer card to flag has_unverified_justifications"
+        );
+    }
+
+    #[test]
+    fn stage4_nested_forall_for_label_and_by_local_label_verification() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage4-nested.mlg");
+        write_mlg_fixture(
+            &file,
+            r#"[\set]
+Declares: X
+Enables:
+. capability: x_ "in" X :-> \\abstract
+Appendix:
+. called: "set"
+
+[\tA]
+Declares: X
+Appendix:
+. called: "A"
+
+[\tB]
+Declares: X
+Appendix:
+. called: "B"
+
+[\needs.B{x}]
+Defines: y is \tB
+when: x is? \tB
+Appendix:
+. called: "needs B"
+
+[\a.to.b]
+Axiom:
+given: x is \tA
+then: x is? \tB
+Appendix:
+. called: "A to B"
+
+[\nested.thm]
+Theorem:
+given: S is \set
+then:
+. forAll: x "in" S
+  where: (.x is? \tA.)[:hyp:]
+  then:
+  . (.\needs.B{x} = \needs.B{x}.)[:step.1:]
+Appendix:
+. justification:
+  . have: x is? \tB
+    for: (:step.1:)
+    by: \a.to.b
+    because:
+    . have: x is? \tA
+      by: (:hyp:)
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage4-nested.mlg")],
+            &mut event_log,
+        );
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
         );
     }
 }

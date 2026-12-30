@@ -130,25 +130,23 @@ Appendix:
 Id: "85a7e92b-f346-4d3c-b618-b64c9b683d71"
 
 
--- A `have:`/`asserting:` group discharges a step with local assumptions and
--- records `by:` theorem references and `because:` prose or clauses.
+-- A theorem whose `Appendix: . justification:` verifies an intermediate or
+-- final fact via `by: \extensionality.axiom` keeps the body pure math.
 Theorem:
 given:
 . A, B is \set
 where:
-. A \:subset:/ B
-. B \:subset:/ A
+. forAll: x "in" A
+  then: x "in"? B
+. forAll: y "in" B
+  then: y "in"? A
 then:
-. have: A = B
-  asserting:
-  . forAll: x "in" A
-    then: x "in"? B
-  . forAll: y "in" B
-    then: y "in"? A
-  by: \extensionality.axiom
-  because: "Two sets with identical elements are equal by extensionality."
+. A = B
 Appendix:
 . called: "mutual subsets are equal"
+. justification:
+  . have: A = B
+    by: \extensionality.axiom
 Id: "9539b3b1-6b22-4a24-8fd2-84f87f9f8f5d"
 
 

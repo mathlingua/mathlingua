@@ -879,6 +879,7 @@ mod tests {
                         text: "Example".to_string(),
                     }),
                     source: "Title: \"Example\"".to_string(),
+                    has_unverified_justifications: false,
                     sections: vec![SectionView {
                         label: "Title".to_string(),
                         inline_argument: Some("\"Example\"".to_string()),

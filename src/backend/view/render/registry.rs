@@ -555,7 +555,7 @@ fn collect_specifies_via_parents(item: &IsOrViaItem, parents: &mut Vec<String>) 
             collect_type_expression_parent(&statement.is_statement.ty, parents);
         }
         IsOrViaItem::Labeled { item, .. } => collect_specifies_via_parents(item, parents),
-        IsOrViaItem::Declaration(_) | IsOrViaItem::Have(_) => {}
+        IsOrViaItem::Declaration(_) => {}
     }
 }
 

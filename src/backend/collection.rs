@@ -240,7 +240,7 @@ impl SourceCollection {
         SourceFileFilter::Only(selected_files)
     }
 
-    fn parse_structural(&mut self, event_log: &mut EventLog, origin: &str) {
+    pub(crate) fn parse_structural(&mut self, event_log: &mut EventLog, origin: &str) {
         self.parsed_files.clear();
         self.parsed_preface_files.clear();
         self.proto_groups.clear();

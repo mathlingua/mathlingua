@@ -31,11 +31,9 @@ Appendix:
 . called: "equal"
 . justification:
   . [equiv.just]
+    have: a = a
     for: (:equiv.just:)
-    have:
-    . a = a
-    asserting:
-    . a = a
+    by: \some.thm
 . references:
   . $book.equal
 Id: "11111111-1111-4111-8111-111111111111"

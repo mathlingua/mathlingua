@@ -442,10 +442,11 @@ const CLAUSE_STARTERS: &[&str] = &[
 /// group.
 const CLAUSE_SECTIONS: &[&str] = &[
     "when",
-    "asserting",
     "then",
     "where",
     "have",
+    "notice",
+    "thus",
     "iff",
     "satisfies",
     "suchThat",
@@ -476,6 +477,15 @@ const NESTED_GROUPS: &[(&str, &[Section])] = &[
     ("let", &[("let", true), ("where", false), ("then", true)]),
     ("if", &[("if", true), ("then", true)]),
     ("have", &[("have", true), ("iff", true)]),
+    (
+        "notice",
+        &[
+            ("notice", true),
+            ("by", false),
+            ("because", false),
+            ("thus", true),
+        ],
+    ),
     (
         "piecewise",
         &[
@@ -509,17 +519,7 @@ const NESTED_GROUPS: &[(&str, &[Section])] = &[
     ("positiveInt", &[("positiveInt", true), ("is", true)]),
     ("int", &[("int", true), ("is", true)]),
     ("to", &[("to", true), ("specifies", true)]),
-    (
-        "for",
-        &[
-            ("for", true),
-            ("have", false),
-            ("asserting", false),
-            ("by", false),
-            ("because", false),
-            ("entry", false),
-        ],
-    ),
+    ("for", &[("for", true), ("entry", true)]),
 ];
 
 /// For sections whose bullets contain typed item groups, the group labels that
@@ -544,7 +544,8 @@ fn item_starters(section: &str) -> Option<&'static [&'static str]> {
         ],
         "Enables" => &["capability", "from"],
         "Requires" => &["capability", "definition"],
-        "justification" => &["for", "have"],
+        "justification" => &["have"],
+        "because" => &["have", "notice", "unverified"],
         "references" => &["for"],
         "metadata" => &["version"],
         "aliases" => &["alias"],
@@ -1372,7 +1373,36 @@ fn section_completions(lines: &[&str], line: usize, before: &str) -> Vec<Complet
         && ["between", "and", "from", "to"]
             .iter()
             .any(|name| has_relation_endpoint(name));
-    let sections = if head == "Relation"
+    let sections = if head == "have" && indent > 0 {
+        let mut parent_owner = None;
+        for i in (0..line).rev() {
+            let l = lines[i];
+            if l.trim().is_empty() {
+                break;
+            }
+            if let Some((sec_indent, label)) = section_header(l) {
+                if sec_indent < indent {
+                    parent_owner = Some(label);
+                    break;
+                }
+            } else if let Some((b_indent, label)) = bullet_head(l)
+                && b_indent + 2 < indent
+            {
+                parent_owner = Some(label);
+                break;
+            }
+        }
+        match parent_owner {
+            Some("justification") => &[
+                ("have", true),
+                ("for", false),
+                ("by", false),
+                ("because", false),
+            ][..],
+            Some("because") => &[("have", true), ("by", false), ("because", false)][..],
+            _ => sections_for(head).unwrap(),
+        }
+    } else if head == "Relation"
         && ["from", "to"]
             .iter()
             .any(|name| has_relation_endpoint(name))

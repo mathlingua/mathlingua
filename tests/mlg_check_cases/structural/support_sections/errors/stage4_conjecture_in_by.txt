@@ -1,0 +1,32 @@
+== begin:description ==
+Rejects legacy for:-before-have:, retired inline have:/asserting:, and citing a Conjecture in by:.
+== end:description ==
+== begin:input ==
+[\tA]
+Declares: X
+Appendix:
+. called: "A"
+
+[\tB]
+Declares: X
+Appendix:
+. called: "B"
+
+[\conj.ab]
+Conjecture:
+given: x is \tA
+then: x is? \tB
+Appendix:
+. called: "conjecture"
+
+Theorem:
+given: x is \tA
+then: x is? \tB
+Appendix:
+. justification:
+  . have: x is? \tB
+    by: \conj.ab
+== end:input ==
+== begin:output ==
+error: Conjecture `\conj.ab` cannot be used as a justification
+== end:output ==

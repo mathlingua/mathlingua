@@ -259,7 +259,9 @@ arguments_section!(RequiresSection, RequiresItem);
 
 arguments_section!(EnablesSection, EnablesItem);
 
-arguments_section!(JustificationSection, HaveGroup);
+arguments_section!(JustificationSection, JustificationEntry);
+
+arguments_section!(JustificationBecauseSection, JustificationSubProof);
 
 arguments_section!(ForSection, Label);
 
@@ -294,14 +296,6 @@ arguments_section!(WhereSection, Clause);
 arguments_section!(ThenSection, Clause);
 
 arguments_section!(IffSection, Clause);
-
-arguments_section!(HaveSection, Clause);
-
-arguments_section!(AssertingSection, Clause);
-
-arguments_section!(HaveBySection, Expression);
-
-arguments_section!(BecauseSection, BecauseItem);
 
 argument_section!(AliasSection, AliasKind);
 
@@ -498,13 +492,6 @@ pub enum ExampleItem {
     Text(OpenText),
 }
 
-/// One entry in a `because:` section.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BecauseItem {
-    Clause(Clause),
-    Text(OpenText),
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Clause {
     Not(NotGroup),
@@ -520,7 +507,6 @@ pub enum Clause {
     Iff(IffGroup),
     Equivalently(EquivalentlyGroup),
     Piecewise(PiecewiseGroup),
-    Have(Box<HaveGroup>),
     Declaration(DeclarationStatement),
     Expression(Expression),
 }
@@ -529,13 +515,10 @@ pub enum Clause {
 pub enum IsOrViaItem {
     IsVia(IsViaStatement),
     Declaration(DeclarationStatement),
-    /// A `have:` group, optionally with `asserting:`, standing in for a
-    /// specification (allowed in a `Declares:` group's `specifies:`).
-    Have(Box<HaveGroup>),
     /// A specification wrapped in a `[:label:]` (e.g. `(.x is \foo.)[:1:]`) whose
     /// `label` may be referenced by a `Justification:` or `References:` `for:` entry.
-    /// When justified, that entry's `have:` group is used to establish the inner `item`;
-    /// otherwise the inner `item` is checked inline as normal.
+    /// Any matching `for: (:label:)` entries in `Appendix: . justification:` run in
+    /// the local scope before checking `item`.
     Labeled {
         label: Label,
         item: Box<IsOrViaItem>,
@@ -1065,20 +1048,72 @@ pub struct IffGroup {
     pub then: ThenSection,
 }
 
-/// A `have:`/`asserting:`/`by?:`/`because?:` group: an escape hatch that states an
-/// item (`have:`), optional facts (`asserting:`) it may take as true to establish
-/// it, and optional justification (`by?:` theorem references, `because?:` clauses
-/// or text) that the checker only well-forms rather than proves.
-/// When used in a `Justification:` section, `for_:` specifies the label references
-/// (`(:abc:)`) that this entry justifies.
+/// One citation in a `justification:` `by:` section: either a theorem/axiom
+/// reference (bare `\thm`, parameterized `\thm{A}`, or explicitly instantiated
+/// `\thm#given{...}`) or a local label reference `(:label:)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HaveGroup {
+pub enum JustificationCitation {
+    Expression(Expression),
+    Label(Label),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JustificationBySection {
+    pub citation: JustificationCitation,
+}
+
+/// One top-level entry inside `Appendix: . justification:`.
+///
+/// Always begins with `have:` (stable leading keyword), followed by an optional
+/// `for: (:label:)` targeting a nested scope, and then a proof body (`by:`
+/// and/or `because:`, including `because: . unverified:`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JustificationEntry {
     pub heading: Option<LabelHeader>,
+    pub have: Clause,
     pub for_: Option<ForSection>,
-    pub have: HaveSection,
-    pub asserting: Option<AssertingSection>,
-    pub by: Option<HaveBySection>,
-    pub because: Option<BecauseSection>,
+    pub proof: JustificationProofBody,
+}
+
+/// Proof body attached to a `have:`, `notice:`, or `thus:` statement inside
+/// `Appendix: . justification:`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JustificationProofBody {
+    /// `by: <citation>` optionally accompanied by `because: <sub-proof>+`.
+    By {
+        by: JustificationBySection,
+        because: Option<JustificationBecauseSection>,
+    },
+    /// `because: <sub-proof>+` without `by:` (e.g., a forward `. notice: ... thus: ...`
+    /// chain or sibling sub-proofs glued by local EUF/propositional closure).
+    Because(JustificationBecauseSection),
+    /// `because:` containing the sole `. unverified:` drafting escape hatch.
+    Unverified { reason: Option<OpenText> },
+}
+
+/// One bullet item inside a `because:` section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JustificationSubProof {
+    /// `. have: <clause>` + `<proof-body>` (no `for:`).
+    Have {
+        have: Clause,
+        proof: JustificationProofBody,
+    },
+    /// Contiguous forward chain starting with `notice:` and ending with `thus:`.
+    ForwardChain(Vec<JustificationForwardStep>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JustificationForwardKind {
+    Notice,
+    Thus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JustificationForwardStep {
+    pub kind: JustificationForwardKind,
+    pub statement: Clause,
+    pub proof: JustificationProofBody,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

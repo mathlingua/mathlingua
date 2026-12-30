@@ -26,11 +26,9 @@ Appendix:
   . "plus"
 . justification:
   . [proof.label]
+    have: x = x
     for: (:logic.set.ops.when:)
-    have:
-    . x = x
-    asserting:
-    . x = x
+    by: \some.thm
 . aliases:
   . [alias.expr]
     alias: plus(x_, y_) :=> x + y
@@ -53,11 +51,10 @@ Appendix:
   . "addition"
 . justification:
   . [proof.by]
+    have: y = y
     for: (:proof.by:)
-    have:
-    . y = y
-    asserting:
-    . y = y
+    because:
+    . unverified:
 . aliases:
   . [alias.spec]
     alias: x_ "in" X :-> x is \element

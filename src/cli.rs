@@ -120,6 +120,9 @@ pub enum Command {
     /// Scaffold a new collection
     Init,
 
+    /// Search theorems and axioms to synthesize missing Appendix: . justification: entries
+    Justify(JustifyArgs),
+
     #[command(hide = true)]
     Lsp,
 
@@ -146,6 +149,24 @@ pub enum Command {
 
     #[command(name = "whte_rbt.obj", hide = true)]
     WhteRbtObj,
+}
+
+#[derive(Clone, Debug, Args, PartialEq, Eq)]
+pub struct JustifyArgs {
+    /// Maximum backward-chaining proof depth
+    #[arg(long = "max-depth", default_value_t = 3)]
+    pub max_depth: usize,
+
+    /// Preview proposed justifications without modifying source files
+    #[arg(long = "dry-run", default_value_t = false)]
+    pub dry_run: bool,
+
+    /// Display unified diffs of proposed justification edits
+    #[arg(long = "diff", default_value_t = false)]
+    pub diff: bool,
+
+    /// Optional source file paths to justify (defaults to all files in the collection)
+    pub paths: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
@@ -252,7 +273,7 @@ pub struct StructureArgs {
 mod tests {
     use super::{
         CheckArgs, Cli, CliEventLevel, CliEventScope, Command, ExportArgs, ExtractArgs,
-        ReleaseArgs, ReportArgs, ViewArgs,
+        JustifyArgs, ReleaseArgs, ReportArgs, ViewArgs,
     };
     use clap::{CommandFactory, Parser};
     use std::path::PathBuf;
@@ -581,5 +602,38 @@ mod tests {
             !help.contains("focus-file"),
             "focus-file should remain hidden from help output"
         );
+    }
+
+    #[test]
+    fn parses_justify_defaults_and_flags() {
+        let cli = Cli::parse_from(["mlg", "justify"]);
+        assert!(matches!(
+            cli.command,
+            Command::Justify(JustifyArgs {
+                max_depth: 3,
+                dry_run: false,
+                diff: false,
+                paths,
+            }) if paths.is_empty()
+        ));
+
+        let cli = Cli::parse_from([
+            "mlg",
+            "justify",
+            "--max-depth",
+            "4",
+            "--dry-run",
+            "--diff",
+            "content/a.mlg",
+        ]);
+        assert!(matches!(
+            cli.command,
+            Command::Justify(JustifyArgs {
+                max_depth: 4,
+                dry_run: true,
+                diff: true,
+                paths,
+            }) if paths == vec![PathBuf::from("content/a.mlg")]
+        ));
     }
 }

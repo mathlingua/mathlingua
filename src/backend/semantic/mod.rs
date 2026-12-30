@@ -6,6 +6,7 @@ mod check;
 mod definition;
 mod euf;
 mod facts;
+mod justify;
 mod locator;
 mod rename;
 mod shapes;
@@ -25,9 +26,11 @@ pub use rename::{
     RenameEditPlan, RenameError, RenamePreparation, RenameSpan, plan_rename, prepare_rename,
 };
 pub use typeinfo::{CollectionTypeInfo, DocumentTypeInfo, TypeEntry};
+pub(crate) use justify::{ProofTreePlan, format_proof_tree_entry, run_justify_search};
 pub(crate) use uses::{collect_definition_locations, command_occurrences};
 use euf::*;
 use facts::*;
+use justify::*;
 use locator::*;
 use shapes::*;
 use typecheck::*;

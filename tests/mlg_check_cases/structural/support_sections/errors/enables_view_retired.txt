@@ -1,0 +1,20 @@
+== begin:description ==
+Rejects the retired Enables view group in favor of top-level Views.
+== end:description ==
+== begin:input ==
+[\target]
+Declares: t
+Appendix:
+. called: "target"
+
+[\source]
+Declares: s
+Enables:
+. view:
+  as: t := s is \target
+Appendix:
+. called: "source"
+== end:input ==
+== begin:output ==
+error: Unexpected enables group `view`
+== end:output ==

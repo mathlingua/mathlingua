@@ -315,7 +315,107 @@ pub(crate) fn render_expression(expression: &Expression, registry: &RenderRegist
             "\\,",
             render_expression(value, registry)
         ),
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => render_view_as_expression(expression, target.as_ref(), through.as_ref(), registry),
     }
+}
+
+fn render_view_as_expression(
+    expression: &Expression,
+    target: Option<&TypeExpression>,
+    through: Option<&CommandExpression>,
+    registry: &RenderRegistry,
+) -> String {
+    let target_sig = target.and_then(|ty| match ty {
+        TypeExpression::Command(cmd) => Some(command_expression_signature(cmd)),
+        TypeExpression::RefinedCommand(cmd) => Some(refined_command_base_signature(cmd)),
+        _ => None,
+    });
+
+    if let Some(command) = through {
+        let view_sig = command_expression_signature(command);
+        if let Some(view) = registry.views.get(&view_sig) {
+            let use_reverse = view.bidirectional
+                && target_sig.is_some()
+                && target_sig == view.left_target_sig
+                && target_sig != view.right_target_sig;
+            let (subject_name, template) = if use_reverse {
+                (
+                    view.right_subject.as_str(),
+                    view.reverse_written
+                        .as_deref()
+                        .unwrap_or(view.forward_written.as_str()),
+                )
+            } else {
+                (view.left_subject.as_str(), view.forward_written.as_str())
+            };
+
+            let mut substitutions = if let Some(render) = registry.commands.get(&view_sig) {
+                command_substitutions(command, render, None, registry)
+            } else {
+                let mut subs = command_substitutions_for_names(
+                    &view.header_parameters,
+                    command_argument_values(command, registry),
+                );
+                if let Some(context) = &command.context {
+                    for argument in &context.arguments {
+                        if let CommandContextArgument::Assignment { name, value, .. } = argument {
+                            insert_parameter_substitution(
+                                &mut subs,
+                                name,
+                                render_expression(value, registry),
+                            );
+                        }
+                    }
+                }
+                subs
+            };
+            let inner_latex = render_expression(expression, registry);
+            insert_parameter_substitution(&mut substitutions, subject_name, inner_latex);
+            let rendered = substitute_math_template(template, &substitutions);
+            return command_reference_latex(&view.signature, rendered, registry);
+        }
+        return render_expression(expression, registry);
+    }
+
+    if let Some(target_sig) = target_sig {
+        let matching_canonical = registry
+            .views
+            .values()
+            .filter(|view| view.canonical)
+            .find_map(|view| {
+                if view.right_target_sig.as_deref() == Some(target_sig.as_str()) {
+                    Some((view, view.left_subject.as_str(), view.forward_written.as_str()))
+                } else if view.bidirectional
+                    && view.left_target_sig.as_deref() == Some(target_sig.as_str())
+                {
+                    Some((
+                        view,
+                        view.right_subject.as_str(),
+                        view.reverse_written
+                            .as_deref()
+                            .unwrap_or(view.forward_written.as_str()),
+                    ))
+                } else {
+                    None
+                }
+            });
+        if let Some((view, subject_name, template)) = matching_canonical {
+            let mut substitutions = HashMap::new();
+            insert_parameter_substitution(
+                &mut substitutions,
+                subject_name,
+                render_expression(expression, registry),
+            );
+            let rendered = substitute_math_template(template, &substitutions);
+            return command_reference_latex(&view.signature, rendered, registry);
+        }
+    }
+
+    render_expression(expression, registry)
 }
 
 pub(super) fn render_variadic_slice(slice: &VariadicSlice, registry: &RenderRegistry) -> String {

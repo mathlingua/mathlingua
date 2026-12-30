@@ -172,6 +172,21 @@ pub(in crate::backend::semantic) fn walk_expression(
             walk_type_expression(ty, visit);
             walk_expression(value, visit);
         }
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => {
+            walk_expression(expression, visit);
+            if let Some(ty) = target {
+                walk_type_expression(ty, visit);
+            }
+            if let Some(command) = through {
+                let shape = shape_for_command_expression(command);
+                visit(&shape);
+                walk_command_expression_arguments(command, visit);
+            }
+        }
     }
 }
 

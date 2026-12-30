@@ -450,6 +450,26 @@ pub(super) fn emit_error(
     event_log.user_event(Some(ORIGIN), Level::Error, Some(location), message);
 }
 
+pub(super) fn emit_warning(
+    event_log: &mut EventLog,
+    path: &Path,
+    position: Option<SourcePosition>,
+    message: impl Into<String>,
+) {
+    let location = position
+        .map(|position| {
+            EventLocation::file(
+                path.to_path_buf(),
+                Some(EventSpan::point(EventPosition::at_row_and_column(
+                    position.row,
+                    position.column,
+                ))),
+            )
+        })
+        .unwrap_or_else(|| EventLocation::file_path(path.to_path_buf()));
+    event_log.user_event(Some(ORIGIN), Level::Warning, Some(location), message);
+}
+
 // =============================================================================
 
 /// The sorted byte offsets at which each top-level item begins: a non-blank line

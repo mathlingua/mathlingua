@@ -15,6 +15,7 @@ pub(in crate::backend::semantic) fn top_level_item_aliases(
         TopLevelItem::Conjecture(group) => group.aliases.as_ref(),
         TopLevelItem::Example(group) => group.aliases.as_ref(),
         TopLevelItem::Relation(group) => group.aliases.as_ref(),
+        TopLevelItem::Views(group) => group.aliases.as_ref(),
         TopLevelItem::Equivalent(_)
         | TopLevelItem::Specify(_)
         | TopLevelItem::Title(_)
@@ -181,6 +182,39 @@ pub(in crate::backend::semantic) fn walk_top_level_item_body(
             walk_optional_clauses(&group.when, visit);
             for expression in &group.to.arguments {
                 walk_expression(expression, visit);
+            }
+            walk_optional_justification(&group.justification, visit);
+        }
+        TopLevelItem::Views(group) => {
+            walk_optional_is_or_specs(&group.using, visit);
+            walk_optional_clauses(&group.when, visit);
+            match &group.endpoints {
+                ViewsEndpoints::Directed { from, where_, to } => {
+                    walk_declaration_statement(&from.argument, visit);
+                    walk_optional_clauses(where_, visit);
+                    walk_declaration_statement(&to.argument, visit);
+                }
+                ViewsEndpoints::Bidirectional {
+                    between,
+                    between_where,
+                    and_,
+                    and_where,
+                } => {
+                    walk_declaration_statement(&between.argument, visit);
+                    walk_optional_clauses(between_where, visit);
+                    walk_declaration_statement(&and_.argument, visit);
+                    walk_optional_clauses(and_where, visit);
+                }
+            }
+            if let Some(through) = &group.through {
+                for statement in &through.arguments {
+                    walk_declaration_statement(statement, visit);
+                }
+            }
+            if let Some(means) = &group.means {
+                for clause in &means.arguments {
+                    walk_clause(clause, visit);
+                }
             }
             walk_optional_justification(&group.justification, visit);
         }

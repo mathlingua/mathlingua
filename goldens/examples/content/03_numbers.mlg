@@ -4,9 +4,6 @@
 
 [\natural]
 Declares: n
-Enables:
-. view:
-  as: r := \natural.to.real{n} is \real
 Appendix:
 . called: "natural number"
 Id: "1a102108-da2b-47b8-9435-8dce9a5d5f36"
@@ -19,7 +16,7 @@ Appendix:
 Id: "a6deadf6-fcfa-4de9-bf31-d9fce2181151"
 
 
--- Embedding of natural numbers into the reals, used by the `view:` above.
+-- Embedding of natural numbers into the reals, used by the canonical `Views:` below.
 [\natural.to.real{n}]
 Defines: r is \real
 when: n is? \natural
@@ -27,6 +24,17 @@ Appendix:
 . called: "real embedding of $n?$"
 . written: "n?"
 Id: "f1a2b3c4-2222-4aaa-8bbb-000000000001"
+
+
+[\natural.as.real]
+Views:
+canonically:
+from: n is \natural
+to: r is \real
+through: r := \natural.to.real{n}
+Appendix:
+. called: "natural number as real number"
+Id: "261ed701-13f0-4cda-912b-025fe408618a"
 
 
 -- `Defines` introduces a command naming a *value*, so a use is written

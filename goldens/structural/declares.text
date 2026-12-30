@@ -45,8 +45,8 @@ Appendix:
 Declares: T
 Enables:
 . [conn.plus]
-  view:
-  as: y := X is \bar
+  from: P ::= {(p_, q_) : ...}
+  as: f(p_) := q_
 Appendix:
 . [docs.called]
   called:

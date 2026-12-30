@@ -36,8 +36,8 @@ Appendix:
 Id: "b4643f0c-2a8e-4b8c-9c45-daf810276e37"
 
 
--- `Enables:` states what knowing the type allows downstream: capabilities,
--- `from:` coerced-literal capabilities, and `view:` conversions.
+-- `Enables:` states what knowing the type allows downstream: capabilities and
+-- `from:` coerced-literal capabilities.
 [\carrier.magma]
 Declares: G ::= (X, *) is \set via X
 specifies: * is \operation:on{G}
@@ -46,8 +46,6 @@ Enables:
   written: "x_? \in G?"
 . from: Y ::= {y__ : ...}
   capability: x_ "in" G :-> x_ memberOf Y
-. view:
-  as: S := X is \set
 Appendix:
 . called: "magma with carrier element capability"
 Id: "80bdeb53-b07a-411c-b7e2-7bd81e2059cb"

@@ -2272,3 +2272,91 @@ Appendix:
             .unwrap_or_else(|error| panic!("KaTeX rejected `{rendered}` for `{input}`: {error}"));
     }
 }
+
+#[test]
+fn renders_views_headings_and_as_through_expressions() {
+    let registry = registry_for(
+        r#"
+[\integer]
+Declares: n
+Appendix:
+. called: "integer"
+
+[\rational]
+Declares: r
+Appendix:
+. called: "rational"
+
+[\integer.as.rational]
+Views:
+canonically:
+from: n is \integer
+to: r is \rational
+Appendix:
+. called: "integer as rational"
+. written: "\iota(n?)"
+
+[\identity.view]
+Views:
+from: n is \integer
+to: r is \rational
+
+[\basis.coords:given{B}]
+Views:
+between: v is \integer
+and: w is \rational
+Appendix:
+. forwardWritten: "[v?]_{B?}"
+. reverseWritten: "\Phi_{B?}^{-1}(w?)"
+"#,
+    );
+
+    // Directed `Views:` with `called:` and `written:`
+    assert_eq!(
+        render_group_heading_latex("Views", Some(r#"\integer.as.rational"#), None, &registry),
+        Some(r#"\textrm{integer as rational}\quad\htmlClass{mlg-title-written}{\iota(n)}"#.to_string())
+    );
+    // Directed `Views:` omitting `called:` and `written:` shows only identity written form
+    assert_eq!(
+        render_group_heading_latex("Views", Some(r#"\identity.view"#), None, &registry),
+        Some(r#"n"#.to_string())
+    );
+    // Bidirectional `Views:` omitting `called:` shows only forward/reverse written forms
+    assert_eq!(
+        render_group_heading_latex("Views", Some(r#"\basis.coords:given{B}"#), None, &registry),
+        Some(r#"[v]_{B},\; \Phi_{B}^{-1}(w)"#.to_string())
+    );
+
+    // Expression rendering for `as`, `through`, and `as ... through ...`
+    assert_eq!(
+        render_formulation_latex(r#"k as \rational"#, &registry),
+        Some(r#"\iota(k)"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"k through \identity.view"#, &registry),
+        Some(r#"k"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(r#"v through \basis.coords:given{E}"#, &registry),
+        Some(r#"[v]_{E}"#.to_string())
+    );
+    assert_eq!(
+        render_formulation_latex(
+            r#"w as \integer through \basis.coords:given{E}"#,
+            &registry
+        ),
+        Some(r#"\Phi_{E}^{-1}(w)"#.to_string())
+    );
+
+    for input in [
+        r#"k as \rational"#,
+        r#"k through \identity.view"#,
+        r#"v through \basis.coords:given{E}"#,
+        r#"w as \integer through \basis.coords:given{E}"#,
+    ] {
+        let rendered = render_formulation_latex(input, &registry)
+            .unwrap_or_else(|| panic!("expected LaTeX for `{input}`"));
+        crate::backend::view::latex::validate_latex(&rendered)
+            .unwrap_or_else(|error| panic!("KaTeX rejected `{rendered}` for `{input}`: {error}"));
+    }
+}

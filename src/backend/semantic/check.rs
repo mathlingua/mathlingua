@@ -226,6 +226,11 @@ pub(super) fn definition_item(item: &TopLevelItem) -> Option<DefinitionItem<'_>>
             heading: &group.heading,
             documented: group.documented.as_ref(),
         }),
+        TopLevelItem::Views(group) => Some(DefinitionItem {
+            kind: DefinitionKind::Views,
+            heading: &group.heading,
+            documented: group.documented.as_ref(),
+        }),
         _ => None,
     }
 }
@@ -418,6 +423,7 @@ fn references_section(item: &TopLevelItem) -> Option<&ReferencesSection> {
         TopLevelItem::Refines(group) => group.references.as_ref(),
         TopLevelItem::States(group) => group.references.as_ref(),
         TopLevelItem::Equivalent(group) => group.references.as_ref(),
+        TopLevelItem::Views(group) => group.references.as_ref(),
         TopLevelItem::Axiom(group) => group.references.as_ref(),
         TopLevelItem::Theorem(group) => group.references.as_ref(),
         TopLevelItem::Example(group) => group.references.as_ref(),
@@ -518,6 +524,7 @@ fn documented_section(item: &TopLevelItem) -> Option<&DocumentedSection> {
         TopLevelItem::Theorem(group) => group.documented.as_ref(),
         TopLevelItem::Conjecture(group) => group.documented.as_ref(),
         TopLevelItem::Equivalent(group) => group.documented.as_ref(),
+        TopLevelItem::Views(group) => group.documented.as_ref(),
         TopLevelItem::Relation(group) => group.documented.as_ref(),
         TopLevelItem::Topic(group) => group.documented.as_ref(),
         _ => None,

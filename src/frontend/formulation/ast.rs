@@ -563,10 +563,18 @@ pub enum ExpressionKind {
         subject: Box<Expression>,
         ty: TypeExpression,
     },
-    /// `\cmd@<value>` coerces a value to type `\cmd`.
+    /// `\cmd@<value>` binds a nominal type `\cmd` to a literal value (set,
+    /// mapping, tuple, or numeric literal).
     Coercion {
         ty: TypeExpression,
         value: Box<Expression>,
+    },
+    /// Explicit view expression: `x as \foo`, `x through \view`, or
+    /// `x as \bar through \view`.
+    ViewAs {
+        expression: Box<Expression>,
+        target: Option<TypeExpression>,
+        through: Option<CommandExpression>,
     },
     MemberOf {
         subject: Box<Expression>,

@@ -139,7 +139,7 @@ pub(crate) fn item_source_by_id(source: &str, id: &str) -> Option<String> {
 /// *definitions*. A change to one of these re-versions the definitions it uses;
 /// other kinds (page content, people, resources, and theorem-like items) are
 /// versioned on their own content but never propagate.
-const DEFINITION_KINDS: [&str; 7] = [
+const DEFINITION_KINDS: [&str; 8] = [
     "Defines",
     "Realizes",
     "Declares",
@@ -147,6 +147,7 @@ const DEFINITION_KINDS: [&str; 7] = [
     "Refines",
     "Disambiguates",
     "Equivalent",
+    "Views",
 ];
 
 struct RawItem {

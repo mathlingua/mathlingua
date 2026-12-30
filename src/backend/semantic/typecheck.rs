@@ -1254,6 +1254,20 @@ fn sub_expressions(expression: &Expression) -> Vec<&Expression> {
         }
         ExpressionKind::IsType { subject, .. } => vec![subject.as_ref()],
         ExpressionKind::Coercion { value, .. } => vec![value.as_ref()],
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => {
+            let mut result = vec![expression.as_ref()];
+            if let Some(TypeExpression::Command(command)) = target {
+                result.extend(command_expression_arguments(command));
+            }
+            if let Some(command) = through {
+                result.extend(command_expression_arguments(command));
+            }
+            result
+        }
         ExpressionKind::MemberOf {
             subject,
             collection,
@@ -1490,6 +1504,20 @@ fn definition_type_info(
             )
         }),
         TopLevelItem::Equivalent(group) => Some(type_info_from_parts(
+            header_shape,
+            &group.heading,
+            group.using.as_ref(),
+            None,
+            group.when.as_ref(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            aliases,
+            registry,
+        )),
+        TopLevelItem::Views(group) => Some(type_info_from_parts(
             header_shape,
             &group.heading,
             group.using.as_ref(),
@@ -1804,6 +1832,21 @@ fn collect_inferred_names_in_expression(expression: &Expression, names: &mut Vec
         ExpressionKind::Coercion { value, ty, .. } => {
             collect_inferred_names_in_expression(value, names);
             collect_inferred_names_in_type_expression(ty, names);
+        }
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => {
+            collect_inferred_names_in_expression(expression, names);
+            if let Some(ty) = target {
+                collect_inferred_names_in_type_expression(ty, names);
+            }
+            if let Some(command) = through {
+                for argument in command_expression_arguments(command) {
+                    collect_inferred_names_in_expression(argument, names);
+                }
+            }
         }
         ExpressionKind::IsType { subject, ty } => {
             collect_inferred_names_in_expression(subject, names);
@@ -2417,36 +2460,151 @@ fn collect_view_rules(
     info: &DefinitionTypeInfo,
     registry: &mut SignatureRegistry,
 ) {
-    let Some(source_subject) = info.described.as_ref().or(info.defined_subject.as_ref()) else {
-        return;
-    };
-    let Some(enables) = enables_section(item) else {
+    let TopLevelItem::Views(group) = item else {
         return;
     };
 
-    for item in &enables.arguments {
-        let EnablesItem::View(group) = item else {
-            continue;
-        };
-        let statement = &group.as_.argument;
-        let Some(view_expression) = statement.definition.clone() else {
-            continue;
-        };
-        let Some(target @ TypeFact::Is { .. }) = facts_from_declaration_statement(statement)
-            .into_iter()
-            .find(|fact| matches!(fact, TypeFact::Is { .. }))
-        else {
-            continue;
-        };
-        let target_subject = fact_subject(&target).to_owned();
-        registry.viewable_rules.push(ViewableRule {
-            source_signature: info.signature.clone(),
-            source_subject: source_subject.clone(),
-            parameters: info.parameters.clone(),
-            target_subject,
-            view_expression,
-            target,
-        });
+    let (bidirectional, left_decl, left_where, right_decl, right_where) = match &group.endpoints {
+        ViewsEndpoints::Directed { from, where_, to } => (
+            false,
+            &from.argument,
+            where_.as_ref(),
+            &to.argument,
+            None,
+        ),
+        ViewsEndpoints::Bidirectional {
+            between,
+            between_where,
+            and_,
+            and_where,
+        } => (
+            true,
+            &between.argument,
+            between_where.as_ref(),
+            &and_.argument,
+            and_where.as_ref(),
+        ),
+    };
+
+    let left = build_view_endpoint(left_decl, left_where);
+    let right = build_view_endpoint(right_decl, right_where);
+
+    let mut forward_through = None;
+    let mut reverse_through = None;
+    if let Some(through) = &group.through {
+        for statement in &through.arguments {
+            let lhs = primary_subject_key(&statement.subject);
+            if lhs == right.subject {
+                forward_through = statement.definition.clone();
+            } else if bidirectional && lhs == left.subject {
+                reverse_through = statement.definition.clone();
+            }
+        }
+    }
+
+    let using_parameters = collect_using_parameter_names(group.using.as_ref());
+    let mut using_requirements = Vec::new();
+    if let Some(using) = &group.using {
+        let mut using_ctx = TypeContext::default();
+        for statement in &using.arguments {
+            declare_is_subject(&statement.subject, &mut using_ctx);
+            if let Some(expansion) = &statement.expansion {
+                declare_is_subject(expansion, &mut using_ctx);
+            }
+            for fact in facts_from_declaration_statement_in_context(statement, &using_ctx) {
+                let normalized = using_ctx.normalize_fact(&fact);
+                using_ctx.add_fact(normalized.clone());
+                using_requirements.push(normalized);
+            }
+        }
+    }
+
+    let mut when_ctx = TypeContext::default();
+    if let Some(when) = &group.when {
+        for clause in &when.arguments {
+            collect_when_clause_assumptions(clause, &mut when_ctx);
+        }
+    }
+    let when_requirements = when_ctx
+        .facts
+        .iter()
+        .map(|fact| when_ctx.normalize_fact(fact))
+        .collect();
+
+    registry.view_rules.push(ViewRule {
+        signature: info.signature.clone(),
+        canonical: group.canonically,
+        bidirectional,
+        using_parameters,
+        using_requirements,
+        when_requirements,
+        left,
+        right,
+        forward_through,
+        reverse_through,
+    });
+}
+
+fn build_view_endpoint(
+    statement: &DeclarationStatement,
+    where_: Option<&WhereSection>,
+) -> ViewEndpoint {
+    let subject = primary_subject_key(&statement.subject);
+    let concrete_command = statement
+        .definition
+        .as_ref()
+        .and_then(extract_direct_command_signature_and_actuals);
+
+    let fact = if concrete_command.is_some() {
+        None
+    } else {
+        let facts = facts_from_declaration_statement(statement);
+        facts
+            .iter()
+            .find(|fact| fact_subject(fact) == subject)
+            .cloned()
+            .or_else(|| facts.into_iter().next())
+    };
+
+    let mut where_ctx = TypeContext::default();
+    if let Some(where_) = where_ {
+        for clause in &where_.arguments {
+            collect_when_clause_assumptions(clause, &mut where_ctx);
+        }
+    }
+    let where_facts = where_ctx
+        .facts
+        .iter()
+        .map(|fact| where_ctx.normalize_fact(fact))
+        .collect();
+
+    ViewEndpoint {
+        subject,
+        declaration: statement.clone(),
+        fact,
+        concrete_command,
+        where_facts,
+    }
+}
+
+fn extract_direct_command_signature_and_actuals(
+    expression: &Expression,
+) -> Option<(String, Vec<String>)> {
+    match &unwrap_grouped_expression(expression).kind {
+        ExpressionKind::Command(command) => {
+            let args = command_expression_arguments(command);
+            if !args
+                .iter()
+                .all(|arg| matches!(unwrap_grouped_expression(arg).kind, ExpressionKind::Name(_)))
+            {
+                return None;
+            }
+            Some((
+                shape_for_command_expression(command).signature,
+                args.into_iter().map(key_for_expression).collect(),
+            ))
+        }
+        _ => None,
     }
 }
 
@@ -2609,7 +2767,7 @@ fn capability_aliases(item: &TopLevelItem) -> Vec<CapabilityAliasRef<'_>> {
                 source_subject: Some(primary_subject_key(&group.from.argument.subject)),
                 source_requires_literal: true,
             }),
-            EnablesItem::FromAs(_) | EnablesItem::View(_) => None,
+            EnablesItem::FromAs(_) => None,
         }));
     }
     result
@@ -3571,6 +3729,7 @@ fn top_level_item_references(item: &TopLevelItem) -> Option<&ReferencesSection> 
         TopLevelItem::Conjecture(group) => group.references.as_ref(),
         TopLevelItem::Relation(group) => group.references.as_ref(),
         TopLevelItem::Equivalent(group) => group.references.as_ref(),
+        TopLevelItem::Views(group) => group.references.as_ref(),
         TopLevelItem::Example(group) => group.references.as_ref(),
         _ => None,
     }
@@ -3589,6 +3748,7 @@ fn top_level_item_justification(item: &TopLevelItem) -> Option<&JustificationSec
         TopLevelItem::Conjecture(group) => group.justification.as_ref(),
         TopLevelItem::Relation(group) => group.justification.as_ref(),
         TopLevelItem::Equivalent(group) => group.justification.as_ref(),
+        TopLevelItem::Views(group) => group.justification.as_ref(),
         TopLevelItem::Example(group) => group.justification.as_ref(),
         _ => None,
     }
@@ -4322,6 +4482,17 @@ fn validate_top_level_item_types(
                 event_log,
             );
         }
+        TopLevelItem::Views(group) => {
+            let context = validate_views_item(
+                group,
+                &base_context,
+                path,
+                locator,
+                registry,
+                event_log,
+            );
+            check_proto_group_scoped_text(proto_group, &context, path, registry, event_log);
+        }
         TopLevelItem::Relation(group) => {
             // Assume the `using:` declarations and the two relation endpoints
             // (introducing subjects and facts for declarations) and the `when:`
@@ -4621,6 +4792,60 @@ fn validate_local_specification_scopes(
             validate_optional_clause_scope(
                 group.when.as_ref().map(|section| &section.arguments[..]),
                 "when:",
+                path,
+                locator,
+                event_log,
+            );
+        }
+        TopLevelItem::Views(group) => {
+            validate_optional_declaration_scope(
+                group.using.as_ref().map(|section| &section.arguments[..]),
+                "using:",
+                path,
+                locator,
+                event_log,
+            );
+            validate_optional_clause_scope(
+                group.when.as_ref().map(|section| &section.arguments[..]),
+                "when:",
+                path,
+                locator,
+                event_log,
+            );
+            match &group.endpoints {
+                ViewsEndpoints::Directed { where_, .. } => {
+                    validate_optional_clause_scope(
+                        where_.as_ref().map(|section| &section.arguments[..]),
+                        "where:",
+                        path,
+                        locator,
+                        event_log,
+                    );
+                }
+                ViewsEndpoints::Bidirectional {
+                    between_where,
+                    and_where,
+                    ..
+                } => {
+                    validate_optional_clause_scope(
+                        between_where.as_ref().map(|section| &section.arguments[..]),
+                        "where:",
+                        path,
+                        locator,
+                        event_log,
+                    );
+                    validate_optional_clause_scope(
+                        and_where.as_ref().map(|section| &section.arguments[..]),
+                        "where:",
+                        path,
+                        locator,
+                        event_log,
+                    );
+                }
+            }
+            validate_optional_clause_scope(
+                group.means.as_ref().map(|section| &section.arguments[..]),
+                "means:",
                 path,
                 locator,
                 event_log,
@@ -5111,6 +5336,7 @@ fn anchor_top_level_item(item: &TopLevelItem, locator: &mut SourceLocator<'_>) {
         TopLevelItem::Conjecture(group) => group.heading.as_ref(),
         TopLevelItem::Example(group) => group.heading.as_ref(),
         TopLevelItem::Equivalent(group) => Some(&group.heading),
+        TopLevelItem::Views(group) => Some(&group.heading),
         _ => None,
     };
 
@@ -6698,6 +6924,19 @@ fn collect_expression_referenced_labels(expression: &Expression, labels: &mut BT
             collect_type_referenced_labels(ty, labels);
             collect_expression_referenced_labels(value, labels);
         }
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => {
+            collect_expression_referenced_labels(expression, labels);
+            if let Some(ty) = target {
+                collect_type_referenced_labels(ty, labels);
+            }
+            if let Some(command) = through {
+                collect_command_referenced_labels(command, labels);
+            }
+        }
     }
 }
 
@@ -7170,6 +7409,58 @@ fn collect_top_level_item_referenced_labels(
             }
             for expr in &group.to.arguments {
                 collect_expression_referenced_labels(expr, labels);
+            }
+        }
+        TopLevelItem::Views(group) => {
+            if let Some(using) = &group.using {
+                for statement in &using.arguments {
+                    collect_declaration_referenced_labels(statement, labels);
+                }
+            }
+            if let Some(when) = &group.when {
+                for clause in &when.arguments {
+                    collect_clause_referenced_labels(clause, labels);
+                }
+            }
+            match &group.endpoints {
+                ViewsEndpoints::Directed { from, where_, to } => {
+                    collect_declaration_referenced_labels(&from.argument, labels);
+                    if let Some(where_) = where_ {
+                        for clause in &where_.arguments {
+                            collect_clause_referenced_labels(clause, labels);
+                        }
+                    }
+                    collect_declaration_referenced_labels(&to.argument, labels);
+                }
+                ViewsEndpoints::Bidirectional {
+                    between,
+                    between_where,
+                    and_,
+                    and_where,
+                } => {
+                    collect_declaration_referenced_labels(&between.argument, labels);
+                    if let Some(where_) = between_where {
+                        for clause in &where_.arguments {
+                            collect_clause_referenced_labels(clause, labels);
+                        }
+                    }
+                    collect_declaration_referenced_labels(&and_.argument, labels);
+                    if let Some(where_) = and_where {
+                        for clause in &where_.arguments {
+                            collect_clause_referenced_labels(clause, labels);
+                        }
+                    }
+                }
+            }
+            if let Some(through) = &group.through {
+                for statement in &through.arguments {
+                    collect_declaration_referenced_labels(statement, labels);
+                }
+            }
+            if let Some(means) = &group.means {
+                for clause in &means.arguments {
+                    collect_clause_referenced_labels(clause, labels);
+                }
             }
         }
         TopLevelItem::Relation(group) => {
@@ -8977,7 +9268,10 @@ fn collect_declaration_statement_covered_symbols(
 fn declaration_states_type(statement: &DeclarationStatement) -> bool {
     statement.relation.is_some()
         || statement.definition.as_ref().is_some_and(|definition| {
-            matches!(definition.kind, ExpressionKind::Coercion { .. })
+            matches!(
+                definition.kind,
+                ExpressionKind::Coercion { .. } | ExpressionKind::ViewAs { .. }
+            )
                 || expression_symbol_for_name(definition).is_some()
                 || expression_is_symbolic_form_of(definition)
         })
@@ -9863,6 +10157,21 @@ fn collect_expression_names(expression: &Expression, names: &mut BTreeSet<String
         ExpressionKind::Coercion { ty, value, .. } => {
             collect_type_expression_names(ty, names);
             collect_expression_names(value, names);
+        }
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => {
+            collect_expression_names(expression, names);
+            if let Some(ty) = target {
+                collect_type_expression_names(ty, names);
+            }
+            if let Some(command) = through {
+                for argument in command_expression_arguments(command) {
+                    collect_expression_names(argument, names);
+                }
+            }
         }
         ExpressionKind::MemberOf {
             subject,
@@ -12344,6 +12653,27 @@ fn declare_inferred_parameters_in_expression(
                 ty, context, path, locator, registry, event_log,
             );
         }
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => {
+            declare_inferred_parameters_in_expression(
+                expression, context, path, locator, registry, event_log,
+            );
+            if let Some(ty) = target {
+                declare_inferred_parameters_in_type_expression(
+                    ty, context, path, locator, registry, event_log,
+                );
+            }
+            if let Some(command) = through {
+                for argument in command_expression_arguments(command) {
+                    declare_inferred_parameters_in_expression(
+                        argument, context, path, locator, registry, event_log,
+                    );
+                }
+            }
+        }
         ExpressionKind::IsType { subject, ty } => {
             declare_inferred_parameters_in_expression(
                 subject, context, path, locator, registry, event_log,
@@ -13870,9 +14200,39 @@ fn check_expression(
             }
         }
         ExpressionKind::Coercion { ty, value } => {
-            check_expression(value, context, path, locator, registry, event_log);
             check_type_expression(ty, context, path, locator, registry, event_log);
+            let unwrapped = unwrap_grouped_expression(value);
+            if matches!(unwrapped.kind, ExpressionKind::Mapping { .. }) {
+                check_mapping_expression(
+                    unwrapped,
+                    Some(ty),
+                    None,
+                    context,
+                    path,
+                    locator,
+                    registry,
+                    event_log,
+                );
+            } else {
+                check_expression(value, context, path, locator, registry, event_log);
+            }
             check_coercion_expression(value, ty, context, path, locator, registry, event_log);
+        }
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => {
+            check_view_as_expression(
+                expression,
+                target.as_ref(),
+                through.as_ref(),
+                context,
+                path,
+                locator,
+                registry,
+                event_log,
+            );
         }
     }
 }
@@ -14173,6 +14533,40 @@ fn collect_item_defined_symbols(item: &TopLevelItem) -> HashSet<String> {
                 group.specifies.as_ref().map(|specifies| &specifies.argument)
             {
                 collect_defined_symbols_from_clause(clause, &mut symbols);
+            }
+            collect_defined_symbols_from_justification(&group.justification, &mut symbols);
+        }
+        TopLevelItem::Views(group) => {
+            collect_defined_symbols_from_header(&group.heading, &mut symbols);
+            collect_defined_symbols_from_using(&group.using, &mut symbols);
+            collect_defined_symbols_from_optional_clauses(&group.when, &mut symbols);
+            match &group.endpoints {
+                ViewsEndpoints::Directed { from, where_, to } => {
+                    collect_defined_symbols_from_declaration(&from.argument, &mut symbols);
+                    collect_defined_symbols_from_optional_clauses(where_, &mut symbols);
+                    collect_defined_symbols_from_declaration(&to.argument, &mut symbols);
+                }
+                ViewsEndpoints::Bidirectional {
+                    between,
+                    between_where,
+                    and_,
+                    and_where,
+                } => {
+                    collect_defined_symbols_from_declaration(&between.argument, &mut symbols);
+                    collect_defined_symbols_from_optional_clauses(between_where, &mut symbols);
+                    collect_defined_symbols_from_declaration(&and_.argument, &mut symbols);
+                    collect_defined_symbols_from_optional_clauses(and_where, &mut symbols);
+                }
+            }
+            if let Some(through) = &group.through {
+                for statement in &through.arguments {
+                    collect_defined_symbols_from_declaration(statement, &mut symbols);
+                }
+            }
+            if let Some(means) = &group.means {
+                for clause in &means.arguments {
+                    collect_defined_symbols_from_clause(clause, &mut symbols);
+                }
             }
             collect_defined_symbols_from_justification(&group.justification, &mut symbols);
         }
@@ -14945,6 +15339,21 @@ fn collect_defined_symbols_from_expression(
             collect_defined_symbols_from_type(ty, symbols);
             collect_defined_symbols_from_expression(value, symbols);
         }
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => {
+            collect_defined_symbols_from_expression(expression, symbols);
+            if let Some(ty) = target {
+                collect_defined_symbols_from_type(ty, symbols);
+            }
+            if let Some(command) = through {
+                for argument in command_expression_arguments(command) {
+                    collect_defined_symbols_from_expression(argument, symbols);
+                }
+            }
+        }
         ExpressionKind::MemberOf {
             subject,
             collection,
@@ -15709,6 +16118,22 @@ fn expand_local_aliases_inner(
                 value: Box::new(expand_local_aliases_inner(value, context, active, dropped)),
             },
         ),
+        ExpressionKind::ViewAs {
+            expression: inner,
+            target,
+            through,
+        } => Expression::new(
+            expression.span,
+            ExpressionKind::ViewAs {
+                expression: Box::new(expand_local_aliases_inner(inner, context, active, dropped)),
+                target: target
+                    .as_ref()
+                    .map(|ty| expand_local_aliases_in_type_inner(ty, context, active, dropped)),
+                through: through.as_ref().map(|command| {
+                    expand_local_aliases_in_command_expression(command, context, active, dropped)
+                }),
+            },
+        ),
         ExpressionKind::MemberOf {
             subject,
             collection,
@@ -16349,23 +16774,21 @@ fn check_matching_variadic_slices(
     );
 }
 
-/// Checks `\ty@value`.
+/// Checks `\ty@<literal>`.
+///
+/// Under Stage 2, `\ty@<value>` is strictly a literal-typing binder (sets,
+/// mappings, tuples, or numeric literals). Viewing an already-typed expression
+/// at another nominal type uses `x as \ty` or `x through \view`.
 fn check_coercion_expression(
     value: &Expression,
     ty: &TypeExpression,
     context: &TypeContext,
     path: &Path,
     locator: &mut SourceLocator<'_>,
-    registry: &SignatureRegistry,
+    _registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
-    if matches!(value.kind, ExpressionKind::Set(_)) {
-        return;
-    }
-    let Some(required) = fact_from_type_assertion_in_context(value, ty, context) else {
-        return;
-    };
-    if prove_fact(&required, context, registry) {
+    if is_literal_coercion_value(value) {
         return;
     }
 
@@ -16373,8 +16796,44 @@ fn check_coercion_expression(
         event_log,
         path,
         cast_expression_position(value, context, locator),
-        format!("Could not coerce `{}`", format_coercion_expression(ty, value)),
+        format!(
+            "Could not coerce `{}`: `\\...@...` is only allowed on literals (sets, mappings, tuples, or numeric literals); use `as` or `through` to view an already-typed expression",
+            format_coercion_expression(ty, value)
+        ),
     );
+}
+
+fn unwrap_grouped_expression(expression: &Expression) -> &Expression {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            unwrap_grouped_expression(expression)
+        }
+        _ => expression,
+    }
+}
+
+fn is_literal_coercion_value(expression: &Expression) -> bool {
+    match &expression.kind {
+        ExpressionKind::Grouped { expression, .. } | ExpressionKind::Labeled { expression, .. } => {
+            is_literal_coercion_value(expression)
+        }
+        ExpressionKind::Set(_) | ExpressionKind::Mapping { .. } | ExpressionKind::Tuple(_) => true,
+        ExpressionKind::Name(name) => {
+            !name.is_empty()
+                && (is_literal_name(name)
+                    || is_positive_integer_literal(name))
+        }
+        ExpressionKind::Prefix {
+            operator: UnaryOperator::Arithmetic(op),
+            expression,
+        } if op.text == "-" => matches!(
+            &unwrap_grouped_expression(expression).kind,
+            ExpressionKind::Name(name)
+                if !name.is_empty()
+                    && (is_literal_name(name) || is_positive_integer_literal(name))
+        ),
+        _ => false,
+    }
 }
 
 fn context_with_cast_expression_facts<'a>(
@@ -16553,6 +17012,25 @@ fn add_cast_expression_facts(expression: &Expression, context: &mut TypeContext)
             if let Some(fact) = fact_from_type_assertion_in_context(value, ty, context) {
                 let normalized = context.normalize_fact(&fact);
                 context.add_fact(normalized);
+            }
+        }
+        ExpressionKind::ViewAs {
+            expression: inner,
+            target,
+            through,
+        } => {
+            add_cast_expression_facts(inner, context);
+            if let Some(ty) = target {
+                add_cast_type_expression_facts(ty, context);
+                if let Some(fact) = fact_from_type_assertion_in_context(expression, ty, context) {
+                    let normalized = context.normalize_fact(&fact);
+                    context.add_fact(normalized);
+                }
+            }
+            if let Some(command) = through {
+                for argument in command_expression_arguments(command) {
+                    add_cast_expression_facts(argument, context);
+                }
             }
         }
         ExpressionKind::MemberOf {
@@ -17923,6 +18401,27 @@ fn expression_result_facts(
         ExpressionKind::VariadicSlice(slice) => {
             variadic_element_result_facts(&slice.name, result_subject, context)
         }
+        ExpressionKind::Coercion { ty, .. } => {
+            let subject_expr = Expression::new(
+                expression.span,
+                ExpressionKind::Name(result_subject.to_owned()),
+            );
+            fact_from_type_assertion_in_context(&subject_expr, ty, context)
+                .into_iter()
+                .collect()
+        }
+        ExpressionKind::ViewAs {
+            expression: inner,
+            target,
+            through,
+        } => view_as_result_facts(
+            inner,
+            target.as_ref(),
+            through.as_ref(),
+            result_subject,
+            context,
+            registry,
+        ),
         _ => Vec::new(),
     };
 
@@ -19918,6 +20417,21 @@ fn collect_defined_expression_names(expression: &Expression, names: &mut Vec<Str
             collect_defined_type_expression_names(ty, names);
             collect_defined_expression_names(value, names);
         }
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => {
+            collect_defined_expression_names(expression, names);
+            if let Some(ty) = target {
+                collect_defined_type_expression_names(ty, names);
+            }
+            if let Some(command) = through {
+                for argument in command_expression_arguments(command) {
+                    collect_defined_expression_names(argument, names);
+                }
+            }
+        }
     }
 }
 
@@ -20150,49 +20664,6 @@ fn validate_optional_enables(
                     registry,
                     event_log,
                 );
-            }
-            EnablesItem::View(group) => {
-                let statement = &group.as_.argument;
-                let valid_subject = matches!(
-                    &statement.subject.kind,
-                    IsSubjectKind::Forms(forms)
-                        if matches!(forms.as_slice(), [IsSubjectForm::Form(FormOrDeclaration {
-                            kind: FormOrDeclarationKind::Name(_),
-                            ..
-                        })])
-                );
-                let valid_shape = valid_subject
-                    && statement.expansion.is_none()
-                    && statement.definition.is_some()
-                    && matches!(statement.relation, Some(DeclarationRelation::Is(_)));
-                if !valid_shape {
-                    emit_error(
-                        event_log,
-                        path,
-                        locator.locate_symbol("as"),
-                        "A view `as:` must have the form `<symbol> := <expression> is <type>`",
-                    );
-                    continue;
-                }
-
-                let mut child = context.clone();
-                introduce_declaration_statement_symbols(
-                    statement, &mut child, path, locator, event_log,
-                );
-                declare_declaration_statement_subjects(statement, &mut child);
-                complete_introduced_declaration_statement(
-                    statement, &mut child, path, locator, registry, event_log,
-                );
-                if let Some(signifies) = &group.signifies {
-                    check_clause(
-                        &signifies.argument,
-                        &child,
-                        path,
-                        locator,
-                        registry,
-                        event_log,
-                    );
-                }
             }
         }
     }
@@ -20800,6 +21271,15 @@ fn check_command_requirements(
                         format_fact(&instantiated),
                         condition_note,
                     ),
+                );
+            } else {
+                emit_canonical_view_diamond_warning_if_ambiguous(
+                    &instantiated,
+                    &requirement_context,
+                    path,
+                    position,
+                    registry,
+                    event_log,
                 );
             }
         }
@@ -22384,6 +22864,33 @@ fn apply_command_context_bindings(
     position: Option<SourcePosition>,
     event_log: &mut EventLog,
 ) {
+    apply_command_context_bindings_with_options(
+        command_context,
+        info,
+        context,
+        requirement_context,
+        substitutions,
+        registry,
+        path,
+        position,
+        event_log,
+        true,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_command_context_bindings_with_options(
+    command_context: Option<&CommandContext>,
+    info: &DefinitionTypeInfo,
+    context: &TypeContext,
+    requirement_context: &mut TypeContext,
+    substitutions: &mut HashMap<String, String>,
+    registry: &SignatureRegistry,
+    path: &Path,
+    position: Option<SourcePosition>,
+    event_log: &mut EventLog,
+    require_all_parameters: bool,
+) {
     let Some(command_context) = command_context else {
         return;
     };
@@ -22462,18 +22969,20 @@ fn apply_command_context_bindings(
         }
     }
 
-    for parameter in parameters {
-        if !substitutions.contains_key(parameter) {
-            emit_error(
-                event_log,
-                path,
-                position,
-                format!(
-                    "Missing `{}` value for parameter `{parameter}` on command `{}`",
-                    command_context_label(command_context.kind),
-                    info.signature
-                ),
-            );
+    if require_all_parameters {
+        for parameter in parameters {
+            if !substitutions.contains_key(parameter) {
+                emit_error(
+                    event_log,
+                    path,
+                    position,
+                    format!(
+                        "Missing `{}` value for parameter `{parameter}` on command `{}`",
+                        command_context_label(command_context.kind),
+                        info.signature
+                    ),
+                );
+            }
         }
     }
 }
@@ -23501,11 +24010,8 @@ fn fact_implies_with_options(
     false
 }
 
-/// Applies a view declared directly on a `Defines:` value.
-///
-/// Type views normally start from an `is` fact whose type signature owns the
-/// view. A defined command is already a value, so match the command itself and
-/// instantiate the view onto that value.
+/// Applies a canonical top-level `Views:` rule whose source endpoint binds
+/// directly to a concrete `Defines:` / `Realizes:` command (e.g. `from: R := \reals`).
 fn defined_value_view_implies_required(
     required: &TypeFact,
     context: &TypeContext,
@@ -23538,30 +24044,31 @@ fn defined_value_view_facts_for_key(
     }
 
     let mut result = Vec::new();
-    for (target_sig, target_actuals) in targets {
-        for rule in registry
-            .viewable_rules
-            .iter()
-            .filter(|rule| rule.source_signature == target_sig)
-        {
-            let mut substitutions = rule
-                .parameters
-                .iter()
-                .zip(&target_actuals)
-                .map(|(name, actual)| (name.clone(), context.normalize_key(actual)))
-                .collect::<HashMap<_, _>>();
-            substitutions.insert(rule.source_subject.clone(), subject.clone());
-            substitutions.insert(rule.target_subject.clone(), subject.clone());
-            result.push(context.normalize_fact(&substitute_fact(&rule.target, &substitutions)));
+    for rule in registry.view_rules.iter().filter(|rule| rule.canonical) {
+        for dir in view_rule_directions(rule) {
+            if let Some(matched) = match_view_rule_for_concrete_targets(
+                rule,
+                dir,
+                &subject,
+                &targets,
+                &HashMap::new(),
+                None,
+                context,
+                registry,
+            ) && matched.unbound_target_using.is_empty()
+            {
+                if let Some(fact) = matched.target_fact {
+                    result.push(fact);
+                }
+            }
         }
     }
     result
 }
 
-/// Rewrites a fact through a view whose right-hand side is a name or a tuple of
-/// names. A named component is qualified by the concrete owner (`value..N`) and
-/// checked in the component context; arbitrary expressions intentionally do not
-/// participate in this propagation.
+/// Rewrites a fact through a canonical view whose `through:` expression is a
+/// simple name or tuple of names projecting components of a concrete defined
+/// value (e.g. `from: Ps ::= (S, p, f) := \pointed.system / through: X := S`).
 fn simple_view_fact_implies_required(
     required: &TypeFact,
     context: &TypeContext,
@@ -23626,26 +24133,41 @@ fn simple_view_target_for_key(
         targets.extend(equivalent_defined_members(&signature, &actuals, context, registry));
     }
 
-    targets.into_iter().find_map(|(target_sig, target_actuals)| {
-        registry
-            .viewable_rules
-            .iter()
-            .filter(|rule| rule.source_signature == target_sig)
-            .find_map(|rule| {
-                let expression_substitutions = rule
-                    .parameters
+    for rule in registry.view_rules.iter().filter(|rule| rule.canonical) {
+        for dir in view_rule_directions(rule) {
+            let (src, through_expr) = match dir {
+                ViewDirection::Forward => (&rule.left, rule.forward_through.as_ref()),
+                ViewDirection::Reverse => (&rule.right, rule.reverse_through.as_ref()),
+            };
+            let Some(through_expr) = through_expr else {
+                continue;
+            };
+            let Some((src_sig, src_params)) = &src.concrete_command else {
+                continue;
+            };
+            for (target_sig, target_actuals) in &targets {
+                if target_sig != src_sig || target_actuals.len() != src_params.len() {
+                    continue;
+                }
+                let expression_substitutions = src_params
                     .iter()
-                    .zip(&target_actuals)
+                    .zip(target_actuals)
                     .filter_map(|(name, actual)| {
                         crate::frontend::formulation::parse_expression(actual)
                             .ok()
                             .map(|expression| (name.clone(), expression))
                     })
                     .collect::<HashMap<_, _>>();
-                let view = substitute_expression(&rule.view_expression, &expression_substitutions);
-                qualify_simple_view_expression(&owner, &view, &rule.source_subject, context, registry)
-            })
-    })
+                let view = substitute_expression(through_expr, &expression_substitutions);
+                if let Some(qualified) =
+                    qualify_simple_view_expression(&owner, &view, &src.subject, context, registry)
+                {
+                    return Some(qualified);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn qualify_simple_view_expression(
@@ -23703,47 +24225,1619 @@ fn viewable_fact_implies_required(
         .any(|viewed| fact_implies(viewed, required, context, registry, seen))
 }
 
-/// Instantiates every view owned by the command-backed fact. Views apply to
-/// infix specification facts as well as ordinary `is` facts: for example,
-/// `H \:subgroup:/ G` may expose `H` as a `\group`.
+/// Instantiates every `canonically:` top-level `Views:` rule whose source
+/// endpoint matches `fact`. Transitive chaining across multiple canonical views
+/// happens naturally through `fact_implies_with_options` with cycle tracking.
 fn viewable_facts_from_fact(
     fact: &TypeFact,
     context: &TypeContext,
     registry: &SignatureRegistry,
 ) -> Vec<TypeFact> {
     let fact = context.normalize_fact(fact);
-    let (signature, actuals) = match &fact {
-        // Preserve the longstanding behavior for an ordinary `is` fact: a
-        // non-parameterized view still applies if its type key has no actuals.
-        TypeFact::Is { ty, signature, .. } => (
-            signature.clone(),
-            actuals_for_type_key(signature, ty).unwrap_or_default(),
-        ),
-        _ => {
-            let Some(command) = command_fact_signature_and_actuals(&fact) else {
-                return Vec::new();
-            };
-            command
-        }
-    };
     let subject = fact_subject(&fact).to_owned();
+    let mut result = Vec::new();
+    for rule in registry.view_rules.iter().filter(|rule| rule.canonical) {
+        for dir in view_rule_directions(rule) {
+            if let Some(matched) = match_view_rule_for_single_fact(
+                rule,
+                dir,
+                &subject,
+                &fact,
+                &HashMap::new(),
+                None,
+                context,
+                registry,
+            ) && matched.unbound_target_using.is_empty()
+            {
+                if let Some(target_fact) = matched.target_fact {
+                    result.push(target_fact);
+                }
+            }
+        }
+    }
+    result
+}
 
-    registry
-        .viewable_rules
+fn view_rule_directions(rule: &ViewRule) -> Vec<ViewDirection> {
+    if rule.bidirectional {
+        vec![ViewDirection::Forward, ViewDirection::Reverse]
+    } else {
+        vec![ViewDirection::Forward]
+    }
+}
+
+fn view_rule_endpoints(rule: &ViewRule, dir: ViewDirection) -> (&ViewEndpoint, &ViewEndpoint, Option<&Expression>) {
+    match dir {
+        ViewDirection::Forward => (&rule.left, &rule.right, rule.forward_through.as_ref()),
+        ViewDirection::Reverse => (&rule.right, &rule.left, rule.reverse_through.as_ref()),
+    }
+}
+
+struct MatchedViewEdge {
+    target_fact: Option<TypeFact>,
+    target_concrete: Option<String>,
+    unbound_target_using: Vec<String>,
+}
+
+fn match_view_rule_for_single_fact(
+    rule: &ViewRule,
+    dir: ViewDirection,
+    subject_key: &str,
+    actual_fact: &TypeFact,
+    initial_substitutions: &HashMap<String, String>,
+    explicit_target: Option<&TypeFact>,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Option<MatchedViewEdge> {
+    let (src, dst, through_expr) = view_rule_endpoints(rule, dir);
+    let src_fact = src.fact.as_ref()?;
+
+    let mut substitutions = initial_substitutions.clone();
+    substitutions.insert(src.subject.clone(), context.normalize_key(subject_key));
+
+    let holes: BTreeSet<String> = rule
+        .using_parameters
         .iter()
-        .filter(|rule| rule.source_signature == signature)
-        .map(|rule| {
-            let mut substitutions = rule
-                .parameters
+        .filter(|name| !substitutions.contains_key(*name))
+        .cloned()
+        .collect();
+
+    let pattern = context.normalize_fact(&substitute_fact(src_fact, &substitutions));
+    let actual_norm = context.normalize_fact(actual_fact);
+    if fact_subject(&pattern) != fact_subject(&actual_norm) {
+        return None;
+    }
+
+    if holes.is_empty() {
+        if pattern != actual_norm {
+            return None;
+        }
+    } else if let Some(bindings) = unify_fact_with_holes(&pattern, &actual_norm, &holes, context) {
+        for (k, v) in bindings {
+            substitutions.insert(k, v);
+        }
+    } else if pattern != actual_norm {
+        return None;
+    }
+
+    finalize_matched_view_edge(
+        rule,
+        src,
+        dst,
+        through_expr,
+        subject_key,
+        substitutions,
+        explicit_target,
+        context,
+        registry,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn match_view_rule_for_concrete_targets(
+    rule: &ViewRule,
+    dir: ViewDirection,
+    subject_key: &str,
+    targets: &[(String, Vec<String>)],
+    initial_substitutions: &HashMap<String, String>,
+    explicit_target: Option<&TypeFact>,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Option<MatchedViewEdge> {
+    let (src, dst, through_expr) = view_rule_endpoints(rule, dir);
+    let (src_sig, src_param_keys) = src.concrete_command.as_ref()?;
+
+    for (target_sig, target_actuals) in targets {
+        if target_sig != src_sig || target_actuals.len() != src_param_keys.len() {
+            continue;
+        }
+        let mut substitutions = initial_substitutions.clone();
+        substitutions.insert(src.subject.clone(), context.normalize_key(subject_key));
+        let mut ok = true;
+        for (pat, act) in src_param_keys.iter().zip(target_actuals) {
+            let act_norm = context.normalize_key(act);
+            if rule.using_parameters.contains(pat) && !substitutions.contains_key(pat) {
+                substitutions.insert(pat.clone(), act_norm);
+            } else {
+                let pat_sub = context.normalize_key(&substitute_key(pat, &substitutions));
+                if pat_sub != act_norm {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            continue;
+        }
+        if let Some(matched) = finalize_matched_view_edge(
+            rule,
+            src,
+            dst,
+            through_expr,
+            subject_key,
+            substitutions,
+            explicit_target,
+            context,
+            registry,
+        ) {
+            return Some(matched);
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_matched_view_edge(
+    rule: &ViewRule,
+    src: &ViewEndpoint,
+    dst: &ViewEndpoint,
+    through_expr: Option<&Expression>,
+    subject_key: &str,
+    mut substitutions: HashMap<String, String>,
+    explicit_target: Option<&TypeFact>,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Option<MatchedViewEdge> {
+    // Bind destructured components of `src` (e.g. `from: M ::= (X, d) is \metric.space`)
+    // so both `where:` clauses and `to:`/`through:` can reference `X` and `d`.
+    let subject_norm = context.normalize_key(subject_key);
+    let src_components = src
+        .declaration
+        .expansion
+        .as_ref()
+        .and_then(is_subject_first_form)
+        .and_then(form_or_declaration_tuple_form)
+        .map(tuple_form_component_names)
+        .unwrap_or_default();
+    if !src_components.is_empty() {
+        let actual_components = context.destructured_components_of(&subject_norm);
+        for (index, comp_name) in src_components.iter().enumerate() {
+            if substitutions.contains_key(comp_name) {
+                continue;
+            }
+            let mapped = actual_components
+                .and_then(|comps| comps.get(index))
+                .map(|actual| context.normalize_key(actual))
+                .unwrap_or_else(|| context.normalize_key(&format!("{subject_norm}.{comp_name}")));
+            substitutions.insert(comp_name.clone(), mapped);
+        }
+    }
+
+    // Verify bound `using:`, `when:`, and source `where:` requirements hold (without
+    // invoking views recursively to prevent infinite loops during view matching).
+    let mut unsolved_using: BTreeSet<String> = rule
+        .using_parameters
+        .iter()
+        .filter(|name| !substitutions.contains_key(*name))
+        .cloned()
+        .collect();
+
+    // Propagate `using:` dependencies (e.g. `V is \vector.space:over{K}` pinning `K`
+    // once `V` is known!).
+    let max_rounds = unsolved_using.len() + 2;
+    for _ in 0..max_rounds {
+        if unsolved_using.is_empty() {
+            break;
+        }
+        let mut progressed = false;
+        for req in rule
+            .using_requirements
+            .iter()
+            .chain(&rule.when_requirements)
+            .chain(&src.where_facts)
+        {
+            let partial = substitute_fact(req, &substitutions);
+            if unsolved_using.contains(fact_subject(&partial)) {
+                continue;
+            }
+            if !unsolved_using
                 .iter()
-                .zip(&actuals)
-                .map(|(name, actual)| (name.clone(), context.normalize_key(actual)))
-                .collect::<HashMap<_, _>>();
-            substitutions.insert(rule.source_subject.clone(), subject.clone());
-            substitutions.insert(rule.target_subject.clone(), subject.clone());
-            context.normalize_fact(&substitute_fact(&rule.target, &substitutions))
+                .any(|hole| fact_mentions_name(&partial, hole))
+            {
+                continue;
+            }
+            let candidates = match_requirement_against_context(
+                &partial,
+                &unsolved_using,
+                context,
+                registry,
+                true,
+            );
+            if candidates.len() == 1 {
+                for (k, v) in &candidates[0] {
+                    substitutions.insert(k.clone(), v.clone());
+                    unsolved_using.remove(k);
+                    progressed = true;
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    // Check all fully bound `using:`, `when:`, and source `where:` requirements.
+    for req in rule
+        .using_requirements
+        .iter()
+        .chain(&rule.when_requirements)
+        .chain(&src.where_facts)
+    {
+        let instantiated = context.normalize_fact(&substitute_fact(req, &substitutions));
+        if unsolved_using
+            .iter()
+            .any(|hole| fact_mentions_name(&instantiated, hole))
+        {
+            continue;
+        }
+        if !prove_fact_without_viewable(&instantiated, context, registry) {
+            return None;
+        }
+    }
+
+    substitutions.insert(dst.subject.clone(), context.normalize_key(subject_key));
+
+    // If `dst` still mentions unbound `using:` variables, try pinning them from
+    // `through:`'s output type first (Q2.5).
+    if let Some(dst_fact) = &dst.fact
+        && !unsolved_using.is_empty()
+        && let Some(through_expr) = through_expr
+    {
+        let expr_subs = substitutions
+            .iter()
+            .filter_map(|(k, v)| {
+                crate::frontend::formulation::parse_expression(v)
+                    .ok()
+                    .map(|e| (k.clone(), e))
+            })
+            .collect::<HashMap<_, _>>();
+        let instantiated_through = substitute_expression(through_expr, &expr_subs);
+        let mut resolving = HashSet::new();
+        let out_facts = expression_result_facts(
+            &instantiated_through,
+            &context.normalize_key(subject_key),
+            context,
+            registry,
+            &mut resolving,
+        );
+        let dst_pat = context.normalize_fact(&substitute_fact(dst_fact, &substitutions));
+        for out_fact in &out_facts {
+            let out_norm = context.normalize_fact(out_fact);
+            if let Some(bindings) =
+                unify_fact_with_holes(&dst_pat, &out_norm, &unsolved_using, context)
+            {
+                for (k, v) in bindings {
+                    substitutions.insert(k.clone(), v);
+                    unsolved_using.remove(&k);
+                }
+                break;
+            }
+        }
+    }
+
+    // Next, if an explicit target (`x as \bar{B_0} through \view`) was given,
+    // unify remaining target `using:` variables against it (Q2.5).
+    if let (Some(dst_fact), Some(explicit_target)) = (&dst.fact, explicit_target)
+        && !unsolved_using.is_empty()
+    {
+        let dst_pat = context.normalize_fact(&substitute_fact(dst_fact, &substitutions));
+        let target_norm = context.normalize_fact(explicit_target);
+        let mut rebind_target = target_norm.clone();
+        rebind_target = rebind_fact_subject_direct(&rebind_target, fact_subject(&dst_pat));
+        if let Some(bindings) =
+            unify_fact_with_holes(&dst_pat, &rebind_target, &unsolved_using, context)
+        {
+            for (k, v) in bindings {
+                substitutions.insert(k.clone(), v);
+                unsolved_using.remove(&k);
+            }
+        }
+    }
+
+    // Re-check newly bound `using:` and source `where:` requirements.
+    for req in rule.using_requirements.iter().chain(&src.where_facts) {
+        let instantiated = context.normalize_fact(&substitute_fact(req, &substitutions));
+        if unsolved_using
+            .iter()
+            .any(|hole| fact_mentions_name(&instantiated, hole))
+        {
+            continue;
+        }
+        if !prove_fact_without_viewable(&instantiated, context, registry) {
+            return None;
+        }
+    }
+
+    let mut unbound_target_using = Vec::new();
+    let target_fact = dst.fact.as_ref().map(|dst_fact| {
+        let instantiated = context.normalize_fact(&substitute_fact(dst_fact, &substitutions));
+        for hole in &unsolved_using {
+            if fact_mentions_name(&instantiated, hole) {
+                unbound_target_using.push(hole.clone());
+            }
+        }
+        instantiated
+    });
+    let target_concrete = dst.concrete_command.as_ref().map(|(sig, params)| {
+        let mut key = sig.clone();
+        if !params.is_empty() {
+            let rendered = params
+                .iter()
+                .map(|p| {
+                    if unsolved_using.contains(p) {
+                        unbound_target_using.push(p.clone());
+                    }
+                    substitute_key(p, &substitutions)
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            key = format!("{sig}{{{rendered}}}");
+        }
+        key
+    });
+    unbound_target_using.sort();
+    unbound_target_using.dedup();
+
+    Some(MatchedViewEdge {
+        target_fact,
+        target_concrete,
+        unbound_target_using,
+    })
+}
+
+/// Collects all facts directly derivable for `subject` WITHOUT firing any
+/// `Views:` rules (used as starting states for canonical view path search).
+fn non_view_facts_for_subject(
+    subject: &str,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Vec<TypeFact> {
+    let subject_norm = context.normalize_key(subject);
+    let mut queue: Vec<TypeFact> = context
+        .facts
+        .iter()
+        .filter(|fact| context.normalize_key(fact_subject(fact)) == subject_norm)
+        .cloned()
+        .collect();
+    queue.extend(defined_output_facts_for_key(&subject_norm, context, registry));
+    if let Some(base) = indexed_or_variadic_base_name(&subject_norm) {
+        for fact in &context.facts {
+            if variadic_slice_base_name(fact_subject(fact)) == Some(base) {
+                queue.push(rebind_fact_subject_direct(fact, &subject_norm));
+            }
+        }
+    }
+
+    expand_non_view_closure(queue, context, registry)
+}
+
+fn expand_non_view_closure(
+    mut queue: Vec<TypeFact>,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Vec<TypeFact> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    while let Some(raw) = queue.pop() {
+        let fact = context.normalize_fact(&raw);
+        if !seen.insert(fact.clone()) {
+            continue;
+        }
+        out.push(fact.clone());
+        queue.extend(reduce_extension_fact(&fact, context, registry));
+        queue.extend(reduce_refined_fact_with_options(
+            &fact, context, registry, false,
+        ));
+        queue.extend(equivalence_facts_from_fact(&fact, context, registry));
+        if matches!(fact, TypeFact::Spec { .. } | TypeFact::MemberOf { .. }) {
+            let mut spec_seen = HashSet::new();
+            queue.extend(reduce_spec_or_member_fact(&fact, context, registry, &mut spec_seen));
+        }
+    }
+    out
+}
+
+/// Finds all distinct cycle-free canonical `Views:` paths from `subject` to
+/// `required`, up to depth 8 (capped at 4 distinct paths).
+fn find_canonical_view_paths(
+    required: &TypeFact,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Vec<Vec<ViewStep>> {
+    let required = context.normalize_fact(required);
+    let subject = fact_subject(&required).to_owned();
+    let mut results: Vec<Vec<ViewStep>> = Vec::new();
+
+    // Concrete-value starting edges (e.g., `from: R := \reals`).
+    let concrete_targets = infix_command_signature_and_actuals_from_key(&subject)
+        .or_else(|| command_signature_and_actuals_from_key(&subject))
+        .filter(|(sig, _)| signature_is_defined_value(sig, registry))
+        .map(|(sig, actuals)| {
+            let mut targets = vec![(sig.clone(), actuals.clone())];
+            if signature_has_kind(&sig, DefinitionKind::Equivalent, registry) {
+                targets.extend(equivalent_defined_members(&sig, &actuals, context, registry));
+            }
+            targets
         })
-        .collect()
+        .unwrap_or_default();
+
+    let mut path = Vec::new();
+    let mut used_views = HashSet::new();
+
+    if !concrete_targets.is_empty() {
+        for rule in registry.view_rules.iter().filter(|rule| rule.canonical) {
+            for dir in view_rule_directions(rule) {
+                if let Some(matched) = match_view_rule_for_concrete_targets(
+                    rule,
+                    dir,
+                    &subject,
+                    &concrete_targets,
+                    &HashMap::new(),
+                    None,
+                    context,
+                    registry,
+                ) && matched.unbound_target_using.is_empty()
+                    && let Some(next_fact) = matched.target_fact
+                {
+                    let step = ViewStep {
+                        signature: rule.signature.clone(),
+                        direction: dir,
+                    };
+                    path.push(step);
+                    used_views.insert(rule.signature.clone());
+                    let mut seen = HashSet::new();
+                    if fact_implies_with_options(&next_fact, &required, context, registry, &mut seen, false) {
+                        if !results.contains(&path) {
+                            results.push(path.clone());
+                        }
+                    } else {
+                        let closure = expand_non_view_closure(vec![next_fact], context, registry);
+                        search_canonical_view_paths_dfs(
+                            &closure,
+                            &required,
+                            context,
+                            registry,
+                            &mut path,
+                            &mut used_views,
+                            &mut results,
+                        );
+                    }
+                    used_views.remove(&rule.signature);
+                    path.pop();
+                    if results.len() >= 4 {
+                        return results;
+                    }
+                }
+            }
+        }
+    }
+
+    let initial_facts = non_view_facts_for_subject(&subject, context, registry);
+    search_canonical_view_paths_dfs(
+        &initial_facts,
+        &required,
+        context,
+        registry,
+        &mut path,
+        &mut used_views,
+        &mut results,
+    );
+
+    results
+}
+
+fn search_canonical_view_paths_dfs(
+    current_facts: &[TypeFact],
+    required: &TypeFact,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+    path: &mut Vec<ViewStep>,
+    used_views: &mut HashSet<String>,
+    results: &mut Vec<Vec<ViewStep>>,
+) {
+    if path.len() >= 8 || results.len() >= 4 {
+        return;
+    }
+    let subject = fact_subject(required);
+
+    for rule in registry.view_rules.iter().filter(|rule| rule.canonical) {
+        if used_views.contains(&rule.signature) {
+            continue;
+        }
+        for dir in view_rule_directions(rule) {
+            let mut produced_facts = Vec::new();
+            for fact in current_facts {
+                if let Some(matched) = match_view_rule_for_single_fact(
+                    rule,
+                    dir,
+                    subject,
+                    fact,
+                    &HashMap::new(),
+                    None,
+                    context,
+                    registry,
+                ) && matched.unbound_target_using.is_empty()
+                    && let Some(next_fact) = matched.target_fact
+                {
+                    if !produced_facts.contains(&next_fact) {
+                        produced_facts.push(next_fact);
+                    }
+                }
+            }
+            if produced_facts.is_empty() {
+                continue;
+            }
+
+            path.push(ViewStep {
+                signature: rule.signature.clone(),
+                direction: dir,
+            });
+            used_views.insert(rule.signature.clone());
+
+            let reached = produced_facts.iter().any(|next_fact| {
+                let mut seen = HashSet::new();
+                fact_implies_with_options(next_fact, required, context, registry, &mut seen, false)
+            });
+
+            if reached {
+                if !results.contains(path) {
+                    results.push(path.clone());
+                }
+            } else {
+                let next_closure = expand_non_view_closure(produced_facts, context, registry);
+                search_canonical_view_paths_dfs(
+                    &next_closure,
+                    required,
+                    context,
+                    registry,
+                    path,
+                    used_views,
+                    results,
+                );
+            }
+
+            used_views.remove(&rule.signature);
+            path.pop();
+            if results.len() >= 4 {
+                return;
+            }
+        }
+    }
+}
+
+fn format_view_path(path: &[ViewStep]) -> String {
+    path.iter()
+        .map(|step| match step.direction {
+            ViewDirection::Forward => step.signature.clone(),
+            ViewDirection::Reverse => format!("{} (reverse)", step.signature),
+        })
+        .collect::<Vec<_>>()
+        .join(" -> ")
+}
+
+fn emit_canonical_view_diamond_warning_if_ambiguous(
+    required: &TypeFact,
+    context: &TypeContext,
+    path: &Path,
+    position: Option<SourcePosition>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    if registry.view_rules.is_empty() {
+        return;
+    }
+    if prove_fact_without_viewable(required, context, registry) {
+        return;
+    }
+    let paths = find_canonical_view_paths(required, context, registry);
+    if paths.len() >= 2 {
+        let rendered_paths = paths
+            .iter()
+            .map(|p| format!("`{}`", format_view_path(p)))
+            .collect::<Vec<_>>()
+            .join(" and ");
+        emit_warning(
+            event_log,
+            path,
+            position,
+            format!(
+                "Multiple canonical `Views:` paths establish `{}`: {rendered_paths}; disambiguate explicitly with `through`",
+                format_fact(required)
+            ),
+        );
+    }
+}
+
+fn format_view_as_expression(
+    expression: &Expression,
+    target: Option<&TypeExpression>,
+    through: Option<&CommandExpression>,
+) -> String {
+    let base = key_for_expression(expression);
+    match (target, through) {
+        (Some(ty), Some(cmd)) => format!(
+            "{base} as {} through {}",
+            key_for_type_expression(ty)
+                .map(|(key, _)| key)
+                .unwrap_or_else(|| key_for_non_command_type_expression(ty)),
+            key_for_command_expression(cmd)
+        ),
+        (Some(ty), None) => format!(
+            "{base} as {}",
+            key_for_type_expression(ty)
+                .map(|(key, _)| key)
+                .unwrap_or_else(|| key_for_non_command_type_expression(ty))
+        ),
+        (None, Some(cmd)) => format!("{base} through {}", key_for_command_expression(cmd)),
+        (None, None) => base,
+    }
+}
+
+/// Checks `x as \foo`, `x through \view`, and `x as \bar through \view`.
+#[allow(clippy::too_many_arguments)]
+fn check_view_as_expression(
+    expression: &Expression,
+    target: Option<&TypeExpression>,
+    through: Option<&CommandExpression>,
+    context: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    check_expression(expression, context, path, locator, registry, event_log);
+    if let Some(ty) = target {
+        check_type_expression(ty, context, path, locator, registry, event_log);
+    }
+
+    let unwrapped_lhs = unwrap_grouped_expression(expression);
+    if matches!(
+        unwrapped_lhs.kind,
+        ExpressionKind::Set(_) | ExpressionKind::Mapping { .. } | ExpressionKind::Tuple(_)
+    ) {
+        emit_error(
+            event_log,
+            path,
+            cast_expression_position(expression, context, locator),
+            format!(
+                "`{}` cannot apply `as` or `through` to a raw literal; use `\\type@<literal>` to type a literal",
+                format_view_as_expression(expression, target, through)
+            ),
+        );
+        return;
+    }
+
+    let lhs_key = effective_key_for_expression(expression, context, registry);
+    let mut lhs_context = context_with_expression_result_facts(expression, context, registry);
+    lhs_context = context_with_cast_expression_facts(std::iter::once(expression), &lhs_context);
+
+    match (target, through) {
+        (Some(ty), None) => {
+            let subject_expr = Expression::new(expression.span, ExpressionKind::Name(lhs_key.clone()));
+            let Some(required) = fact_from_type_assertion_in_context(&subject_expr, ty, &lhs_context)
+            else {
+                emit_error(
+                    event_log,
+                    path,
+                    cast_expression_position(expression, context, locator),
+                    format!(
+                        "`as` requires a nominal or specification target type in `{}`",
+                        format_view_as_expression(expression, target, through)
+                    ),
+                );
+                return;
+            };
+            let paths = find_canonical_view_paths(&required, &lhs_context, registry);
+            let pos = cast_expression_position(expression, context, locator);
+            if paths.is_empty() {
+                emit_error(
+                    event_log,
+                    path,
+                    pos,
+                    format!(
+                        "No canonical `Views:` path found for `{}`",
+                        format_view_as_expression(expression, target, through)
+                    ),
+                );
+            } else if paths.len() >= 2 {
+                let rendered_paths = paths
+                    .iter()
+                    .map(|p| format!("`{}`", format_view_path(p)))
+                    .collect::<Vec<_>>()
+                    .join(" and ");
+                emit_warning(
+                    event_log,
+                    path,
+                    pos,
+                    format!(
+                        "Multiple canonical `Views:` paths for `{}`: {rendered_paths}; disambiguate explicitly with `through`",
+                        format_view_as_expression(expression, target, through)
+                    ),
+                );
+            }
+        }
+        (target_opt, Some(command)) => {
+            let active_command = active_command_expression(command, context);
+            for arg in command_expression_arguments(&active_command) {
+                check_expression(arg, context, path, locator, registry, event_log);
+            }
+            check_command_context_arguments(
+                active_command.context.as_ref(),
+                context,
+                path,
+                locator,
+                registry,
+                event_log,
+            );
+            let shape = shape_for_command_expression(&active_command);
+            let signature = resolved_command_signature(&shape, registry);
+            let pos = locator
+                .locate_reference(&shape)
+                .or_else(|| cast_expression_position(expression, context, locator));
+
+            let Some(rule) = registry
+                .view_rules
+                .iter()
+                .find(|rule| rule.signature == signature)
+            else {
+                emit_error(
+                    event_log,
+                    path,
+                    pos,
+                    format!("`{signature}` is not a `Views:` definition"),
+                );
+                return;
+            };
+
+            let actual_args: Vec<String> = command_expression_arguments(&active_command)
+                .into_iter()
+                .map(|arg| effective_key_for_expression(arg, context, registry))
+                .collect();
+            let actual_arg_groups = shape.arg_groups.clone();
+
+            let Some(info) = registry.type_infos.get(&signature) else {
+                return;
+            };
+            let (mut substitutions, _) =
+                command_parameter_substitutions(info, &actual_args, Some(&actual_arg_groups), context);
+            let mut req_ctx = lhs_context.clone();
+            apply_command_context_bindings_with_options(
+                active_command.context.as_ref(),
+                info,
+                context,
+                &mut req_ctx,
+                &mut substitutions,
+                registry,
+                path,
+                pos,
+                event_log,
+                false,
+            );
+            // Solve any `using:` holes pinned by heading `when:` requirements (e.g.
+            // `when: B is? \basis:of{V}` pinning `V` and `K` from `B`). Remaining
+            // `using:` parameters are solved from `from:`/`between:`/`and:`,
+            // `through:`, and `as <target>` inside `match_explicit_view_directions`,
+            // which also verifies all `using:` and `when:` requirements.
+            let initial_holes = collect_unbound_holes(info, &substitutions);
+            let _ = solve_command_holes(info, &initial_holes, &mut substitutions, &req_ctx, registry, true);
+
+            let explicit_target_fact = target_opt.and_then(|ty| {
+                let subject_expr =
+                    Expression::new(expression.span, ExpressionKind::Name(lhs_key.clone()));
+                fact_from_type_assertion_in_context(&subject_expr, ty, &req_ctx)
+            });
+
+            let matched_edges = match_explicit_view_directions(
+                rule,
+                &lhs_key,
+                &substitutions,
+                explicit_target_fact.as_ref(),
+                &req_ctx,
+                registry,
+            );
+
+            if matched_edges.is_empty() {
+                emit_error(
+                    event_log,
+                    path,
+                    pos,
+                    format!(
+                        "Could not apply view `{signature}` in `{}`",
+                        format_view_as_expression(expression, target, through)
+                    ),
+                );
+            } else if matched_edges.len() > 1 {
+                emit_error(
+                    event_log,
+                    path,
+                    pos,
+                    format!(
+                        "Ambiguous direction for bidirectional view `{signature}` on `{lhs_key}`; disambiguate with `as <target> through {signature}`"
+                    ),
+                );
+            } else {
+                let (_, edge) = &matched_edges[0];
+                if !edge.unbound_target_using.is_empty() {
+                    let vars = edge
+                        .unbound_target_using
+                        .iter()
+                        .map(|v| format!("`{v}`"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    emit_error(
+                        event_log,
+                        path,
+                        pos,
+                        format!(
+                            "Cannot infer `using:` parameter(s) {vars} on target of view `{signature}`; specify with `as <target> through {signature}` or `#using{{...}}`"
+                        ),
+                    );
+                }
+            }
+        }
+        (None, None) => {}
+    }
+}
+
+fn match_explicit_view_directions(
+    rule: &ViewRule,
+    lhs_key: &str,
+    substitutions: &HashMap<String, String>,
+    explicit_target: Option<&TypeFact>,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Vec<(ViewDirection, MatchedViewEdge)> {
+    let lhs_facts = non_view_facts_for_subject(lhs_key, context, registry);
+    let concrete_targets = infix_command_signature_and_actuals_from_key(lhs_key)
+        .or_else(|| command_signature_and_actuals_from_key(lhs_key))
+        .filter(|(sig, _)| signature_is_defined_value(sig, registry))
+        .map(|(sig, actuals)| {
+            let mut targets = vec![(sig.clone(), actuals.clone())];
+            if signature_has_kind(&sig, DefinitionKind::Equivalent, registry) {
+                targets.extend(equivalent_defined_members(&sig, &actuals, context, registry));
+            }
+            targets
+        })
+        .unwrap_or_default();
+
+    let mut matched = Vec::new();
+    for dir in view_rule_directions(rule) {
+        let mut edge = None;
+        if !concrete_targets.is_empty() {
+            edge = match_view_rule_for_concrete_targets(
+                rule,
+                dir,
+                lhs_key,
+                &concrete_targets,
+                substitutions,
+                explicit_target,
+                context,
+                registry,
+            );
+        }
+        if edge.is_none() {
+            for fact in &lhs_facts {
+                if let Some(found) = match_view_rule_for_single_fact(
+                    rule,
+                    dir,
+                    lhs_key,
+                    fact,
+                    substitutions,
+                    explicit_target,
+                    context,
+                    registry,
+                ) {
+                    edge = Some(found);
+                    break;
+                }
+            }
+        }
+        let Some(edge) = edge else {
+            continue;
+        };
+
+        // If an explicit `as <target>` was provided, verify the view's target
+        // matches or implies it!
+        if let Some(expected) = explicit_target {
+            let target_ok = edge.target_fact.as_ref().is_some_and(|tf| {
+                let mut seen = HashSet::new();
+                fact_implies_with_options(tf, expected, context, registry, &mut seen, false)
+            }) || edge.target_concrete.as_ref().is_some_and(|concrete| {
+                defined_output_facts_for_key(concrete, context, registry)
+                    .iter()
+                    .any(|tf| {
+                        let rebound = rebind_fact_subject_direct(tf, fact_subject(expected));
+                        let mut seen = HashSet::new();
+                        fact_implies_with_options(
+                            &rebound, expected, context, registry, &mut seen, false,
+                        )
+                    })
+            });
+            if !target_ok {
+                continue;
+            }
+        }
+
+        matched.push((dir, edge));
+    }
+    matched
+}
+
+/// Computes the resulting `TypeFact`s for `x as \foo`, `x through \view`, or
+/// `x as \bar through \view`, rebound onto `result_subject`.
+fn view_as_result_facts(
+    expression: &Expression,
+    target: Option<&TypeExpression>,
+    through: Option<&CommandExpression>,
+    result_subject: &str,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> Vec<TypeFact> {
+    let mut facts = Vec::new();
+    let result_expr = Expression::new(
+        expression.span,
+        ExpressionKind::Name(result_subject.to_owned()),
+    );
+    if let Some(ty) = target
+        && let Some(fact) = fact_from_type_assertion_in_context(&result_expr, ty, context)
+    {
+        facts.push(context.normalize_fact(&fact));
+    }
+
+    if let Some(command) = through {
+        let active_command = active_command_expression(command, context);
+        let shape = shape_for_command_expression(&active_command);
+        let signature = resolved_command_signature(&shape, registry);
+        if let Some(rule) = registry.view_rules.iter().find(|r| r.signature == signature)
+            && let Some(info) = registry.type_infos.get(&signature)
+        {
+            let lhs_key = effective_key_for_expression(expression, context, registry);
+            let mut req_ctx = context_with_expression_result_facts(expression, context, registry);
+            req_ctx = context_with_cast_expression_facts(std::iter::once(expression), &req_ctx);
+
+            let actual_args: Vec<String> = command_expression_arguments(&active_command)
+                .into_iter()
+                .map(|arg| effective_key_for_expression(arg, context, registry))
+                .collect();
+            let actual_arg_groups = shape.arg_groups.clone();
+            let (mut substitutions, _) = command_parameter_substitutions(
+                info,
+                &actual_args,
+                Some(&actual_arg_groups),
+                &req_ctx,
+            );
+            if let Some(cmd_ctx) = &active_command.context {
+                for argument in &cmd_ctx.arguments {
+                    if let CommandContextArgument::Assignment { name, value, .. } = argument {
+                        substitutions.insert(
+                            name.clone(),
+                            effective_key_for_expression(value, &req_ctx, registry),
+                        );
+                    }
+                }
+            }
+            let initial_holes = collect_unbound_holes(info, &substitutions);
+            let _ = solve_command_holes(
+                info,
+                &initial_holes,
+                &mut substitutions,
+                &req_ctx,
+                registry,
+                true,
+            );
+
+            let explicit_target = target.and_then(|ty| {
+                let lhs_expr =
+                    Expression::new(expression.span, ExpressionKind::Name(lhs_key.clone()));
+                fact_from_type_assertion_in_context(&lhs_expr, ty, &req_ctx)
+            });
+
+            let matched = match_explicit_view_directions(
+                rule,
+                &lhs_key,
+                &substitutions,
+                explicit_target.as_ref(),
+                &req_ctx,
+                registry,
+            );
+            if matched.len() == 1 {
+                let (_, edge) = &matched[0];
+                if let Some(tf) = &edge.target_fact {
+                    let rebound = rebind_fact_subject_direct(tf, result_subject);
+                    if !facts.contains(&rebound) {
+                        facts.push(rebound);
+                    }
+                }
+                if let Some(concrete) = &edge.target_concrete {
+                    for tf in defined_output_facts_for_key(concrete, &req_ctx, registry) {
+                        let rebound = rebind_fact_subject_direct(&tf, result_subject);
+                        if !facts.contains(&rebound) {
+                            facts.push(rebound);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    facts
+}
+
+/// Validates a top-level `Views:` item statically (Stage 2).
+fn validate_views_item(
+    group: &ViewsGroup,
+    base_context: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) -> TypeContext {
+    let mut ctx = base_context.clone();
+    declare_header_symbols_checked(&group.heading, &mut ctx, path, locator, registry, event_log);
+
+    let header_params = header_when_parameters(&group.heading);
+    if group.canonically && !header_params.required.is_empty() {
+        emit_error(
+            event_log,
+            path,
+            locator.locate_symbol("canonically"),
+            "A `canonically:` `Views:` item cannot declare heading parameters",
+        );
+    }
+
+    assume_optional_using(&group.using, &mut ctx, path, locator, registry, event_log);
+
+    let mut when_params = header_params;
+    populate_when_auxiliary(&mut when_params, group.using.as_ref(), group.when.as_ref());
+    validate_when_section(&group.when, &when_params, path, locator, event_log);
+    assume_when_clauses(&group.when, &mut ctx, path, locator, registry, event_log);
+
+    let (bidirectional, left_decl, left_where, right_decl, right_where) = match &group.endpoints {
+        ViewsEndpoints::Directed { from, where_, to } => (
+            false,
+            &from.argument,
+            where_.as_ref(),
+            &to.argument,
+            None,
+        ),
+        ViewsEndpoints::Bidirectional {
+            between,
+            between_where,
+            and_,
+            and_where,
+        } => (
+            true,
+            &between.argument,
+            between_where.as_ref(),
+            &and_.argument,
+            and_where.as_ref(),
+        ),
+    };
+
+    let left_label = if bidirectional { "between" } else { "from" };
+    let right_label = if bidirectional { "and" } else { "to" };
+
+    validate_views_endpoint_shape(left_decl, left_label, path, locator, registry, event_log);
+    validate_views_endpoint_shape(right_decl, right_label, path, locator, registry, event_log);
+
+    let left_subject = primary_subject_key(&left_decl.subject);
+    let right_subject = primary_subject_key(&right_decl.subject);
+    if !left_subject.is_empty() && left_subject == right_subject {
+        emit_error(
+            event_log,
+            path,
+            locator.locate_symbol(&right_subject),
+            format!(
+                "`Views:` endpoints must use distinct subject names (found duplicate `{left_subject}`)"
+            ),
+        );
+    }
+
+    // Check endpoints and their `where:` sections.
+    let mut left_ctx = ctx.clone();
+    assume_views_endpoint(left_decl, &mut left_ctx, path, locator, registry, event_log);
+    assume_optional_where_clauses(left_where, &mut left_ctx, path, locator, registry, event_log);
+
+    let mut right_ctx = if bidirectional {
+        ctx.clone()
+    } else {
+        left_ctx.clone()
+    };
+    assume_views_endpoint(right_decl, &mut right_ctx, path, locator, registry, event_log);
+    assume_optional_where_clauses(right_where, &mut right_ctx, path, locator, registry, event_log);
+
+    // Build combined context for `means:` and prose checking.
+    let means_ctx = if bidirectional {
+        let mut combined = left_ctx.clone();
+        assume_views_endpoint_silent(right_decl, &mut combined, registry);
+        if let Some(w) = right_where {
+            for clause in &w.arguments {
+                collect_when_clause_assumptions(clause, &mut combined);
+            }
+        }
+        combined
+    } else {
+        right_ctx.clone()
+    };
+
+    // Validate `through:` equations.
+    if let Some(through) = &group.through {
+        let mut saw_forward = false;
+        let mut saw_reverse = false;
+        for statement in &through.arguments {
+            let lhs = primary_subject_key(&statement.subject);
+            let single_name = is_single_plain_subject(&statement.subject);
+            if !single_name
+                || statement.expansion.is_some()
+                || statement.relation.is_some()
+                || statement.definition.is_none()
+            {
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(&lhs),
+                    "`Views:` `through:` entries must have the form `<endpoint_subject> := <expression>`",
+                );
+                continue;
+            }
+            let Some(rhs) = statement.definition.as_ref() else {
+                continue;
+            };
+            if lhs == right_subject {
+                if saw_forward {
+                    emit_error(
+                        event_log,
+                        path,
+                        locator.locate_symbol(&lhs),
+                        format!("Duplicate `through:` equation for `{lhs}`"),
+                    );
+                    continue;
+                }
+                saw_forward = true;
+                check_expression(rhs, &left_ctx, path, locator, registry, event_log);
+                check_views_through_rhs(
+                    rhs,
+                    right_decl,
+                    &right_subject,
+                    &left_ctx,
+                    path,
+                    locator,
+                    registry,
+                    event_log,
+                );
+            } else if bidirectional && lhs == left_subject {
+                if saw_reverse {
+                    emit_error(
+                        event_log,
+                        path,
+                        locator.locate_symbol(&lhs),
+                        format!("Duplicate `through:` equation for `{lhs}`"),
+                    );
+                    continue;
+                }
+                saw_reverse = true;
+                check_expression(rhs, &right_ctx, path, locator, registry, event_log);
+                check_views_through_rhs(
+                    rhs,
+                    left_decl,
+                    &left_subject,
+                    &right_ctx,
+                    path,
+                    locator,
+                    registry,
+                    event_log,
+                );
+            } else {
+                let expected = if bidirectional {
+                    format!("`{right_subject}` or `{left_subject}`")
+                } else {
+                    format!("`{right_subject}`")
+                };
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(&lhs),
+                    format!(
+                        "`Views:` `through:` equation left-hand side `{lhs}` must name {expected}"
+                    ),
+                );
+            }
+        }
+        if !saw_forward {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol("through"),
+                format!("`Views:` `through:` is missing an equation defining `{right_subject}`"),
+            );
+        }
+        if bidirectional && !saw_reverse {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol("through"),
+                format!(
+                    "Bidirectional `Views:` `through:` must define both `{right_subject}` and `{left_subject}`"
+                ),
+            );
+        }
+    }
+
+    // Check `means:` clauses.
+    if let Some(means) = &group.means {
+        for clause in &means.arguments {
+            check_clause(clause, &means_ctx, path, locator, registry, event_log);
+        }
+    }
+
+    // Validate `Appendix:` written / forwardWritten / reverseWritten template symbols.
+    validate_views_appendix_templates(group, bidirectional, left_decl, right_decl, path, locator, event_log);
+
+    means_ctx
+}
+
+fn is_single_plain_subject(subject: &IsSubject) -> bool {
+    matches!(
+        &subject.kind,
+        IsSubjectKind::Forms(forms)
+            if matches!(
+                forms.as_slice(),
+                [IsSubjectForm::Form(FormOrDeclaration {
+                    kind: FormOrDeclarationKind::Name(_),
+                    ..
+                })]
+            )
+    )
+}
+
+fn validate_views_endpoint_shape(
+    statement: &DeclarationStatement,
+    label: &str,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    let subject = primary_subject_key(&statement.subject);
+    if !is_single_plain_subject(&statement.subject) {
+        emit_error(
+            event_log,
+            path,
+            locator.locate_symbol(&subject),
+            format!("`Views:` `{label}:` must declare a single subject symbol"),
+        );
+        return;
+    }
+
+    if let Some(definition) = &statement.definition {
+        if statement.relation.is_some() {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(&subject),
+                format!(
+                    "Concrete-value `Views:` `{label}:` binding cannot combine `:=` with an `is` or specification relation"
+                ),
+            );
+            return;
+        }
+        let Some((sig, _)) = extract_direct_command_signature_and_actuals(definition) else {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(&subject),
+                format!(
+                    "Concrete-value `Views:` `{label}:` must bind directly to a `Defines:` or `Realizes:` command (compound expressions are not allowed)"
+                ),
+            );
+            return;
+        };
+        if !signature_is_defined_value(&sig, registry) {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(&subject),
+                format!(
+                    "Concrete-value `Views:` `{label}:` command `{sig}` must be a `Defines:` or `Realizes:` item"
+                ),
+            );
+        }
+    } else if statement.relation.is_none() {
+        emit_error(
+            event_log,
+            path,
+            locator.locate_symbol(&subject),
+            format!(
+                "`Views:` `{label}:` must state a type (`is`), specification (`\"in\"`, `\\:op:/`), or concrete `Defines:`/`Realizes:` binding (`:=`)"
+            ),
+        );
+    }
+}
+
+fn assume_views_endpoint(
+    statement: &DeclarationStatement,
+    context: &mut TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    introduce_declaration_statement_symbols(statement, context, path, locator, event_log);
+    declare_declaration_statement_subjects(statement, context);
+    complete_introduced_declaration_statement(statement, context, path, locator, registry, event_log);
+    assume_destructured_declaration_components(statement, context, registry);
+}
+
+fn assume_views_endpoint_silent(
+    statement: &DeclarationStatement,
+    context: &mut TypeContext,
+    registry: &SignatureRegistry,
+) {
+    declare_declaration_statement_subjects(statement, context);
+    if let Some((left, right)) = declaration_substitution_in_context(statement, context) {
+        let right = context.reduce_value_for_in_key(&right);
+        context.add_substitution(left, right);
+    }
+    for fact in facts_from_declaration_statement_in_context(statement, context) {
+        let fact = context.normalize_fact(&fact);
+        context.add_fact(fact);
+    }
+    assume_destructured_declaration_components(statement, context, registry);
+}
+
+fn assume_optional_where_clauses(
+    where_: Option<&WhereSection>,
+    context: &mut TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    let Some(where_) = where_ else {
+        return;
+    };
+    for clause in &where_.arguments {
+        check_clause(clause, context, path, locator, registry, event_log);
+        collect_when_clause_assumptions(clause, context);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_views_through_rhs(
+    rhs: &Expression,
+    target_decl: &DeclarationStatement,
+    target_subject: &str,
+    source_ctx: &TypeContext,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    let rhs_key = effective_key_for_expression(rhs, source_ctx, registry);
+    let mut check_ctx = context_with_expression_result_facts(rhs, source_ctx, registry);
+    check_ctx = context_with_cast_expression_facts(std::iter::once(rhs), &check_ctx);
+    let subs = HashMap::from([(target_subject.to_owned(), rhs_key.clone())]);
+
+    if let Some(target_def) = &target_decl.definition {
+        let target_key = effective_key_for_expression(target_def, source_ctx, registry);
+        if rhs_key == target_key {
+            return;
+        }
+        for fact in defined_output_facts_for_key(&target_key, source_ctx, registry) {
+            let required = rebind_fact_subject_direct(&fact, &rhs_key);
+            if !prove_fact_or_literal(&required, &check_ctx, registry, 0) {
+                emit_error(
+                    event_log,
+                    path,
+                    locator.locate_symbol(target_subject),
+                    format!(
+                        "`through:` expression `{rhs_key}` does not satisfy target `{}`",
+                        format_fact(&required)
+                    ),
+                );
+            }
+        }
+        return;
+    }
+
+    for fact in facts_from_declaration_statement_in_context(target_decl, source_ctx) {
+        if fact_subject(&fact) != target_subject {
+            continue;
+        }
+        let required = check_ctx.normalize_fact(&substitute_fact(&fact, &subs));
+        if !prove_fact_or_literal(&required, &check_ctx, registry, 0) {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(target_subject),
+                format!(
+                    "`through:` expression `{rhs_key}` does not satisfy target `{}`",
+                    format_fact(&required)
+                ),
+            );
+        }
+    }
+}
+
+fn validate_views_appendix_templates(
+    group: &ViewsGroup,
+    bidirectional: bool,
+    left_decl: &DeclarationStatement,
+    right_decl: &DeclarationStatement,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    event_log: &mut EventLog,
+) {
+    let Some(documented) = &group.documented else {
+        return;
+    };
+    let mut header_syms = HashSet::new();
+    collect_defined_symbols_from_header(&group.heading, &mut header_syms);
+
+    let mut left_syms = header_syms.clone();
+    collect_defined_symbols_from_declaration(left_decl, &mut left_syms);
+
+    let mut right_syms = header_syms;
+    collect_defined_symbols_from_declaration(right_decl, &mut right_syms);
+
+    for item in &documented.arguments {
+        match item {
+            DocumentedItem::Written(written_group) => {
+                for text in &written_group.written.arguments {
+                    check_views_template_symbols(
+                        &text.0,
+                        "written",
+                        "from",
+                        &left_syms,
+                        path,
+                        locator,
+                        event_log,
+                    );
+                }
+            }
+            DocumentedItem::ForwardWritten(fw) => {
+                for text in &fw.forward_written.arguments {
+                    check_views_template_symbols(
+                        &text.0,
+                        "forwardWritten",
+                        "between",
+                        &left_syms,
+                        path,
+                        locator,
+                        event_log,
+                    );
+                }
+            }
+            DocumentedItem::ReverseWritten(rw) => {
+                for text in &rw.reverse_written.arguments {
+                    check_views_template_symbols(
+                        &text.0,
+                        "reverseWritten",
+                        "and",
+                        &right_syms,
+                        path,
+                        locator,
+                        event_log,
+                    );
+                }
+            }
+            DocumentedItem::Called(called_group) if !bidirectional => {
+                if let Some(written) = &called_group.written {
+                    for text in &written.arguments {
+                        check_views_template_symbols(
+                            &text.0,
+                            "written",
+                            "from",
+                            &left_syms,
+                            path,
+                            locator,
+                            event_log,
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn check_views_template_symbols(
+    template: &str,
+    field_name: &str,
+    endpoint_name: &str,
+    allowed: &HashSet<String>,
+    path: &Path,
+    locator: &mut SourceLocator<'_>,
+    event_log: &mut EventLog,
+) {
+    for sym in extract_written_template_symbols(template) {
+        if !allowed.contains(&sym) {
+            emit_error(
+                event_log,
+                path,
+                locator.locate_symbol(field_name),
+                format!(
+                    "`Views:` `{field_name}:` template references `{sym}?`, which is not declared in the heading or `{endpoint_name}:` section"
+                ),
+            );
+        }
+    }
+}
+
+fn extract_written_template_symbols(template: &str) -> Vec<String> {
+    let chars: Vec<char> = template.chars().collect();
+    let mut symbols = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        // Conditional `@[Name]{...}`
+        if chars[i] == '@' && i + 1 < chars.len() && chars[i + 1] == '[' {
+            let start = i + 2;
+            let mut end = start;
+            while end < chars.len() && chars[end] != ']' {
+                end += 1;
+            }
+            if end < chars.len() && end > start {
+                let name: String = chars[start..end].iter().collect();
+                let trimmed = name.trim();
+                if !trimmed.is_empty() {
+                    symbols.push(trimmed.to_owned());
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        // Skip LaTeX commands like `\operatorname`, `\frac`, etc.
+        if chars[i] == '\\' {
+            i += 1;
+            while i < chars.len() && chars[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            continue;
+        }
+        if chars[i].is_ascii_alphanumeric() {
+            let start = i;
+            i += 1;
+            while i < chars.len()
+                && (chars[i].is_ascii_alphanumeric() || chars[i] == '_' || chars[i] == '\'')
+            {
+                i += 1;
+            }
+            let name_end = i;
+            let mut check_q = i;
+            if check_q < chars.len() && (chars[check_q] == '+' || chars[check_q] == '-') {
+                check_q += 1;
+            }
+            if check_q < chars.len() && chars[check_q] == '?' {
+                let name: String = chars[start..name_end].iter().collect();
+                symbols.push(name);
+                i = check_q + 1;
+                continue;
+            }
+            continue;
+        }
+        i += 1;
+    }
+    symbols
 }
 
 /// A value known to be one member of an equivalence class satisfies a requirement
@@ -27213,6 +29307,21 @@ fn declare_names_from_expression(expression: &Expression, context: &mut TypeCont
             declare_names_from_type_expression(ty, context);
             declare_names_from_expression(value, context);
         }
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => {
+            declare_names_from_expression(expression, context);
+            if let Some(ty) = target {
+                declare_names_from_type_expression(ty, context);
+            }
+            if let Some(command) = through {
+                for argument in command_expression_arguments(command) {
+                    declare_names_from_expression(argument, context);
+                }
+            }
+        }
     }
 }
 
@@ -27494,6 +29603,19 @@ pub(super) fn substitute_expression(
         ExpressionKind::Coercion { value, ty } => ExpressionKind::Coercion {
             value: boxed(value),
             ty: substitute_type_expression(ty, substitutions),
+        },
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => ExpressionKind::ViewAs {
+            expression: boxed(expression),
+            target: target
+                .as_ref()
+                .map(|ty| substitute_type_expression(ty, substitutions)),
+            through: through
+                .as_ref()
+                .map(|command| substitute_command_expression(command, substitutions)),
         },
         ExpressionKind::MemberOf {
             subject,
@@ -27950,6 +30072,7 @@ fn is_name_boundary(text: &str, index: usize, after: bool) -> bool {
     };
     match ch {
         Some('\\') if !after => false,
+        Some('.') if !after && !text[..index].ends_with("...") => false,
         Some(ch) => !ch.is_ascii_alphanumeric() && ch != '_',
         None => true,
     }
@@ -29918,6 +32041,11 @@ fn key_for_expression(expression: &Expression) -> String {
                 .unwrap_or_else(|| key_for_non_command_type_expression(ty))
         ),
         ExpressionKind::Coercion { ty, value } => format_coercion_expression(ty, value),
+        ExpressionKind::ViewAs {
+            expression,
+            target,
+            through,
+        } => format_view_as_expression(expression, target.as_ref(), through.as_ref()),
     }
 }
 

@@ -5,6 +5,8 @@ use std::collections::{HashSet, VecDeque};
 pub struct RenderRegistry {
     /// Map from canonical command signature to the rendering data for that command.
     pub(super) commands: HashMap<String, CommandRender>,
+    /// Top-level `Views:` render rules, keyed by canonical command signature.
+    pub(super) views: HashMap<String, ViewRender>,
     /// Direct supertype signatures extended by each declared type (e.g.
     /// `\set.of.sets -> [\set]`), used to resolve inherited refinements.
     pub(super) type_parents: HashMap<String, Vec<String>>,
@@ -31,6 +33,23 @@ pub struct RenderRegistry {
     pub(super) local_aliases: Vec<LocalAliasRender>,
     /// Indices into `local_aliases` currently being expanded (cycle guard).
     pub(super) active_local_aliases: Vec<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ViewRender {
+    pub(super) signature: String,
+    pub(super) header_parameters: Vec<String>,
+    pub(super) canonical: bool,
+    pub(super) bidirectional: bool,
+    pub(super) left_subject: String,
+    pub(super) right_subject: String,
+    pub(super) left_target_sig: Option<String>,
+    pub(super) right_target_sig: Option<String>,
+    pub(super) called_template: Option<String>,
+    pub(super) forward_written: String,
+    pub(super) reverse_written: Option<String>,
+    pub(super) has_explicit_forward_written: bool,
+    pub(super) has_explicit_reverse_written: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -265,6 +284,7 @@ pub fn build_render_registry(
             collect_provided_call_render_rules(item, &mut registry);
             collect_topic_title(item, &mut registry);
             collect_type_parents(item, &mut registry);
+            collect_view_render(item, &mut registry);
         }
     }
 
@@ -718,7 +738,9 @@ pub(in crate::backend::view) fn render_documented_text_latex(
 ) -> Option<String> {
     match label {
         "called" => Some(render_called_display_template(text)),
-        "written" => Some(render_written_display_template(text)),
+        "written" | "forwardWritten" | "reverseWritten" => {
+            Some(render_written_display_template(text))
+        }
         _ => None,
     }
 }
@@ -760,7 +782,13 @@ pub(in crate::backend::view) fn render_group_heading_latex(
     }
 
     let header = parse_command_header(heading?).ok()?;
-    let render = registry.commands.get(&command_header_signature(&header))?;
+    let signature = command_header_signature(&header);
+    if kind == "Views"
+        && let Some(view) = registry.views.get(&signature)
+    {
+        return Some(render_views_group_heading_latex(&header, view, registry));
+    }
+    let render = registry.commands.get(&signature)?;
 
     if kind == "Refines"
         && let Some(latex) =
@@ -772,6 +800,46 @@ pub(in crate::backend::view) fn render_group_heading_latex(
     let substitutions = command_header_substitutions(&header, registry);
 
     Some(render.render_title(&substitutions))
+}
+
+fn render_views_group_heading_latex(
+    header: &CommandHeader,
+    view: &ViewRender,
+    registry: &RenderRegistry,
+) -> String {
+    let mut substitutions = command_header_substitutions(header, registry);
+    substitutions.insert(
+        view.left_subject.clone(),
+        escape_math_identifier(&view.left_subject, registry),
+    );
+    substitutions.insert(
+        view.right_subject.clone(),
+        escape_math_identifier(&view.right_subject, registry),
+    );
+
+    let forward_latex = substitute_math_template(&view.forward_written, &substitutions);
+    let written_latex = if view.bidirectional {
+        if let Some(reverse) = &view.reverse_written
+            && (view.has_explicit_reverse_written || !view.has_explicit_forward_written)
+        {
+            let reverse_latex = substitute_math_template(reverse, &substitutions);
+            if view.has_explicit_forward_written || view.has_explicit_reverse_written {
+                format!("{forward_latex},\\; {reverse_latex}")
+            } else {
+                forward_latex
+            }
+        } else {
+            forward_latex
+        }
+    } else {
+        forward_latex
+    };
+
+    if let Some(called) = &view.called_template {
+        join_title_parts(&render_called_template(called, &substitutions), &written_latex)
+    } else {
+        written_latex
+    }
 }
 
 /// The `name ::= …` destructuring lines to show beneath a definition card's
@@ -934,6 +1002,11 @@ pub(super) fn render_entries(item: &TopLevelItem) -> Vec<RenderEntry> {
             None,
         ),
         TopLevelItem::Equivalent(group) => render_entries_from_parts(
+            command_header_signatures(&group.heading),
+            None,
+            group.documented.as_ref(),
+        ),
+        TopLevelItem::Views(group) => render_entries_from_parts(
             command_header_signatures(&group.heading),
             None,
             group.documented.as_ref(),
@@ -1243,7 +1316,132 @@ fn supports_resolved_group_heading(kind: &str) -> bool {
             | "Theorem"
             | "Conjecture"
             | "Equivalent"
+            | "Views"
     )
+}
+
+fn collect_view_render(item: &TopLevelItem, registry: &mut RenderRegistry) {
+    let TopLevelItem::Views(group) = item else {
+        return;
+    };
+    let signature = command_header_signature(&group.heading);
+    let header_parameters = command_header_signatures(&group.heading)
+        .into_iter()
+        .next()
+        .map(|sig| sig.parameters)
+        .unwrap_or_default();
+    let (bidirectional, left_decl, right_decl) = match &group.endpoints {
+        ViewsEndpoints::Directed { from, to, .. } => (false, &from.argument, &to.argument),
+        ViewsEndpoints::Bidirectional { between, and_, .. } => {
+            (true, &between.argument, &and_.argument)
+        }
+    };
+    let left_subject = primary_declaration_statement_name(left_decl).unwrap_or_default();
+    let right_subject = primary_declaration_statement_name(right_decl).unwrap_or_default();
+    let left_target_sig = view_endpoint_type_signature(left_decl);
+    let right_target_sig = view_endpoint_type_signature(right_decl);
+
+    let mut called_template = None;
+    let mut explicit_written = None;
+    let mut explicit_forward = None;
+    let mut explicit_reverse = None;
+
+    if let Some(documented) = &group.documented {
+        for doc_item in &documented.arguments {
+            match doc_item {
+                DocumentedItem::Called(called_group) => {
+                    if called_template.is_none() {
+                        called_template = Some(primary_called_text(&called_group.called));
+                    }
+                    if explicit_written.is_none()
+                        && let Some(w) = &called_group.written
+                    {
+                        explicit_written = Some(primary_written_text(w));
+                    }
+                }
+                DocumentedItem::Written(written_group) => {
+                    if explicit_written.is_none() {
+                        explicit_written = Some(primary_written_text(&written_group.written));
+                    }
+                }
+                DocumentedItem::ForwardWritten(fw) => {
+                    if explicit_forward.is_none() {
+                        explicit_forward = fw
+                            .forward_written
+                            .arguments
+                            .first()
+                            .map(|t| t.0.clone());
+                    }
+                }
+                DocumentedItem::ReverseWritten(rw) => {
+                    if explicit_reverse.is_none() {
+                        explicit_reverse = rw
+                            .reverse_written
+                            .arguments
+                            .first()
+                            .map(|t| t.0.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let (forward_written, reverse_written, has_explicit_forward_written, has_explicit_reverse_written) =
+        if bidirectional {
+            let has_fwd = explicit_forward.is_some();
+            let has_rev = explicit_reverse.is_some();
+            (
+                explicit_forward.unwrap_or_else(|| format!("{left_subject}?")),
+                Some(explicit_reverse.unwrap_or_else(|| format!("{right_subject}?"))),
+                has_fwd,
+                has_rev,
+            )
+        } else {
+            let has_w = explicit_written.is_some();
+            (
+                explicit_written.unwrap_or_else(|| format!("{left_subject}?")),
+                None,
+                has_w,
+                false,
+            )
+        };
+
+    registry.views.insert(
+        signature.clone(),
+        ViewRender {
+            signature,
+            header_parameters,
+            canonical: group.canonically,
+            bidirectional,
+            left_subject,
+            right_subject,
+            left_target_sig,
+            right_target_sig,
+            called_template,
+            forward_written,
+            reverse_written,
+            has_explicit_forward_written,
+            has_explicit_reverse_written,
+        },
+    );
+}
+
+fn view_endpoint_type_signature(statement: &DeclarationStatement) -> Option<String> {
+    if let Some(relation) = &statement.relation {
+        match relation {
+            DeclarationRelation::Is(TypeExpression::Command(cmd)) => {
+                Some(command_expression_signature(cmd))
+            }
+            DeclarationRelation::Is(TypeExpression::RefinedCommand(cmd)) => {
+                Some(refined_command_base_signature(cmd))
+            }
+            DeclarationRelation::InfixSpec { spec, .. } => Some(infix_spec_signature(spec)),
+            _ => None,
+        }
+    } else {
+        None
+    }
 }
 
 fn collect_provided_call_render_rules(item: &TopLevelItem, registry: &mut RenderRegistry) {
@@ -1345,7 +1543,7 @@ fn collect_enables_provided_call_render_rules(
                 owner_subject,
                 registry,
             ),
-            EnablesItem::FromAs(_) | EnablesItem::View(_) => {}
+            EnablesItem::FromAs(_) => {}
         }
     }
 }

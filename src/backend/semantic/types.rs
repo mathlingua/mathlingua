@@ -268,14 +268,43 @@ pub(super) struct CastAsRule {
     pub(super) right: Expression,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ViewDirection {
+    Forward,
+    Reverse,
+}
+
 #[derive(Clone, Debug)]
-pub(super) struct ViewableRule {
-    pub(super) source_signature: String,
-    pub(super) source_subject: String,
-    pub(super) parameters: Vec<String>,
-    pub(super) target_subject: String,
-    pub(super) view_expression: Expression,
-    pub(super) target: TypeFact,
+pub(super) struct ViewEndpoint {
+    pub(super) subject: String,
+    pub(super) declaration: DeclarationStatement,
+    /// Primary fact for type, refined-type, quoted-spec, or infix-spec endpoints.
+    pub(super) fact: Option<TypeFact>,
+    /// Direct `Defines:` / `Realizes:` command `(signature, actuals)` for
+    /// concrete-value endpoints (`R := \reals`).
+    pub(super) concrete_command: Option<(String, Vec<String>)>,
+    /// Extra facts assumed on this endpoint (destructured components, `where:`).
+    pub(super) where_facts: Vec<TypeFact>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct ViewRule {
+    pub(super) signature: String,
+    pub(super) canonical: bool,
+    pub(super) bidirectional: bool,
+    pub(super) using_parameters: Vec<String>,
+    pub(super) using_requirements: Vec<TypeFact>,
+    pub(super) when_requirements: Vec<TypeFact>,
+    pub(super) left: ViewEndpoint,
+    pub(super) right: ViewEndpoint,
+    pub(super) forward_through: Option<Expression>,
+    pub(super) reverse_through: Option<Expression>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ViewStep {
+    pub(super) signature: String,
+    pub(super) direction: ViewDirection,
 }
 
 #[derive(Clone, Debug)]
@@ -390,6 +419,7 @@ pub(super) enum DefinitionKind {
     Conjecture,
     Example,
     Equivalent,
+    Views,
 }
 
 impl DefinitionKind {
@@ -405,6 +435,7 @@ impl DefinitionKind {
             Self::Conjecture => "Conjecture",
             Self::Example => "Example",
             Self::Equivalent => "Equivalent",
+            Self::Views => "Views",
         }
     }
 }
@@ -424,7 +455,7 @@ pub(super) struct SignatureRegistry {
     pub(super) disambiguations: Vec<DisambiguationRule>,
     pub(super) provided_symbols: Vec<ProvidedSymbolRule>,
     pub(super) cast_as_rules: Vec<CastAsRule>,
-    pub(super) viewable_rules: Vec<ViewableRule>,
+    pub(super) view_rules: Vec<ViewRule>,
     pub(super) collection_type_signatures: Vec<String>,
     /// Maps an abstract `Defines:` signature — one marked `abstractly:` — to the
     /// symbols it specifies but leaves for a `Realizes:` to supply.

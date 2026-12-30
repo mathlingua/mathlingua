@@ -6327,6 +6327,7 @@ then:
             "Theorem",
             "Title",
             "Topic",
+            "Views",
             "Writing",
         ] {
             assert!(
@@ -12807,12 +12808,18 @@ Text:
 
     [\integer]
     Declares: n
-    Enables:
-    . view:
-      as: r := \as.rational{n} is \rational
-      signifies: n \.embedded.to./ r
     Appendix:
     . written: "\operatorname{integer}"
+
+    [\integer.as.rational]
+    Views:
+    canonically:
+    from: n is \integer
+    to: r is \rational
+    through: r := \as.rational{n}
+    means: n \.embedded.to./ r
+    Appendix:
+    . called: "integer as rational"
 
     [A \.embedded.to./ B]
     States:
@@ -12884,11 +12891,17 @@ Text:
     [H \:subgroup:/ G]
     Declares: H
     when: G is? \group
-    Enables:
-    . view:
-      as: H' := H is \group
     Appendix:
     . called: "subgroup"
+
+    [\subgroup.as.group]
+    Views:
+    canonically:
+    using: G is \group
+    from: H \:subgroup:/ G
+    to: H' is \group
+    Appendix:
+    . called: "subgroup as group"
 
     [\members:of{H}:in{G}]
     Defines: C := \set@{h_ : h_ "in" H}
@@ -12942,11 +12955,17 @@ Text:
     . N is \set
     . 0 "in" N
     . S is \function:on{N}:to{N}
-    Enables:
-    . view:
-      as: X := N is \set
     Appendix:
     . called: "naturals"
+
+    [\naturals.as.set]
+    Views:
+    canonically:
+    from: Nb ::= (N, 0, S(n_)) := \naturals
+    to: X is \set
+    through: X := N
+    Appendix:
+    . called: "naturals as set"
 
     Theorem:
     then:
@@ -13125,11 +13144,17 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
     specifies:
     . N := \set@{n_ : n_ is \von.neumann.natural} is \set
     . Z is \von.neumann.natural
-    Enables:
-    . view:
-      as: X := N is \set
     Appendix:
     . called: "naturals"
+
+    [\naturals.as.set]
+    Views:
+    canonically:
+    from: Nb ::= (N, Z) := \naturals
+    to: X is \set
+    through: X := N
+    Appendix:
+    . called: "naturals as set"
 
     [\needs.natural{x}]
     Declares: y
@@ -13172,11 +13197,16 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\integer]
     Declares: n
-    Enables:
-    . view:
-      as: r := n is \rational
     Appendix:
     . written: "\operatorname{integer}"
+
+    [\integer.as.rational]
+    Views:
+    canonically:
+    from: n is \integer
+    to: r is \rational
+    Appendix:
+    . called: "integer as rational"
 
     [\needs.rational{x}]
     Declares: y
@@ -13187,8 +13217,8 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
     Theorem:
     given: n is \integer
     then:
-    . \needs.rational{\rational@n}
-    . (\rational@n) is? \rational
+    . \needs.rational{n as \rational}
+    . (n as \rational) is? \rational
     "#,
         )
         .unwrap();
@@ -13223,11 +13253,16 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\integer]
     Declares: n
-    Enables:
-    . view:
-      as: r := n is \rational
     Appendix:
     . written: "\operatorname{integer}"
+
+    [\integer.as.rational]
+    Views:
+    canonically:
+    from: n is \integer
+    to: r is \rational
+    Appendix:
+    . called: "integer as rational"
 
     [A \.rational.+./ B]
     Defines: C is \rational
@@ -13317,11 +13352,16 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
 
     [\integer]
     Declares: n
-    Enables:
-    . view:
-      as: r := n is \rational
     Appendix:
     . written: "\operatorname{integer}"
+
+    [\integer.as.rational]
+    Views:
+    canonically:
+    from: n is \integer
+    to: r is \rational
+    Appendix:
+    . called: "integer as rational"
 
     [A \.rational.+./ B]
     Defines: C is \rational
@@ -14318,10 +14358,17 @@ Id: "c13f4641-0ed5-4ad7-b309-8ec13b4c6b77"
         then: A = N
     Enables:
     . capability: n_ "in" Nb :-> n_ is \natural
-    . view:
-      as: S := N is \set
     Appendix:
     . called: "the naturals"
+
+    [\naturals.as.set]
+    Views:
+    canonically:
+    from: Nb ::= (N, 0, S(n_)) := \naturals
+    to: S is \set
+    through: S := N
+    Appendix:
+    . called: "naturals as set"
     "#,
         )
         .unwrap();
@@ -15386,11 +15433,16 @@ Appendix:
 
 [\group]
 Declares: G
-Enables:
-. view:
-  as: S := G is \set
 Appendix:
 . called: "group"
+
+[\group.as.set]
+Views:
+canonically:
+from: G is \group
+to: S is \set
+Appendix:
+. called: "group as set"
 
 [A \:subset:/ B]
 Declares: A is \set
@@ -15456,12 +15508,20 @@ Id: "9f79d83e-8423-4343-b547-e391b3305994"
 [\pair:on{a}:and{b}]
 Defines: P is \pair
 when: a, b is? \set
-Enables:
-. view:
-  as: p := \set.theoretic.pair:of{a}:and{b} is \set
 Appendix:
 . written: "(a?, b?)"
 Id: "a95d2ea7-d1fd-41a5-b55c-b6c18c0d05b7"
+
+[\pair.as.set]
+Views:
+canonically:
+using: a, b is \set
+from: P := \pair:on{a}:and{b}
+to: p is \set
+through: p := \set.theoretic.pair:of{a}:and{b}
+Appendix:
+. called: "pair as set"
+Id: "58f239d1-8d0a-4781-9b81-c5a74e122245"
 "#,
         )
         .unwrap();
@@ -16666,6 +16726,684 @@ then:
             "expected all 4 nested `forArbitrary:` placements to be rejected, got: {:#?}",
             user_events(&event_log)
         );
+    }
+
+    #[test]
+    fn stage2_views_directed_bidirectional_explicit_and_through_work_end_to_end() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage2-views-e2e.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\field]
+Declares: K
+Appendix:
+. called: "field"
+
+[\vector.space:over{K}]
+Declares: V
+when: K is? \field
+Appendix:
+. called: "vector space over $K?$"
+
+[\basis:of{V}]
+Declares: B
+using: K is \field
+when: V is? \vector.space:over{K}
+Appendix:
+. called: "basis of $V?$"
+
+[\coord.space:over{K}]
+Declares: W
+when: K is? \field
+Appendix:
+. called: "coordinate space over $K?$"
+
+[\coords:using{B}{v}]
+Defines: w is \coord.space:over{K}
+using:
+. K is \field
+. V is \vector.space:over{K}
+when:
+. B is? \basis:of{V}
+. v is? \vector.space:over{K}
+Appendix:
+. written: "[v?]_{B?}"
+
+[\from.coords:using{B}{w}]
+Defines: v is \vector.space:over{K}
+using:
+. K is \field
+. V is \vector.space:over{K}
+when:
+. B is? \basis:of{V}
+. w is? \coord.space:over{K}
+Appendix:
+. written: "\Phi_{B?}^{-1}(w?)"
+
+[\vector.coords:given{B}]
+Views:
+using:
+. K is \field
+. V is \vector.space:over{K}
+when:
+. B is? \basis:of{V}
+between: v is \vector.space:over{K}
+and: w is \coord.space:over{K}
+through:
+. w := \coords:using{B}{v}
+. v := \from.coords:using{B}{w}
+Appendix:
+. called: "coordinate representation in basis $B?$"
+. forwardWritten: "[v?]_{B?}"
+. reverseWritten: "\Phi_{B?}^{-1}(w?)"
+
+[\needs.coords{w}]
+Declares: y
+using: K is \field
+when: w is? \coord.space:over{K}
+Appendix:
+. called: "needs coordinate space"
+
+[\needs.vec{v}]
+Declares: y
+using: K is \field
+when: v is? \vector.space:over{K}
+Appendix:
+. called: "needs vector space"
+
+Theorem:
+given:
+. K is \field
+. V is \vector.space:over{K}
+. B is \basis:of{V}
+. v is \vector.space:over{K}
+. w is \coord.space:over{K}
+then:
+. \needs.coords{v through \vector.coords:given{B}}
+. \needs.coords{v as \coord.space:over{K} through \vector.coords:given{B}}
+. \needs.vec{w through \vector.coords:given{B}}
+. \needs.vec{w as \vector.space:over{K} through \vector.coords:given{B}}
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage2-views-e2e.mlg")],
+            &mut event_log,
+        );
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+    }
+
+    #[test]
+    fn stage2_non_canonical_view_does_not_fire_implicitly() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage2-noncanonical.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"
+[\alpha]
+Declares: a
+Appendix:
+. called: "alpha"
+
+[\beta]
+Declares: b
+Appendix:
+. called: "beta"
+
+[\alpha.to.beta]
+Views:
+from: a is \alpha
+to: b is \beta
+Appendix:
+. called: "non-canonical view"
+
+[\needs.beta{x}]
+Declares: y
+when: x is? \beta
+Appendix:
+. called: "needs beta"
+
+Theorem:
+given: a is \alpha
+then:
+. \needs.beta{a}
+. a as \beta is? \beta
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage2-noncanonical.mlg")],
+            &mut event_log,
+        );
+        let errors: Vec<String> = user_events(&event_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .filter(|m| m.level == Level::Error)
+            .map(|m| m.message.clone())
+            .collect();
+        assert!(
+            errors.iter().any(|m| m.contains("Could not establish requirement")),
+            "non-canonical view must not fire implicitly; got {errors:#?}"
+        );
+        assert!(
+            errors.iter().any(|m| m.contains("No canonical `Views:` path")),
+            "non-canonical view must not satisfy `as`; got {errors:#?}"
+        );
+    }
+
+    #[test]
+    fn stage2_views_static_validation_errors() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage2-views-static-errors.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\reals]
+Defines: R is \set
+Appendix:
+. written: "\mathbb{R}"
+
+[x \.plus./ y]
+Defines: z is \set
+when: x, y is? \set
+Appendix:
+. written: "x? + y?"
+
+[\alpha]
+Declares: a
+Appendix:
+. called: "alpha"
+
+[\beta]
+Declares: b
+Appendix:
+. called: "beta"
+
+-- 1. canonically: with heading parameter
+[\bad.canonical:given{X}]
+Views:
+canonically:
+when: X is? \set
+from: a is \alpha
+to: b is \beta
+Appendix:
+. called: "bad canonical"
+
+-- 2. duplicate endpoint subject names
+[\bad.duplicate.subject]
+Views:
+from: a is \alpha
+to: a is \beta
+Appendix:
+. called: "duplicate subject"
+
+-- 3. compound expression in concrete-value endpoint
+[\bad.compound.concrete]
+Views:
+from: R := \reals \.plus./ \reals
+to: X is \set
+Appendix:
+. called: "bad concrete"
+
+-- 4. through: expression does not match target type
+[\bad.through.type]
+Views:
+from: a is \alpha
+to: b is \beta
+through: b := \reals
+Appendix:
+. called: "bad through"
+
+-- 5. bidirectional through: missing reverse equation
+[\bad.bidir.through]
+Views:
+between: a is \alpha
+and: b is \beta
+through: b := \reals
+Appendix:
+. called: "bad bidir through"
+
+-- 6. Appendix written: referencing target or using symbol
+[\bad.written.sym]
+Views:
+using: X is \set
+from: a is \alpha
+to: b is \beta
+Appendix:
+. written: "b? + X?"
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage2-views-static-errors.mlg")],
+            &mut event_log,
+        );
+        let errors: Vec<String> = user_events(&event_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .filter(|m| m.level == Level::Error)
+            .map(|m| m.message.clone())
+            .collect();
+        for expected in [
+            "cannot declare heading parameters",
+            "must use distinct subject names",
+            "compound expressions are not allowed",
+            "does not satisfy target",
+            "Bidirectional `Views:` `through:` must define both",
+            "template references `b?`, which is not declared",
+            "template references `X?`, which is not declared",
+        ] {
+            assert!(
+                errors.iter().any(|m| m.contains(expected)),
+                "expected error containing `{expected}`, got:\n{errors:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stage2_bidirectional_self_view_disambiguation_and_unconstrained_using() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage2-self-view-and-using.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\foo{A}]
+Declares: x
+when: A is? \set
+Appendix:
+. called: "foo of $A?$"
+
+[\bar{B}]
+Declares: y
+when: B is? \set
+Appendix:
+. called: "bar of $B?$"
+
+[\self.swap]
+Views:
+using: A is \set
+between: x is \foo{A}
+and: y is \foo{A}
+Appendix:
+. called: "self swap"
+
+[\unpinned.view]
+Views:
+using:
+. A is \set
+. B is \set
+from: x is \foo{A}
+to: y is \bar{B}
+Appendix:
+. called: "unpinned target using"
+
+Theorem:
+given:
+. A, B is \set
+. x is \foo{A}
+then:
+. (x through \self.swap) is? \foo{A}
+. (x through \unpinned.view) is? \bar{B}
+. (x as \bar{B} through \unpinned.view) is? \bar{B}
+. (x through \unpinned.view#using{B := B}) is? \bar{B}
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage2-self-view-and-using.mlg")],
+            &mut event_log,
+        );
+        let errors: Vec<String> = user_events(&event_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .filter(|m| m.level == Level::Error)
+            .map(|m| m.message.clone())
+            .collect();
+        assert_eq!(
+            errors.len(),
+            2,
+            "expected exactly 2 errors (ambiguous self-view and unpinned using), got:\n{errors:#?}"
+        );
+        assert!(errors.iter().any(|m| m.contains("Ambiguous direction")));
+        assert!(errors.iter().any(|m| m.contains("Cannot infer `using:` parameter(s) `B`")));
+    }
+
+    #[test]
+    fn stage2_literal_only_at_and_non_literal_as() {
+        let temp_dir = TestDir::new();
+        let file = temp_dir.path().join("stage2-literal-at.mlg");
+
+        write_mlg_fixture(
+            &file,
+            r#"
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\integer]
+Declares: n
+Appendix:
+. called: "integer"
+
+[\rational]
+Declares: r
+Appendix:
+. called: "rational"
+
+[\pair]
+Declares: P
+Appendix:
+. called: "pair"
+
+[\function:on{A}:to{B}]
+Declares: f(x_)
+when: A, B is? \set
+Appendix:
+. called: "function"
+
+[\integer.as.rational]
+Views:
+canonically:
+from: n is \integer
+to: r is \rational
+Appendix:
+. called: "integer as rational"
+
+-- Valid literal `@` coercions:
+Theorem:
+given:
+. A is \set
+. a, b is \integer
+then:
+. \set@{x_ : x_ is \integer} is? \set
+. \pair@(a, b) is? \pair
+. \integer@12 is? \integer
+. \integer@-12 is? \integer
+. \function:on{A}:to{A}@[x_ "in" A]{x_} is? \function:on{A}:to{A}
+. a as \rational is? \rational
+"#,
+        )
+        .unwrap();
+
+        let mut event_log = EventLog::new();
+        let result = check_in(
+            temp_dir.path(),
+            &[PathBuf::from("stage2-literal-at.mlg")],
+            &mut event_log,
+        );
+        assert_eq!(result.files_checked, 1);
+        assert_eq!(
+            user_events(&event_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+
+        let bad_dir = TestDir::new();
+        let bad_file = bad_dir.path().join("stage2-literal-at-errors.mlg");
+        write_mlg_fixture(
+            &bad_file,
+            r#"
+[\set]
+Declares: X
+Appendix:
+. called: "set"
+
+[\integer]
+Declares: n
+Appendix:
+. called: "integer"
+
+[\rational]
+Declares: r
+Appendix:
+. called: "rational"
+
+[\integer.as.rational]
+Views:
+canonically:
+from: n is \integer
+to: r is \rational
+Appendix:
+. called: "integer as rational"
+
+Theorem:
+given: n is \integer
+then:
+. \rational@n is? \rational
+. {x_ : x_ is \integer} as \set is? \set
+"#,
+        )
+        .unwrap();
+
+        let mut bad_log = EventLog::new();
+        check_in(
+            bad_dir.path(),
+            &[PathBuf::from("stage2-literal-at-errors.mlg")],
+            &mut bad_log,
+        );
+        let errors: Vec<String> = user_events(&bad_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .filter(|m| m.level == Level::Error)
+            .map(|m| m.message.clone())
+            .collect();
+        assert!(
+            errors
+                .iter()
+                .any(|m| m.contains("is only allowed on literals")),
+            "expected literal-only `@` error, got {errors:#?}"
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|m| m.contains("cannot apply `as` or `through` to a raw literal")),
+            "expected raw-literal `as` error, got {errors:#?}"
+        );
+    }
+
+    #[test]
+    fn stage2_canonical_view_chaining_cycles_and_diamond_warning() {
+        // 1. Transitive chaining A -> B -> C and cycle A <-> B termination.
+        let chain_dir = TestDir::new();
+        let chain_file = chain_dir.path().join("stage2-chain.mlg");
+        write_mlg_fixture(
+            &chain_file,
+            r#"
+[\type.a]
+Declares: a
+Appendix:
+. called: "A"
+
+[\type.b]
+Declares: b
+Appendix:
+. called: "B"
+
+[\type.c]
+Declares: c
+Appendix:
+. called: "C"
+
+[\a.to.b]
+Views:
+canonically:
+between: a is \type.a
+and: b is \type.b
+Appendix:
+. called: "A <-> B"
+
+[\b.to.c]
+Views:
+canonically:
+from: b is \type.b
+to: c is \type.c
+Appendix:
+. called: "B -> C"
+
+[\needs.c{x}]
+Declares: y
+when: x is? \type.c
+Appendix:
+. called: "needs C"
+
+Theorem:
+given: a is \type.a
+then:
+. \needs.c{a}
+. a as \type.c is? \type.c
+"#,
+        )
+        .unwrap();
+
+        let mut chain_log = EventLog::new();
+        let chain_res = check_in(
+            chain_dir.path(),
+            &[PathBuf::from("stage2-chain.mlg")],
+            &mut chain_log,
+        );
+        assert_eq!(chain_res.files_checked, 1);
+        assert_eq!(
+            user_events(&chain_log),
+            [Event::user_log("Checked 1 file").with_origin("mlg_check")]
+        );
+
+        // 2. Diamond A -> B -> D and A -> C -> D passes with 0 errors and emits a warning
+        // naming both paths (for both explicit `as` and implicit call site).
+        let diamond_dir = TestDir::new();
+        let diamond_file = diamond_dir.path().join("stage2-diamond.mlg");
+        write_mlg_fixture(
+            &diamond_file,
+            r#"
+[\type.a]
+Declares: a
+Appendix:
+. called: "A"
+
+[\type.b]
+Declares: b
+Appendix:
+. called: "B"
+
+[\type.c]
+Declares: c
+Appendix:
+. called: "C"
+
+[\type.d]
+Declares: d
+Appendix:
+. called: "D"
+
+[\a.to.b]
+Views:
+canonically:
+from: a is \type.a
+to: b is \type.b
+Appendix:
+. called: "A -> B"
+
+[\b.to.d]
+Views:
+canonically:
+from: b is \type.b
+to: d is \type.d
+Appendix:
+. called: "B -> D"
+
+[\a.to.c]
+Views:
+canonically:
+from: a is \type.a
+to: c is \type.c
+Appendix:
+. called: "A -> C"
+
+[\c.to.d]
+Views:
+canonically:
+from: c is \type.c
+to: d is \type.d
+Appendix:
+. called: "C -> D"
+
+[\needs.d{x}]
+Declares: y
+when: x is? \type.d
+Appendix:
+. called: "needs D"
+
+Theorem:
+given: a is \type.a
+then:
+. \needs.d{a}
+. a as \type.d is? \type.d
+"#,
+        )
+        .unwrap();
+
+        let mut diamond_log = EventLog::new();
+        check_in(
+            diamond_dir.path(),
+            &[PathBuf::from("stage2-diamond.mlg")],
+            &mut diamond_log,
+        );
+        assert!(
+            !diamond_log.has_errors(),
+            "diamond canonical views should pass with warnings, not errors: {:#?}",
+            user_events(&diamond_log)
+        );
+        let warnings: Vec<String> = user_events(&diamond_log)
+            .iter()
+            .filter_map(Event::as_message)
+            .filter(|m| m.level == Level::Warning)
+            .map(|m| m.message.clone())
+            .collect();
+        assert!(
+            warnings.len() >= 2,
+            "expected warnings for both implicit call site and explicit `as`, got: {warnings:#?}"
+        );
+        for warning in &warnings {
+            assert!(
+                warning.contains(r"\a.to.b -> \b.to.d") && warning.contains(r"\a.to.c -> \c.to.d"),
+                "warning should name both competing paths, got: {warning}"
+            );
+        }
     }
 }
 

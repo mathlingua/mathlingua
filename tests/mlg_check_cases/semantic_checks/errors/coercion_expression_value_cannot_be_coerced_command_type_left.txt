@@ -14,5 +14,5 @@ given: n is \\expression
 then: \set@n is? \set
 == end:input ==
 == begin:output ==
-error: Could not coerce `\set@n`
+error: Could not coerce `\set@n`: `\...@...` is only allowed on literals (sets, mappings, tuples, or numeric literals); use `as` or `through` to view an already-typed expression
 == end:output ==

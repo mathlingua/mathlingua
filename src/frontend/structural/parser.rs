@@ -1,8 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 use crate::events::EventLog;
 use crate::frontend::formulation::ast::{
-    DeclarationRelation, DeclarationStatement, Expression, ExpressionKind, FormOrDeclaration,
-    FormOrDeclarationKind, Label, ResourceHeader, WritingAlias,
+    CommandHeader, DeclarationRelation, DeclarationStatement, Expression, ExpressionKind,
+    FormOrDeclaration, FormOrDeclarationKind, Label, ResourceHeader, WritingAlias,
 };
 use crate::frontend::formulation::{
     ParseError as FormulationParseError, parse_author_header, parse_command_header,
@@ -1812,7 +1812,7 @@ pub(super) fn parse_requires_item_group(
     }
 }
 
-/// Dispatches nested `Enables:` groups to capability, from, or view parsers.
+/// Dispatches nested `Enables:` groups to capability or from parsers.
 pub(super) fn parse_enables_item_group(
     group: &ProtoGroup,
     tracker: &mut EventLog,
@@ -1822,9 +1822,6 @@ pub(super) fn parse_enables_item_group(
             .map(Box::new)
             .map(EnablesItem::Capability),
         "from" => parse_from_group(group, tracker),
-        "view" => parse_enables_view_group(group, tracker)
-            .map(Box::new)
-            .map(EnablesItem::View),
         other => {
             tracker.user_error_at_row(
                 Some(ORIGIN),
@@ -2198,37 +2195,6 @@ pub(in crate::frontend::structural::parser) fn parse_from_group(
     }
 }
 
-/// Parses a zero-argument `view:` group inside `Enables:`.
-pub(in crate::frontend::structural::parser) fn parse_enables_view_group(
-    group: &ProtoGroup,
-    tracker: &mut EventLog,
-) -> Option<EnablesViewGroup> {
-    let heading = parse_optional_label_heading(group, tracker)?;
-    let sections = identify_sections(
-        "view",
-        &group.sections,
-        tracker,
-        &["view", "as", "signifies?"],
-    )?;
-    parse_marker_section(&sections, "view", tracker);
-
-    Some(EnablesViewGroup {
-        heading,
-        as_: ViewAsSection {
-            argument: parse_required_formulation(
-                section(&sections, "as")?,
-                "as",
-                tracker,
-                parse_refined_declaration_statement,
-            )?,
-        },
-        signifies: sections.get("signifies").copied().and_then(|section| {
-            parse_required_clause(section, "signifies", tracker)
-                .map(|argument| ViewSignifiesSection { argument })
-        }),
-    })
-}
-
 /// Parses a `written:` documentation group.
 ///
 /// The text entries are stored as math-mode rendering templates and validated
@@ -2243,6 +2209,44 @@ pub(in crate::frontend::structural::parser) fn parse_written(
         heading,
         written: WrittenSection {
             arguments: parse_required_written_texts(section(&sections, "written")?, tracker)?,
+        },
+    })
+}
+
+/// Parses a `forwardWritten:` documentation group for bidirectional `Views:`.
+pub(in crate::frontend::structural::parser) fn parse_forward_written(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<ForwardWrittenGroup> {
+    let heading = parse_optional_label_heading(group, tracker)?;
+    let sections =
+        identify_sections("forwardWritten", &group.sections, tracker, &["forwardWritten"])?;
+    Some(ForwardWrittenGroup {
+        heading,
+        forward_written: ForwardWrittenSection {
+            arguments: parse_required_written_texts(
+                section(&sections, "forwardWritten")?,
+                tracker,
+            )?,
+        },
+    })
+}
+
+/// Parses a `reverseWritten:` documentation group for bidirectional `Views:`.
+pub(in crate::frontend::structural::parser) fn parse_reverse_written(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<ReverseWrittenGroup> {
+    let heading = parse_optional_label_heading(group, tracker)?;
+    let sections =
+        identify_sections("reverseWritten", &group.sections, tracker, &["reverseWritten"])?;
+    Some(ReverseWrittenGroup {
+        heading,
+        reverse_written: ReverseWrittenSection {
+            arguments: parse_required_written_texts(
+                section(&sections, "reverseWritten")?,
+                tracker,
+            )?,
         },
     })
 }
@@ -2648,6 +2652,7 @@ pub(in crate::frontend::structural::parser) fn parse_top_level_group(
         "Specify" => parse_specify(group, tracker).map(TopLevelItem::Specify),
         "Relation" => parse_relation(group, tracker).map(TopLevelItem::Relation),
         "Equivalent" => parse_equivalent(group, tracker).map(TopLevelItem::Equivalent),
+        "Views" => parse_views(group, tracker).map(TopLevelItem::Views),
         "Topic" => parse_topic(group, tracker).map(TopLevelItem::Topic),
         other => {
             tracker.user_error_at_row(
@@ -3563,6 +3568,390 @@ pub(in crate::frontend::structural::parser) fn parse_relation(
     })
 }
 
+/// Parses a top-level `Views:` item, in either directed (`from:` / `where?:` /
+/// `to:`) or bidirectional (`between:` / `where?:` / `and:` / `where?:`) form.
+pub(in crate::frontend::structural::parser) fn parse_views(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<ViewsGroup> {
+    let heading = parse_required_command_heading(group, tracker)?;
+    if !matches!(heading, CommandHeader::Command(_)) {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            group.metadata.row,
+            "`Views:` requires an ordinary command heading (such as `[\\view.name]`)",
+        );
+        return None;
+    }
+
+    let is_directed = group
+        .sections
+        .iter()
+        .any(|section| matches!(section.label.as_str(), "from" | "to"));
+    let is_bidirectional = group
+        .sections
+        .iter()
+        .any(|section| matches!(section.label.as_str(), "between" | "and"));
+    if is_directed && is_bidirectional {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            group.metadata.row,
+            "`Views:` cannot mix directed (`from:`/`to:`) and bidirectional (`between:`/`and:`) sections",
+        );
+        return None;
+    }
+
+    let pattern = if is_directed {
+        "Views:\ncanonically?:\nusing?:\nwhen?:\nfrom:\nwhere?:\nto:\nthrough?:\nmeans?:\nAppendix?:\nId?:"
+    } else {
+        "Views:\ncanonically?:\nusing?:\nwhen?:\nbetween:\nwhere?:\nand:\nwhere?:\nthrough?:\nmeans?:\nAppendix?:\nId?:"
+    };
+
+    let mut index = 0usize;
+    let first = group.sections.get(index)?;
+    ensure_empty_section(first, "Views", tracker);
+    index += 1;
+
+    let mut canonically = false;
+    if let Some(sec) = group.sections.get(index)
+        && sec.label == "canonically"
+    {
+        ensure_empty_section(sec, "canonically", tracker);
+        canonically = true;
+        index += 1;
+    }
+
+    let mut using = None;
+    if let Some(sec) = group.sections.get(index)
+        && sec.label == "using"
+    {
+        using = parse_required_declarations(sec, "using", tracker)
+            .map(|arguments| UsingSection { arguments });
+        index += 1;
+    }
+
+    let mut when = None;
+    if let Some(sec) = group.sections.get(index)
+        && sec.label == "when"
+    {
+        when = parse_required_clauses(sec, "when", tracker)
+            .map(|arguments| WhenSection { arguments });
+        index += 1;
+    }
+
+    let endpoints = if is_directed {
+        let Some(from_sec) = group.sections.get(index) else {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                first.metadata.row,
+                format!("For Views pattern:\n\n{pattern}\n\nExpected section `from`"),
+            );
+            return None;
+        };
+        if from_sec.label != "from" {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                from_sec.metadata.row,
+                format!(
+                    "For Views pattern:\n\n{pattern}\n\nExpected `from` but found `{}`",
+                    from_sec.label
+                ),
+            );
+            return None;
+        }
+        let from = ViewsEndpointSection {
+            argument: parse_required_formulation(
+                from_sec,
+                "from",
+                tracker,
+                parse_refined_declaration_statement,
+            )?,
+        };
+        index += 1;
+
+        let mut where_ = None;
+        if let Some(sec) = group.sections.get(index)
+            && sec.label == "where"
+        {
+            where_ = parse_required_clauses(sec, "where", tracker)
+                .map(|arguments| WhereSection { arguments });
+            index += 1;
+        }
+
+        let Some(to_sec) = group.sections.get(index) else {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                first.metadata.row,
+                format!("For Views pattern:\n\n{pattern}\n\nExpected section `to`"),
+            );
+            return None;
+        };
+        if to_sec.label != "to" {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                to_sec.metadata.row,
+                format!(
+                    "For Views pattern:\n\n{pattern}\n\nExpected `to` but found `{}`",
+                    to_sec.label
+                ),
+            );
+            return None;
+        }
+        let to = ViewsEndpointSection {
+            argument: parse_required_formulation(
+                to_sec,
+                "to",
+                tracker,
+                parse_refined_declaration_statement,
+            )?,
+        };
+        index += 1;
+
+        if let Some(sec) = group.sections.get(index)
+            && sec.label == "where"
+        {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                sec.metadata.row,
+                "Directed `Views:` only allows `where:` on `from:`, not `to:`; place guaranteed facts about the result in `means:`",
+            );
+            return None;
+        }
+
+        ViewsEndpoints::Directed { from, where_, to }
+    } else {
+        let Some(between_sec) = group.sections.get(index) else {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                first.metadata.row,
+                format!("For Views pattern:\n\n{pattern}\n\nExpected section `from` or `between`"),
+            );
+            return None;
+        };
+        if between_sec.label != "between" {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                between_sec.metadata.row,
+                format!(
+                    "For Views pattern:\n\n{pattern}\n\nExpected `from` or `between` but found `{}`",
+                    between_sec.label
+                ),
+            );
+            return None;
+        }
+        let between = ViewsEndpointSection {
+            argument: parse_required_formulation(
+                between_sec,
+                "between",
+                tracker,
+                parse_refined_declaration_statement,
+            )?,
+        };
+        index += 1;
+
+        let mut between_where = None;
+        if let Some(sec) = group.sections.get(index)
+            && sec.label == "where"
+        {
+            between_where = parse_required_clauses(sec, "where", tracker)
+                .map(|arguments| WhereSection { arguments });
+            index += 1;
+        }
+
+        let Some(and_sec) = group.sections.get(index) else {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                first.metadata.row,
+                format!("For Views pattern:\n\n{pattern}\n\nExpected section `and`"),
+            );
+            return None;
+        };
+        if and_sec.label != "and" {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                and_sec.metadata.row,
+                format!(
+                    "For Views pattern:\n\n{pattern}\n\nExpected `and` but found `{}`",
+                    and_sec.label
+                ),
+            );
+            return None;
+        }
+        let and_ = ViewsEndpointSection {
+            argument: parse_required_formulation(
+                and_sec,
+                "and",
+                tracker,
+                parse_refined_declaration_statement,
+            )?,
+        };
+        index += 1;
+
+        let mut and_where = None;
+        if let Some(sec) = group.sections.get(index)
+            && sec.label == "where"
+        {
+            and_where = parse_required_clauses(sec, "where", tracker)
+                .map(|arguments| WhereSection { arguments });
+            index += 1;
+        }
+
+        ViewsEndpoints::Bidirectional {
+            between,
+            between_where,
+            and_,
+            and_where,
+        }
+    };
+
+    let mut through = None;
+    if let Some(sec) = group.sections.get(index)
+        && sec.label == "through"
+    {
+        through = parse_required_declarations(sec, "through", tracker)
+            .map(|arguments| ThroughSection { arguments });
+        index += 1;
+    }
+
+    let mut means = None;
+    if let Some(sec) = group.sections.get(index)
+        && sec.label == "means"
+    {
+        means = parse_required_clauses(sec, "means", tracker)
+            .map(|arguments| MeansSection { arguments });
+        index += 1;
+    }
+
+    let mut appendix_sec = None;
+    if let Some(sec) = group.sections.get(index)
+        && sec.label == "Appendix"
+    {
+        appendix_sec = Some(sec);
+        index += 1;
+    }
+
+    if let Some(sec) = group.sections.get(index)
+        && sec.label == "Id"
+    {
+        index += 1;
+    }
+
+    if let Some(extra) = group.sections.get(index) {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            extra.metadata.row,
+            format!(
+                "For Views pattern:\n\n{pattern}\n\nUnexpected section `{}`",
+                extra.label
+            ),
+        );
+        return None;
+    }
+
+    let appendix_spec = if is_directed {
+        AppendixSpec::VIEWS_DIRECTED
+    } else {
+        AppendixSpec::VIEWS_BIDIRECTIONAL
+    };
+    let appendix = parse_appendix(appendix_sec, appendix_spec, tracker);
+
+    Some(ViewsGroup {
+        heading,
+        canonically,
+        using,
+        when,
+        endpoints,
+        through,
+        means,
+        justification: appendix.justification,
+        documented: appendix.documented,
+        aliases: appendix.aliases,
+        writing: appendix.writing,
+        references: appendix.references,
+        metadata: appendix.metadata,
+    })
+}
+
+/// Dispatches `Appendix:` documented groups for directed `Views:` items.
+pub(super) fn parse_views_directed_documented_item_group(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<DocumentedItem> {
+    match first_section_label(group)? {
+        "written" => parse_written(group, tracker).map(DocumentedItem::Written),
+        "called" => parse_called(group, tracker).map(DocumentedItem::Called),
+        "overview" => parse_overview(group, tracker).map(DocumentedItem::Overview),
+        "description" => parse_description(group, tracker).map(DocumentedItem::Description),
+        "related" => parse_related(group, tracker).map(DocumentedItem::Related),
+        "discoverer" => parse_discoverer(group, tracker).map(DocumentedItem::Discoverer),
+        other @ ("forwardWritten" | "reverseWritten") => {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                group.metadata.row,
+                format!(
+                    "Directed `Views:` does not accept `{other}:`; use `written:`"
+                ),
+            );
+            None
+        }
+        other => {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                group.metadata.row,
+                format!("Unexpected documented group `{other}`"),
+            );
+            None
+        }
+    }
+}
+
+/// Dispatches `Appendix:` documented groups for bidirectional `Views:` items.
+pub(super) fn parse_views_bidirectional_documented_item_group(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<DocumentedItem> {
+    match first_section_label(group)? {
+        "forwardWritten" => {
+            parse_forward_written(group, tracker).map(DocumentedItem::ForwardWritten)
+        }
+        "reverseWritten" => {
+            parse_reverse_written(group, tracker).map(DocumentedItem::ReverseWritten)
+        }
+        "called" => {
+            let parsed = parse_called(group, tracker)?;
+            if parsed.written.is_some() {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    group.metadata.row,
+                    "Bidirectional `Views:` does not accept `written:`; use `forwardWritten:` and `reverseWritten:`",
+                );
+                return None;
+            }
+            Some(DocumentedItem::Called(parsed))
+        }
+        "written" => {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                group.metadata.row,
+                "Bidirectional `Views:` does not accept `written:`; use `forwardWritten:` and `reverseWritten:`",
+            );
+            None
+        }
+        "overview" => parse_overview(group, tracker).map(DocumentedItem::Overview),
+        "description" => parse_description(group, tracker).map(DocumentedItem::Description),
+        "related" => parse_related(group, tracker).map(DocumentedItem::Related),
+        "discoverer" => parse_discoverer(group, tracker).map(DocumentedItem::Discoverer),
+        other => {
+            tracker.user_error_at_row(
+                Some(ORIGIN),
+                group.metadata.row,
+                format!("Unexpected documented group `{other}`"),
+            );
+            None
+        }
+    }
+}
+
 /// Parses a top-level `Topic:` item.
 ///
 /// A `Topic:` names a documentation topic via a required `#`-sigil heading. The
@@ -4446,6 +4835,8 @@ pub(in crate::frontend::structural::parser) enum AppendixDocumentedMode {
     Standard,
     Refines,
     Topic,
+    ViewsDirected,
+    ViewsBidirectional,
 }
 
 #[derive(Clone, Copy)]
@@ -4502,6 +4893,24 @@ impl AppendixSpec {
         writing: false,
         references: false,
         metadata: false,
+    };
+
+    const VIEWS_DIRECTED: Self = Self {
+        documented: AppendixDocumentedMode::ViewsDirected,
+        justification: true,
+        aliases: true,
+        writing: true,
+        references: true,
+        metadata: true,
+    };
+
+    const VIEWS_BIDIRECTIONAL: Self = Self {
+        documented: AppendixDocumentedMode::ViewsBidirectional,
+        justification: true,
+        aliases: true,
+        writing: true,
+        references: true,
+        metadata: true,
     };
 }
 
@@ -4570,6 +4979,8 @@ fn parse_appendix(
 
         match label {
             "written"
+            | "forwardWritten"
+            | "reverseWritten"
             | "called"
             | "adjective"
             | "overview"
@@ -4596,6 +5007,12 @@ fn parse_appendix(
                     }
                     AppendixDocumentedMode::Topic => {
                         parse_topic_documented_item_group(entry_group, tracker)
+                    }
+                    AppendixDocumentedMode::ViewsDirected => {
+                        parse_views_directed_documented_item_group(entry_group, tracker)
+                    }
+                    AppendixDocumentedMode::ViewsBidirectional => {
+                        parse_views_bidirectional_documented_item_group(entry_group, tracker)
                     }
                 };
                 if let Some(item) = item {
@@ -5003,7 +5420,7 @@ mod tests {
         AliasItem, AliasKind, BindingOrSpec, Clause, DeclaresTarget, Document, DocumentedItem,
         EnablesItem, ExampleItem, MetadataItem, ReferenceItem, RelationEndpoints,
         RelationSpecifies, RelationSubject, RequiresItem, ResourceItem, SpecifyItem,
-        TopLevelItem, BecauseItem,
+        TopLevelItem, BecauseItem, ViewsEndpoints,
     };
 
     fn split_test_chunks(text: &str) -> Vec<String> {
@@ -5235,8 +5652,8 @@ Appendix:
 Declares: T
 Enables:
 . [conn.plus]
-  view:
-  as: y := X is \bar
+  from: P ::= {(p_, q_) : ...}
+  as: f(p_) := q_
 Appendix:
 . [docs.called]
   called:
@@ -5423,7 +5840,7 @@ that:
             TopLevelItem::Declares(group) => {
                 assert!(matches!(
                     group.enables.as_ref().expect("expected enables").arguments[0],
-                    EnablesItem::View(_)
+                    EnablesItem::FromAs(_)
                 ));
                 assert_eq!(
                     group
@@ -5633,7 +6050,7 @@ Appendix:
     }
 
     #[test]
-    fn parses_from_capability_from_as_and_view_enables_items() {
+    fn parses_from_capability_and_from_as_enables_items() {
         let document = parse_ok(
             r#"
 [\set]
@@ -5643,9 +6060,6 @@ Enables:
   capability: x_ "in" X :-> x_ memberOf Y
 . from: P ::= {(p_, q_) : ...}
   as: f(p_) := q_
-. view:
-  as: r := X is \rational
-  signifies: X \.embedded.to./ r
 Appendix:
 . called: "set"
 "#,
@@ -5660,53 +6074,17 @@ Appendix:
             EnablesItem::FromCapability(_)
         ));
         assert!(matches!(enables.arguments[1], EnablesItem::FromAs(_)));
-        assert!(matches!(enables.arguments[2], EnablesItem::View(_)));
     }
 
     #[test]
-    fn parses_view_enables_items() {
-        let document = parse_ok(
-            r#"
-[\pair]
-Defines: P is \pair
-Enables:
-. view:
-  as: x := a is \set
-  signifies: x \:isomorphic.to?:/ p
-. view:
-  as: y := b is \group
-Appendix:
-. written: "P?"
-"#,
-        );
-
-        let TopLevelItem::Defines(group) = &document.items[0] else {
-            panic!("expected defines group");
-        };
-        let enables = group.enables.as_ref().expect("expected enables");
-        assert!(matches!(enables.arguments[0], EnablesItem::View(_)));
-        assert!(matches!(enables.arguments[1], EnablesItem::View(_)));
-
-        let EnablesItem::View(view) = &enables.arguments[0] else {
-            panic!("expected view");
-        };
-        assert!(view.as_.argument.definition.is_some());
-        assert!(matches!(
-            view.as_.argument.relation,
-            Some(DeclarationRelation::Is(_))
-        ));
-        assert!(view.signifies.is_some());
-    }
-
-    #[test]
-    fn view_marker_rejects_arguments() {
+    fn rejects_retired_view_enables_group() {
         let (_document, diagnostics) = parse_with_diagnostics(
             r#"
 [\integer]
 Declares: n
 Enables:
-. view: unexpected
-  as: k := n is \integer
+. view:
+  as: r := n is \rational
 Appendix:
 . called: "integer"
 "#,
@@ -5714,7 +6092,137 @@ Appendix:
 
         assert!(diagnostics.iter().any(|event| {
             matches!(event, Event::Message(message) if
-                message.message.contains("`view:` is a marker section and takes no arguments")
+                message.message.contains("Unexpected enables group `view`")
+            )
+        }));
+    }
+
+    #[test]
+    fn parses_directed_and_bidirectional_views_groups() {
+        let document = parse_ok(
+            r#"
+[\integer.to.rational]
+Views:
+canonically:
+from: n is \integer
+where:
+. n = n
+to: r is \rational
+through: r := \embed{n}
+means: n \.embedded.to./ r
+Appendix:
+. called: "integer as rational"
+. written: "\iota(n?)"
+
+
+[\dual.correspondence:given{X}]
+Views:
+using:
+. A, B is \set
+when:
+. X is? \set
+between: f is \foo{A}
+where:
+. f = f
+and: g is \bar{B}
+where:
+. g = g
+through:
+. g := \to.bar:given{X}{f}
+. f := \to.foo:given{X}{g}
+means:
+. f \.isomorphic.to./ g
+Appendix:
+. forwardWritten: "\Phi_{X?}(f?)"
+. reverseWritten: "\Phi_{X?}^{-1}(g?)"
+"#,
+        );
+
+        assert_eq!(document.items.len(), 2);
+        let TopLevelItem::Views(directed) = &document.items[0] else {
+            panic!("expected directed Views item");
+        };
+        assert!(directed.canonically);
+        assert!(matches!(
+            directed.endpoints,
+            ViewsEndpoints::Directed {
+                where_: Some(_),
+                ..
+            }
+        ));
+        assert!(directed.through.is_some());
+        assert!(directed.means.is_some());
+
+        let TopLevelItem::Views(bidir) = &document.items[1] else {
+            panic!("expected bidirectional Views item");
+        };
+        assert!(!bidir.canonically);
+        assert!(bidir.using.is_some());
+        assert!(bidir.when.is_some());
+        assert!(matches!(
+            bidir.endpoints,
+            ViewsEndpoints::Bidirectional {
+                between_where: Some(_),
+                and_where: Some(_),
+                ..
+            }
+        ));
+        let docs = bidir.documented.as_ref().expect("expected Appendix");
+        assert!(matches!(docs.arguments[0], DocumentedItem::ForwardWritten(_)));
+        assert!(matches!(docs.arguments[1], DocumentedItem::ReverseWritten(_)));
+    }
+
+    #[test]
+    fn directed_views_rejects_where_after_to() {
+        let (_document, diagnostics) = parse_with_diagnostics(
+            r#"
+[\bad.directed]
+Views:
+from: n is \integer
+to: r is \rational
+where:
+. r = r
+"#,
+        );
+
+        assert!(diagnostics.iter().any(|event| {
+            matches!(event, Event::Message(message) if
+                message.message.contains("Directed `Views:` only allows `where:` on `from:`, not `to:`")
+            )
+        }));
+    }
+
+    #[test]
+    fn views_enforces_written_vs_directional_written_in_appendix() {
+        let (_doc1, diag1) = parse_with_diagnostics(
+            r#"
+[\bad.directed.appendix]
+Views:
+from: n is \integer
+to: r is \rational
+Appendix:
+. forwardWritten: "n?"
+"#,
+        );
+        assert!(diag1.iter().any(|event| {
+            matches!(event, Event::Message(message) if
+                message.message.contains("forwardWritten")
+            )
+        }));
+
+        let (_doc2, diag2) = parse_with_diagnostics(
+            r#"
+[\bad.bidir.appendix]
+Views:
+between: n is \integer
+and: r is \rational
+Appendix:
+. written: "n?"
+"#,
+        );
+        assert!(diag2.iter().any(|event| {
+            matches!(event, Event::Message(message) if
+                message.message.contains("written")
             )
         }));
     }

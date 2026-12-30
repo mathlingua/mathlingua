@@ -1,0 +1,47 @@
+== begin:description ==
+Accepts directed and bidirectional top-level Views items together with explicit as and through coercions.
+== end:description ==
+== begin:input ==
+[\alpha]
+Declares: a
+Appendix:
+. called: "alpha"
+
+[\beta]
+Declares: b
+Appendix:
+. called: "beta"
+
+[\gamma]
+Declares: g
+Appendix:
+. called: "gamma"
+
+[\alpha.to.beta]
+Views:
+canonically:
+from: a is \alpha
+to: b is \beta
+Appendix:
+. called: "alpha as beta"
+. written: "\iota(a?)"
+
+[\beta.and.gamma]
+Views:
+between: b is \beta
+and: g is \gamma
+Appendix:
+. forwardWritten: "\Phi(b?)"
+. reverseWritten: "\Phi^{-1}(g?)"
+
+Theorem:
+given:
+. a is \alpha
+. g is \gamma
+then:
+. a as \beta is? \beta
+. (a as \beta) through \beta.and.gamma is? \gamma
+. g as \beta through \beta.and.gamma is? \beta
+== end:input ==
+== begin:output ==
+== end:output ==

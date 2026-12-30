@@ -46,6 +46,8 @@ extern {
         "right_special_operator" => Token::RightSpecialOperator(<String>),
         "is?" => Token::IsPredicate,
         "is" => Token::Is,
+        "as" => Token::As,
+        "through" => Token::Through,
         "memberOf" => Token::MemberOf,
         "satisfies" => Token::Satisfies,
         "freshFor" => Token::FreshFor,
@@ -111,6 +113,8 @@ Name: String = {
 
 ChainName: String = {
     <name:Name> => name,
+    "as" => "as".to_owned(),
+    "through" => "through".to_owned(),
 };
 
 QuotedName: String = {
@@ -1018,6 +1022,19 @@ PrimaryExpression: ast::Expression = {
             value: Box::new(value),
         },
     ),
+    <l:@L> <command:CommandExpression> "@" <ml:@L> "-" <mr:@R> <value:PrimaryExpression> <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::Coercion {
+            ty: ast::TypeExpression::Command(command),
+            value: Box::new(ast::Expression::new(
+                Span::new(ml, r),
+                ExpressionKind::Prefix {
+                    operator: UnaryOperator::Arithmetic(ast::Operator::new(Span::new(ml, mr), "-")),
+                    expression: Box::new(value),
+                },
+            )),
+        },
+    ),
     <l:@L> <command:CommandExpression> <r:@R> => ast::Expression::new(
         Span::new(l, r),
         ExpressionKind::Command(command),
@@ -1038,7 +1055,35 @@ UnaryExpression: ast::Expression = {
             expression: Box::new(expression),
         },
     ),
+    <expression:ViewExpression> => expression,
+};
+
+ViewExpression: ast::Expression = {
     <expression:PostfixExpression> => expression,
+    <l:@L> <expression:PostfixExpression> "as" <target:PredicateTypeExpression> "through" <view:CommandExpression> <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::ViewAs {
+            expression: Box::new(expression),
+            target: Some(target),
+            through: Some(view),
+        },
+    ),
+    <l:@L> <expression:PostfixExpression> "as" <target:PredicateTypeExpression> <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::ViewAs {
+            expression: Box::new(expression),
+            target: Some(target),
+            through: None,
+        },
+    ),
+    <l:@L> <expression:PostfixExpression> "through" <view:CommandExpression> <r:@R> => ast::Expression::new(
+        Span::new(l, r),
+        ExpressionKind::ViewAs {
+            expression: Box::new(expression),
+            target: None,
+            through: Some(view),
+        },
+    ),
 };
 
 PostfixExpression: ast::Expression = {

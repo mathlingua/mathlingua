@@ -1,5 +1,5 @@
 == begin:description ==
-Accepts one view rule in an Enables section.
+Accepts a canonical top-level Views item.
 == end:description ==
 == begin:input ==
 [\target]
@@ -9,11 +9,16 @@ Appendix:
 
 [\source]
 Declares: s
-Enables:
-. view:
-  as: t := s is \target
 Appendix:
 . called: "source"
+
+[\source.as.target]
+Views:
+canonically:
+from: s is \source
+to: t is \target
+Appendix:
+. called: "source as target"
 == end:input ==
 == begin:output ==
 == end:output ==

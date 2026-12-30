@@ -321,6 +321,10 @@ const GROUPS: &[GroupSpec] = &[
         ],
     },
     GroupSpec {
+        head: "Views",
+        sections: VIEWS_DIRECTED,
+    },
+    GroupSpec {
         head: "Topic",
         sections: &[
             ("Topic", true),
@@ -350,6 +354,35 @@ const RELATION_DIRECTED: &[Section] = &[
     ("to", true),
     ("when", false),
     ("specifies", false),
+    ("Appendix", false),
+    ("Id", false),
+];
+
+const VIEWS_DIRECTED: &[Section] = &[
+    ("Views", true),
+    ("canonically", false),
+    ("using", false),
+    ("when", false),
+    ("from", true),
+    ("where", false),
+    ("to", true),
+    ("through", false),
+    ("means", false),
+    ("Appendix", false),
+    ("Id", false),
+];
+
+const VIEWS_BIDIRECTIONAL: &[Section] = &[
+    ("Views", true),
+    ("canonically", false),
+    ("using", false),
+    ("when", false),
+    ("between", true),
+    ("where", false),
+    ("and", true),
+    ("where", false),
+    ("through", false),
+    ("means", false),
     ("Appendix", false),
     ("Id", false),
 ];
@@ -466,10 +499,6 @@ const NESTED_GROUPS: &[(&str, &[Section])] = &[
             ("written", false),
         ],
     ),
-    (
-        "view",
-        &[("view", true), ("as", true), ("signifies", false)],
-    ),
     ("called", &[("called", true), ("written", false)]),
     ("writing", &[("writing", true), ("as", true)]),
     ("decimal", &[("decimal", true), ("is", true)]),
@@ -499,6 +528,8 @@ fn item_starters(section: &str) -> Option<&'static [&'static str]> {
     Some(match section {
         "Appendix" => &[
             "written",
+            "forwardWritten",
+            "reverseWritten",
             "called",
             "adjective",
             "writing",
@@ -511,7 +542,7 @@ fn item_starters(section: &str) -> Option<&'static [&'static str]> {
             "references",
             "metadata",
         ],
-        "Enables" => &["capability", "from", "view"],
+        "Enables" => &["capability", "from"],
         "Requires" => &["capability", "definition"],
         "justification" => &["for", "have"],
         "references" => &["for"],
@@ -1337,12 +1368,22 @@ fn section_completions(lines: &[&str], line: usize, before: &str) -> Vec<Complet
         && ["between", "and", "from", "to"]
             .iter()
             .any(|name| has_relation_endpoint(name));
+    let views_shape_chosen = head == "Views"
+        && ["between", "and", "from", "to"]
+            .iter()
+            .any(|name| has_relation_endpoint(name));
     let sections = if head == "Relation"
         && ["from", "to"]
             .iter()
             .any(|name| has_relation_endpoint(name))
     {
         RELATION_DIRECTED
+    } else if head == "Views"
+        && ["between", "and"]
+            .iter()
+            .any(|name| has_relation_endpoint(name))
+    {
+        VIEWS_BIDIRECTIONAL
     } else {
         sections_for(head).unwrap()
     };
@@ -1377,6 +1418,17 @@ fn section_completions(lines: &[&str], line: usize, before: &str) -> Vec<Complet
         candidates.push(candidate(
             "from",
             "required section of Relation".to_string(),
+            replace_chars,
+        ));
+    }
+    if head == "Views"
+        && !views_shape_chosen
+        && "between".starts_with(prefix)
+        && !present_all.contains(&"between")
+    {
+        candidates.push(candidate(
+            "between",
+            "required section of Views".to_string(),
             replace_chars,
         ));
     }

@@ -315,9 +315,16 @@ argument_section!(FromSection, DeclarationStatement);
 
 argument_section!(CastAsSection, ExpressionBinding);
 
-argument_section!(ViewAsSection, DeclarationStatement);
+// Top-level `Views:` item sections.
+argument_section!(ViewsEndpointSection, DeclarationStatement);
 
-argument_section!(ViewSignifiesSection, Clause);
+arguments_section!(ThroughSection, DeclarationStatement);
+
+arguments_section!(MeansSection, Clause);
+
+arguments_section!(ForwardWrittenSection, WrittenText);
+
+arguments_section!(ReverseWrittenSection, WrittenText);
 
 // Top-level `Relation:` item sections.
 zero_or_more_arguments_section!(RelationSection, OpenText);
@@ -480,6 +487,7 @@ pub enum TopLevelItem {
     Specify(SpecifyGroup),
     Relation(RelationGroup),
     Equivalent(EquivalentGroup),
+    Views(ViewsGroup),
     Topic(TopicGroup),
 }
 
@@ -581,12 +589,13 @@ pub enum EnablesItem {
     Capability(Box<CapabilityGroup>),
     FromCapability(Box<FromCapabilityGroup>),
     FromAs(Box<FromAsGroup>),
-    View(Box<EnablesViewGroup>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentedItem {
     Written(WrittenGroup),
+    ForwardWritten(ForwardWrittenGroup),
+    ReverseWritten(ReverseWrittenGroup),
     Called(CalledGroup),
     Adjective(AdjectiveGroup),
     Writing(WritingGroup),
@@ -907,6 +916,44 @@ pub struct RelationGroup {
     pub metadata: Option<MetadataSection>,
 }
 
+/// The endpoints of a top-level `Views:` construct: either directed
+/// (`from:` / optional `where:` / `to:`) or bidirectional (`between:` /
+/// optional `where:` / `and:` / optional `where:`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ViewsEndpoints {
+    Directed {
+        from: ViewsEndpointSection,
+        where_: Option<WhereSection>,
+        to: ViewsEndpointSection,
+    },
+    Bidirectional {
+        between: ViewsEndpointSection,
+        between_where: Option<WhereSection>,
+        and_: ViewsEndpointSection,
+        and_where: Option<WhereSection>,
+    },
+}
+
+/// A top-level `Views:` construct declaring a directed or bidirectional view
+/// (conversion / interpretation) between types, specifications, or concrete
+/// defined values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewsGroup {
+    pub heading: CommandHeader,
+    pub canonically: bool,
+    pub using: Option<UsingSection>,
+    pub when: Option<WhenSection>,
+    pub endpoints: ViewsEndpoints,
+    pub through: Option<ThroughSection>,
+    pub means: Option<MeansSection>,
+    pub justification: Option<JustificationSection>,
+    pub documented: Option<DocumentedSection>,
+    pub aliases: Option<AliasesSection>,
+    pub writing: Option<ItemWritingSection>,
+    pub references: Option<ReferencesSection>,
+    pub metadata: Option<MetadataSection>,
+}
+
 /// A top-level `Topic:` item, which names a documentation topic. Its `[#some.name]`
 /// heading is a dotted, `#`-sigil path that renders as a human title (for example
 /// `#real.analysis` renders as "Real Analysis") unless `Documented:called:` gives an
@@ -1091,16 +1138,21 @@ pub struct FromAsGroup {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EnablesViewGroup {
-    pub heading: Option<LabelHeader>,
-    pub as_: ViewAsSection,
-    pub signifies: Option<ViewSignifiesSection>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WrittenGroup {
     pub heading: Option<LabelHeader>,
     pub written: WrittenSection,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForwardWrittenGroup {
+    pub heading: Option<LabelHeader>,
+    pub forward_written: ForwardWrittenSection,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReverseWrittenGroup {
+    pub heading: Option<LabelHeader>,
+    pub reverse_written: ReverseWrittenSection,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

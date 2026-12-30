@@ -67,8 +67,8 @@ Id: "c8118a7a-7309-4654-b2a3-7533ff37c41a"
 
 
 -- `abstractly:` leaves the typed `specifies:` items open for a `Realizes:` to
--- supply. `Enables: view:` lets `\pointed.system` also be viewed as its carrier
--- set `S`.
+-- supply. The top-level `Views:` below lets `\pointed.system` also be viewed
+-- canonically as its carrier set `S`.
 [\pointed.system]
 Defines: Ps ::= (S, p, f)
 abstractly:
@@ -76,12 +76,20 @@ specifies:
 . S is \set
 . p "in" S
 . f is \function:on{S}:to{S}
-Enables:
-. view:
-  as: X := S is \set
 Appendix:
 . called: "a pointed dynamical system"
 Id: "1f8c9fc8-0e72-4759-9d5b-8f141a5267b2"
+
+
+[\pointed.system.as.set]
+Views:
+canonically:
+from: Ps ::= (S, p, f) := \pointed.system
+to: X is \set
+through: X := S
+Appendix:
+. called: "pointed dynamical system as its carrier set"
+Id: "ca124313-95c2-4108-b329-78432560c603"
 
 
 -- A `Realizes` names the abstract declaration with `:=` and supplies every

@@ -265,7 +265,10 @@ fn check_section_latex(
     // A. Check inline argument if present
     if let Some(ref inline_arg) = section.inline_argument {
         let trimmed = inline_arg.trim();
-        if section.label == "written" {
+        if matches!(
+            section.label.as_str(),
+            "written" | "forwardWritten" | "reverseWritten"
+        ) {
             let unquoted = unquote_str(trimmed);
             let rendered = render_written_display_template(&unquoted);
             if let Err(err) = validate_latex(&rendered) {

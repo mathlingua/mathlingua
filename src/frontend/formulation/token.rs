@@ -144,6 +144,10 @@ pub enum Token {
     Is,
     #[token("via")]
     Via,
+    #[token("as")]
+    As,
+    #[token("through")]
+    Through,
     #[token("memberOf")]
     MemberOf,
     #[token("satisfies")]

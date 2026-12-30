@@ -76,12 +76,6 @@ pub(in crate::backend::semantic) fn walk_optional_enables(
                     walk_expression(&group.as_.argument.left, visit);
                     walk_expression(&group.as_.argument.right, visit);
                 }
-                EnablesItem::View(group) => {
-                    walk_declaration_statement(&group.as_.argument, visit);
-                    if let Some(signifies) = &group.signifies {
-                        walk_clause(&signifies.argument, visit);
-                    }
-                }
             }
         }
     }

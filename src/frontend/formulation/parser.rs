@@ -1611,6 +1611,24 @@ pub fn parse_expression(input: &str) -> Result<Expression, ParseError> {
             ));
         }
     }
+    if input.starts_with('(')
+        && input.ends_with(')')
+        && !input.starts_with("(.")
+        && (input.contains("#using") || input.contains("#given") || input.contains("::"))
+        && let Ok((inner, trailing)) = consume_balanced_prefix(input, '(', ')')
+        && trailing.trim().is_empty()
+        && !contains_top_level(inner, ",")
+        && !contains_top_level(inner, ";")
+        && let Ok(expression) = parse_expression(inner)
+    {
+        return Ok(Expression::new(
+            span_all(input),
+            ExpressionKind::Grouped {
+                expression: Box::new(expression),
+                dot_delimited: false,
+            },
+        ));
+    }
     if input.starts_with('{') {
         if let Ok(expression) = parse_set_expression(input) {
             return Ok(expression);
@@ -1623,6 +1641,9 @@ pub fn parse_expression(input: &str) -> Result<Expression, ParseError> {
         return expression;
     }
     if let Some(expression) = parse_suffixed_command_expression(input) {
+        return expression;
+    }
+    if let Some(expression) = parse_view_expression(input) {
         return expression;
     }
     if input.starts_with('\\') && !input.starts_with("\\\\") && input.contains(';') {
@@ -2244,6 +2265,8 @@ fn token_literal(token: &Token) -> &'static str {
         Token::IsPredicate => "is?",
         Token::Is => "is",
         Token::Via => "via",
+        Token::As => "as",
+        Token::Through => "through",
         Token::MemberOf => "memberOf",
         Token::Satisfies => "satisfies",
         Token::FreshFor => "freshFor",
@@ -2423,6 +2446,103 @@ fn parse_suffixed_command_expression(input: &str) -> Option<Result<Expression, P
         parse_simple_command_expression_with_context(input)
             .map(|command| Expression::new(span_all(input), ExpressionKind::Command(command))),
     )
+}
+
+/// Parses `x as \(adj)::type`, `x through \view#using{...}`, or
+/// `x as \bar through \view#using{...}` when refined types (`::`) or
+/// `#using`/`#given` command contexts appear outside the LALRPOP grammar.
+fn parse_view_expression(input: &str) -> Option<Result<Expression, ParseError>> {
+    if !contains_top_level(input, "::")
+        && find_top_level_substring(input, "#using").is_none()
+        && find_top_level_substring(input, "#given").is_none()
+    {
+        return None;
+    }
+    let as_index = find_top_level_view_keyword(input, "as");
+    let through_index = find_top_level_view_keyword(input, "through");
+    if as_index.is_none() && through_index.is_none() {
+        return None;
+    }
+
+    let (lhs_text, target_text, through_text) = match (as_index, through_index) {
+        (Some(a), Some(t)) if a < t => (
+            input[..a].trim(),
+            Some(input[a + 2..t].trim()),
+            Some(input[t + 7..].trim()),
+        ),
+        (Some(a), None) => (input[..a].trim(), Some(input[a + 2..].trim()), None),
+        (None, Some(t)) => (input[..t].trim(), None, Some(input[t + 7..].trim())),
+        _ => return None,
+    };
+
+    if lhs_text.is_empty()
+        || target_text.is_some_and(str::is_empty)
+        || through_text.is_some_and(str::is_empty)
+    {
+        return None;
+    }
+
+    let lhs = parse_expression(lhs_text).ok()?;
+    if matches!(
+        lhs.kind,
+        ExpressionKind::Binary { .. }
+            | ExpressionKind::Prefix { .. }
+            | ExpressionKind::InfixCommand { .. }
+            | ExpressionKind::InfixSpecStatement { .. }
+            | ExpressionKind::Mapping { .. }
+            | ExpressionKind::IsType { .. }
+            | ExpressionKind::IsPredicate { .. }
+            | ExpressionKind::IsNotPredicate { .. }
+            | ExpressionKind::SpecStatement(_)
+            | ExpressionKind::SpecPredicate { .. }
+            | ExpressionKind::SpecStatementExpr { .. }
+            | ExpressionKind::MemberOf { .. }
+            | ExpressionKind::Satisfies { .. }
+            | ExpressionKind::FreshFor { .. }
+            | ExpressionKind::ViewAs { .. }
+    ) {
+        return None;
+    }
+
+    Some((|| {
+        let target = match target_text {
+            Some(text) => Some(parse_type_expression(text, true)?),
+            None => None,
+        };
+        let through = match through_text {
+            Some(text) => Some(parse_simple_command_expression_with_context(text)?),
+            None => None,
+        };
+        Ok(Expression::new(
+            span_all(input),
+            ExpressionKind::ViewAs {
+                expression: Box::new(lhs),
+                target,
+                through,
+            },
+        ))
+    })())
+}
+
+fn find_top_level_view_keyword(input: &str, keyword: &str) -> Option<usize> {
+    let mut state = ScanState::default();
+    for (index, ch) in input.char_indices() {
+        if state.is_top_level() && input[index..].starts_with(keyword) {
+            let before_ok = input[..index]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+            let after_ok = input[index + keyword.len()..]
+                .chars()
+                .next()
+                .is_some_and(char::is_whitespace);
+            if before_ok && after_ok {
+                return Some(index);
+            }
+        }
+        state.advance(ch);
+    }
+    None
 }
 
 fn parse_simple_command_expression_with_context(
@@ -2903,32 +3023,9 @@ fn parse_builtin_command_expression(input: &str) -> Option<Result<Expression, Pa
     )))
 }
 
-fn find_top_level_keyword(input: &str, keyword: &str) -> Option<usize> {
-    let is_word_char = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '\'';
-    let mut state = ScanState::default();
-    for (index, ch) in input.char_indices() {
-        if state.is_top_level() && input[index..].starts_with(keyword) {
-            let before_ok = input[..index]
-                .chars()
-                .next_back()
-                .is_none_or(|prev| !is_word_char(prev));
-            let after_index = index + keyword.len();
-            let after_ok = input[after_index..]
-                .chars()
-                .next()
-                .is_none_or(|next| !is_word_char(next));
-            if before_ok && after_ok {
-                return Some(index);
-            }
-        }
-        state.advance(ch);
-    }
-    None
-}
-
 fn parse_fresh_for_expression(input: &str) -> Option<Result<Expression, ParseError>> {
     let input = input.trim();
-    let index = find_top_level_keyword(input, "freshFor")?;
+    let index = find_top_level_view_keyword(input, "freshFor")?;
     let lhs = input[..index].trim();
     let rhs = input[index + "freshFor".len()..].trim();
     if contains_top_level(lhs, "=>") {
@@ -2941,7 +3038,7 @@ fn parse_fresh_for_expression(input: &str) -> Option<Result<Expression, ParseErr
                 "`freshFor` requires both a symbol expression on the left and a `\\\\symbolicForm` expression on the right",
             ));
         }
-        if find_top_level_keyword(rhs, "freshFor").is_some() {
+        if find_top_level_view_keyword(rhs, "freshFor").is_some() {
             return Err(ParseError::custom("`freshFor` cannot be chained"));
         }
         if rhs.starts_with("(:") && rhs.ends_with(":)") {
@@ -7463,10 +7560,19 @@ mod tests {
                 if matches!(target.kind, ExpressionKind::Command(_))
         ));
 
-        // A top-level `as`/`as!` is rejected in a declaration (symbol-introducing
-        // position); the declared type is stated with `is` instead.
-        parse_ordinary_declaration_statement(r#"B := {x_ : x_ is \real} as \set"#)
-            .expect_err("top-level `as` is not allowed where a symbol is introduced");
+        // `as` binds as a view-coercion expression (semantic checking enforces
+        // that `as` is only applied to already-typed expressions, not raw literals).
+        let with_as =
+            parse_ordinary_declaration_statement(r#"B := x as \set"#)
+                .expect("expected `as` view-coercion expression in declaration value");
+        assert!(matches!(
+            with_as.definition.as_ref().map(|expr| &expr.kind),
+            Some(ExpressionKind::ViewAs {
+                target: Some(_),
+                through: None,
+                ..
+            })
+        ));
         let coerced_collection =
             parse_ordinary_declaration_statement(r#"B := {x_ : x_ is \real} is \set"#)
                 .expect("expected `is`-typed collection declaration statement");
@@ -7521,9 +7627,124 @@ mod tests {
             Some(ExpressionKind::Coercion { .. })
         ));
 
-        // `as` no longer exists.
-        parse_ordinary_declaration_statement(r#"X := \pi + 1 as \real"#)
-            .expect_err("`as` is not a valid token");
+        // `as` binds tightly to its left operand: `a + b as \real` parses as `a + (b as \real)`.
+        let with_view_as = parse_ordinary_declaration_statement(r#"X := \pi + 1 as \real"#)
+            .expect("`as` parses tightly inside an expression");
+        assert!(with_view_as.relation.is_none());
+        match with_view_as.definition.as_ref().map(|expr| &expr.kind) {
+            Some(ExpressionKind::Binary { right, .. }) => {
+                assert!(matches!(
+                    right.kind,
+                    ExpressionKind::ViewAs {
+                        target: Some(_),
+                        through: None,
+                        ..
+                    }
+                ));
+            }
+            other => panic!("expected binary expression with ViewAs on RHS, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_view_as_and_through_expressions_with_expected_precedence() {
+        // `a + b as \foo` => `a + (b as \foo)`
+        let add_as = parse_expression(r#"a + b as \foo"#).expect("parses `a + b as \\foo`");
+        match add_as.kind {
+            ExpressionKind::Binary { left, right, .. } => {
+                assert!(matches!(left.kind, ExpressionKind::Name(ref n) if n == "a"));
+                assert!(matches!(
+                    right.kind,
+                    ExpressionKind::ViewAs {
+                        target: Some(TypeExpression::Command(_)),
+                        through: None,
+                        ..
+                    }
+                ));
+            }
+            other => panic!("expected Binary(a, ViewAs(b, \\foo)), got {other:?}"),
+        }
+
+        // `M.x as \real + y` => `(M.x as \real) + y`
+        let member_as_add =
+            parse_expression(r#"M.x as \real + y"#).expect("parses `M.x as \\real + y`");
+        match member_as_add.kind {
+            ExpressionKind::Binary { left, right, .. } => {
+                assert!(matches!(right.kind, ExpressionKind::Name(ref n) if n == "y"));
+                match left.kind {
+                    ExpressionKind::ViewAs {
+                        expression,
+                        target: Some(_),
+                        through: None,
+                    } => {
+                        assert!(matches!(expression.kind, ExpressionKind::MemberAccess { .. }));
+                    }
+                    other => panic!("expected ViewAs(M.x, \\real), got {other:?}"),
+                }
+            }
+            other => panic!("expected Binary(ViewAs(M.x, \\real), y), got {other:?}"),
+        }
+
+        // `(M as \topological.space).X` => MemberAccess(Grouped(ViewAs(M, \topological.space)), X)
+        let grouped_member = parse_expression(r#"(M as \topological.space).X"#)
+            .expect("parses `(M as \\topological.space).X`");
+        assert!(matches!(grouped_member.kind, ExpressionKind::MemberAccess { .. }));
+
+        // `x through \view:given{B}`
+        let through_only = parse_expression(r#"x through \view:given{B}"#)
+            .expect("parses `x through \\view:given{B}`");
+        assert!(matches!(
+            through_only.kind,
+            ExpressionKind::ViewAs {
+                target: None,
+                through: Some(_),
+                ..
+            }
+        ));
+
+        // `x as \bar through \view:given{B}`
+        let as_through = parse_expression(r#"x as \bar through \view:given{B}"#)
+            .expect("parses `x as \\bar through \\view:given{B}`");
+        assert!(matches!(
+            as_through.kind,
+            ExpressionKind::ViewAs {
+                target: Some(TypeExpression::Command(_)),
+                through: Some(_),
+                ..
+            }
+        ));
+
+        // `x as \(abelian)::group`
+        let refined_as =
+            parse_expression(r#"x as \(abelian)::group"#).expect("parses refined target in `as`");
+        assert!(matches!(
+            refined_as.kind,
+            ExpressionKind::ViewAs {
+                target: Some(TypeExpression::RefinedCommand(_)),
+                through: None,
+                ..
+            }
+        ));
+
+        // `x through \view#using{A := \reals}`
+        let through_ctx = parse_expression(r#"x through \view#using{A := \reals}"#)
+            .expect("parses `#using{...}` on `through` view");
+        match through_ctx.kind {
+            ExpressionKind::ViewAs {
+                target: None,
+                through: Some(cmd),
+                ..
+            } => assert!(cmd.context.is_some()),
+            other => panic!("expected ViewAs with context, got {other:?}"),
+        }
+
+        // `as` and `through` remain valid inside command chain names like `\as.rational{n}`.
+        let chain_cmd =
+            parse_expression(r#"\as.rational{n}"#).expect("`as` remains valid in command names");
+        assert!(matches!(chain_cmd.kind, ExpressionKind::Command(_)));
+        let chain_through = parse_expression(r#"\pass.through{n}"#)
+            .expect("`through` remains valid in command names");
+        assert!(matches!(chain_through.kind, ExpressionKind::Command(_)));
     }
 
     #[test]

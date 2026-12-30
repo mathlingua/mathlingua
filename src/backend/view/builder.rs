@@ -938,7 +938,7 @@ fn section_view(
 fn documented_render_kind(label: &str) -> Option<DocumentedRenderKind> {
     match label {
         "called" => Some(DocumentedRenderKind::Called),
-        "written" => Some(DocumentedRenderKind::Written),
+        "written" | "forwardWritten" | "reverseWritten" => Some(DocumentedRenderKind::Written),
         _ => None,
     }
 }

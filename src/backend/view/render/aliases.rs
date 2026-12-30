@@ -1235,6 +1235,38 @@ fn expand_aliases_inner(
                 value: Box::new(expand_aliases_inner(value, aliases, active)),
             },
         ),
+        ExpressionKind::ViewAs {
+            expression: inner,
+            target,
+            through,
+        } => Expression::new(
+            expression.span,
+            ExpressionKind::ViewAs {
+                expression: Box::new(expand_aliases_inner(inner, aliases, active)),
+                target: target.clone(),
+                through: through.as_ref().map(|cmd| {
+                    let mut expanded = cmd.clone();
+                    for group in &mut expanded.head_args {
+                        for expr in &mut group.expressions {
+                            *expr = expand_aliases_inner(expr, aliases, active);
+                        }
+                    }
+                    for part in &mut expanded.tail {
+                        for group in &mut part.args {
+                            for expr in &mut group.expressions {
+                                *expr = expand_aliases_inner(expr, aliases, active);
+                            }
+                        }
+                    }
+                    for group in &mut expanded.paren_args {
+                        for expr in &mut group.expressions {
+                            *expr = expand_aliases_inner(expr, aliases, active);
+                        }
+                    }
+                    expanded
+                }),
+            },
+        ),
         ExpressionKind::FunctionNamedCall { name, elements } => Expression::new(
             expression.span,
             ExpressionKind::FunctionNamedCall {

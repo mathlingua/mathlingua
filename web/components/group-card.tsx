@@ -21,8 +21,8 @@ interface GroupCardProps {
   onReferenceClick?: (referenceKey: string) => void;
   /** Optional close action shown for inline definition cards. */
   onClose?: () => void;
-  /** Whether a theorem proof should render inside a collapsed-by-default accordion. */
-  collapsibleProof?: boolean;
+  /** Whether this card is rendered as an inline preview (enables top description and bottom proof toggles). */
+  isPreview?: boolean;
   /** Whether resolved expression types are visible. */
   showTypes?: boolean;
   /** Optional definition trail or child cards rendered below the card face. */
@@ -38,12 +38,13 @@ export function GroupCard({
   group,
   onReferenceClick,
   onClose,
-  collapsibleProof = false,
+  isPreview = false,
   showTypes = false,
   children,
 }: GroupCardProps) {
   const [showSupportSections, setShowSupportSections] = useState(false);
   const [showSource, setShowSource] = useState(false);
+  const [showDescription, setShowDescription] = useState(false);
   const [showProof, setShowProof] = useState(false);
   const [showProofSource, setShowProofSource] = useState(false);
   const headingTooltip = group.heading ?? undefined;
@@ -60,6 +61,9 @@ export function GroupCard({
   const parameterDestructurings = group.parameter_destructurings ?? [];
   const hasHeading = resourceCard !== null || headingParts !== null;
   const bodyText = group.body_text?.trim() ? group.body_text : null;
+  const descriptionText = group.description_text?.trim()
+    ? group.description_text
+    : null;
   const proofText = group.proof_text?.trim() ? group.proof_text : null;
   const proofSource = group.proof_source?.trim() ? group.proof_source : null;
   const hasSupportSections =
@@ -99,6 +103,33 @@ export function GroupCard({
 
   return (
     <section className={styles.card} id={anchorId}>
+      {isPreview && descriptionText ? (
+        <div className={styles.previewDescription}>
+          <button
+            aria-expanded={showDescription}
+            aria-label={
+              showDescription ? "Hide description" : "Show description"
+            }
+            className={styles.previewAccordionToggle}
+            onClick={() => setShowDescription((value) => !value)}
+            title={showDescription ? "Hide description" : "Show description"}
+            type="button"
+          >
+            <span
+              aria-hidden="true"
+              className={styles.previewDescriptionChevron}
+            />
+          </button>
+          {showDescription ? (
+            <div className={styles.previewDescriptionBody}>
+              <MarkdownText
+                onReferenceClick={onReferenceClick}
+                text={descriptionText}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <div
         className={
           showSource
@@ -342,44 +373,46 @@ export function GroupCard({
       </div>
       {children}
       {proofText ? (
-        collapsibleProof ? (
+        isPreview ? (
           <div className={styles.proofAccordion}>
-            <div className={styles.proofAccordionHeader}>
-              <button
-                aria-expanded={showProof}
-                className={styles.proofAccordionToggle}
-                onClick={() => setShowProof((value) => !value)}
-                type="button"
-              >
-                <span className={styles.proofAccordionTitle}>Proof</span>
-                <span
-                  aria-hidden="true"
-                  className={styles.proofAccordionChevron}
-                />
-              </button>
-              {showProof && proofSource ? (
-                <button
-                  aria-label={
-                    showProofSource
-                      ? "Show rendered proof"
-                      : "Show proof MathLingua source"
-                  }
-                  aria-pressed={showProofSource}
-                  className={`${styles.iconToggle} ${styles.proofSourceToggle}`}
-                  onClick={() => setShowProofSource((value) => !value)}
-                  title={
-                    showProofSource
-                      ? "Show rendered proof"
-                      : "Show proof MathLingua source"
-                  }
-                  type="button"
-                >
-                  {showProofSource ? <CardIcon /> : <CodeIcon />}
-                </button>
-              ) : null}
-            </div>
+            <button
+              aria-expanded={showProof}
+              aria-label={showProof ? "Hide proof" : "Show proof"}
+              className={styles.previewAccordionToggle}
+              onClick={() => setShowProof((value) => !value)}
+              title={showProof ? "Hide proof" : "Show proof"}
+              type="button"
+            >
+              <span
+                aria-hidden="true"
+                className={styles.proofAccordionChevron}
+              />
+            </button>
             {showProof ? (
-              <div className={styles.proofAccordionBody}>
+              <article className={styles.proofAccordionBody}>
+                <header className={styles.proofHeader}>
+                  <h4 className={styles.proofHeading}>Proof</h4>
+                  {proofSource ? (
+                    <button
+                      aria-label={
+                        showProofSource
+                          ? "Show rendered proof"
+                          : "Show proof MathLingua source"
+                      }
+                      aria-pressed={showProofSource}
+                      className={`${styles.iconToggle} ${styles.proofSourceToggle}`}
+                      onClick={() => setShowProofSource((value) => !value)}
+                      title={
+                        showProofSource
+                          ? "Show rendered proof"
+                          : "Show proof MathLingua source"
+                      }
+                      type="button"
+                    >
+                      {showProofSource ? <CardIcon /> : <CodeIcon />}
+                    </button>
+                  ) : null}
+                </header>
                 {showProofSource && proofSource ? (
                   <div className={styles.proofSource}>
                     <MathLinguaSource
@@ -400,7 +433,7 @@ export function GroupCard({
                     </span>
                   </div>
                 )}
-              </div>
+              </article>
             ) : null}
           </div>
         ) : (

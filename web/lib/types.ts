@@ -101,6 +101,8 @@ export type GroupView = {
   parameter_destructurings?: string[];
   /** Optional prose rendered directly in the card body. */
   body_text: string | null;
+  /** Optional rendered `Appendix: . description:` prose attached to the card for preview expansion. */
+  description_text?: string | null;
   /** Optional theorem proof rendered as prose immediately after the card. */
   proof_text?: string | null;
   /** Source for the theorem proof's source/rendered toggle. */

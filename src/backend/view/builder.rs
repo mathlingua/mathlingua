@@ -389,6 +389,7 @@ fn description_page_group(source_id: &str, text: String, registry: &RenderRegist
         heading_latex: None,
         parameter_destructurings: Vec::new(),
         body_text: None,
+        description_text: None,
         proof_text: None,
         proof_source: None,
         page: Some(PageView {
@@ -436,6 +437,9 @@ fn group_view(
         })
         .or_else(|| theorem_like_heading_latex(&kind, group.heading.as_deref(), &group.sections));
     let body_text = person_body_text(&kind, &group.sections, registry);
+    let description_text = documented_description_text(&group)
+        .map(|text| render_scoped_text_markdown(&text, registry))
+        .filter(|text| !text.trim().is_empty());
     let proof_text = theorem_proof_text(&kind, &group.sections, registry);
     let proof_source = theorem_proof_source(&kind, &group.sections);
     let parameter_destructurings =
@@ -464,6 +468,7 @@ fn group_view(
         heading_latex,
         parameter_destructurings,
         body_text,
+        description_text,
         proof_text,
         proof_source,
         definition_keys: definition_reference_keys_for_heading(group.heading.as_deref()),
@@ -1773,6 +1778,11 @@ Id: "11111111-1111-4111-8111-111111111111"
                 .page
                 .as_ref()
                 .map(|page| page.text.as_str()),
+            Some("Some text\nSome indented text\n\\[\n    \\some.math\n\\]")
+        );
+
+        assert_eq!(
+            view.files[0].items[1].description_text.as_deref(),
             Some("Some text\nSome indented text\n\\[\n    \\some.math\n\\]")
         );
 

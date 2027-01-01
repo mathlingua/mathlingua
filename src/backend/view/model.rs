@@ -49,6 +49,10 @@ pub struct GroupView {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parameter_destructurings: Vec<String>,
     pub body_text: Option<String>,
+    /// Optional rendered Markdown-with-LaTeX prose from `Appendix: . description:`,
+    /// attached to the card itself so inline preview cards can reveal it on demand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_text: Option<String>,
     /// Markdown-with-LaTeX proof prose rendered after, rather than inside, the
     /// theorem card. Absent for items without a `Proof:` section.
     #[serde(default, skip_serializing_if = "Option::is_none")]

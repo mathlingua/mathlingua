@@ -165,6 +165,7 @@ mod tests {
             heading_latex: None,
             parameter_destructurings: Vec::new(),
             body_text: None,
+            description_text: None,
             proof_text: Some("Left as an exercise to the reader.".to_string()),
             proof_source: None,
             page: None,

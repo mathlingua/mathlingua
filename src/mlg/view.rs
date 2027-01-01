@@ -872,6 +872,7 @@ mod tests {
                     heading_latex: None,
                     parameter_destructurings: Vec::new(),
                     body_text: None,
+                    description_text: None,
                     proof_text: None,
                     proof_source: None,
                     page: Some(PageView {

@@ -58,11 +58,25 @@
   line-height: 1.3;
 }
 
-.proofHeader .proofSourceToggle,
-.proofAccordionHeader .proofSourceToggle {
+.proofHeader .proofSourceToggle {
   position: static;
   flex: 0 0 auto;
   margin-left: auto;
+}
+
+.previewDescription {
+  box-sizing: border-box;
+  width: min(100%, calc(31rem * max(1, var(--viewer-font-scale, 1))));
+  max-width: 100%;
+  min-width: 0;
+  margin: 0 auto 0.3rem;
+  color: var(--ink);
+}
+
+.previewDescriptionBody {
+  margin-top: 0.4rem;
+  margin-bottom: 0.45rem;
+  padding: 0 0.25rem;
 }
 
 .proofAccordion {
@@ -70,69 +84,67 @@
   width: min(100%, calc(31rem * max(1, var(--viewer-font-scale, 1))));
   max-width: 100%;
   min-width: 0;
-  margin: 0.7rem auto 0;
-  padding: 0 0.25rem;
+  margin: 0.3rem auto 0;
   color: var(--ink);
 }
 
-.proofAccordionHeader {
+.previewAccordionToggle {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  min-height: 1.75rem;
-}
-
-.proofAccordionToggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.42rem;
-  padding: 0.15rem 0.38rem;
-  margin-left: -0.38rem;
+  justify-content: center;
+  width: 1.9rem;
+  height: 1.3rem;
+  margin: 0 auto;
+  padding: 0;
   border: none;
   border-radius: var(--radius-control);
   background: transparent;
-  color: var(--muted-strong);
-  font-family: var(--font-body);
-  font-size: calc(0.96rem * var(--viewer-font-scale, 1));
-  font-weight: 600;
-  line-height: 1.3;
-  text-align: left;
+  color: var(--muted);
   cursor: pointer;
   transition:
     background-color 120ms ease,
     color 120ms ease;
 }
 
-.proofAccordionToggle:hover {
+.previewAccordionToggle:hover {
   background: var(--surface-alt);
   color: var(--accent);
 }
 
-.proofAccordionToggle:focus-visible {
+.previewAccordionToggle:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.proofAccordionChevron {
-  flex: 0 0 auto;
+.previewDescriptionChevron {
   width: 0.42rem;
   height: 0.42rem;
-  border-right: 1.4px solid currentColor;
-  border-bottom: 1.4px solid currentColor;
-  transform: translateY(-0.1rem) rotate(45deg);
+  border-right: 1.3px solid currentColor;
+  border-bottom: 1.3px solid currentColor;
+  transform: translateY(0.1rem) rotate(225deg);
   transition: transform 140ms ease;
 }
 
-.proofAccordionToggle[aria-expanded="true"] .proofAccordionChevron {
+.previewAccordionToggle[aria-expanded="true"] .previewDescriptionChevron {
+  transform: translateY(-0.08rem) rotate(45deg);
+}
+
+.proofAccordionChevron {
+  width: 0.42rem;
+  height: 0.42rem;
+  border-right: 1.3px solid currentColor;
+  border-bottom: 1.3px solid currentColor;
+  transform: translateY(-0.08rem) rotate(45deg);
+  transition: transform 140ms ease;
+}
+
+.previewAccordionToggle[aria-expanded="true"] .proofAccordionChevron {
   transform: translateY(0.1rem) rotate(225deg);
 }
 
-.proofAccordionTitle {
-  min-width: 0;
-}
-
 .proofAccordionBody {
-  margin-top: 0.35rem;
+  margin-top: 0.45rem;
+  padding: 0 0.25rem;
 }
 
 .proofSource {

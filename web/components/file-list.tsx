@@ -844,7 +844,7 @@ function DefinitionTrail({
                 definition,
                 `${anchorId}-definition-${trailIndex}`,
               )}-definition-${trailIndex}`}
-              collapsibleProof
+              isPreview
               group={definition}
               showTypes={showTypes}
               onClose={() => onCloseDefinition(anchorId, trailIndex)}

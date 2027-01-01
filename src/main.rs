@@ -3,8 +3,8 @@ use mlg::cli::{Cli, Command};
 use mlg::events::{ColorMode, EventConsoleWriter, EventFilter, EventLogListener};
 use mlg::{
     check, check_diagnostics_report, check_diagnostics_schema, clean, debug, export, extract,
-    format, id, init, justify, lsp, release, report, search, structure, version, view_with_options,
-    watch_check, whte_rbt_obj,
+    format, id, info, init, justify, lsp, release, report, search, structure, version,
+    view_with_options, watch_check, whte_rbt_obj,
 };
 use serde::Serialize;
 use std::io::{self, Write};
@@ -48,6 +48,18 @@ fn main() {
         }
         Command::Format => format(&cwd, Some(console_listener(filter, &cwd))).successful,
         Command::Id => id(&cwd, Some(console_listener(filter, &cwd))).successful,
+        Command::Info(args) => {
+            let result = info(&cwd, args.json, Some(console_listener(filter, &cwd)));
+            if args.json {
+                if let Some(ref report) = result.info_report {
+                    write_json_stdout(report) && result.successful
+                } else {
+                    result.successful
+                }
+            } else {
+                result.successful
+            }
+        }
         Command::Init => init(&cwd, Some(console_listener(filter, &cwd))).successful,
         Command::Justify(args) => justify(
             &cwd,

@@ -487,6 +487,65 @@ pub enum TopLevelItem {
     Topic(TopicGroup),
 }
 
+impl TopLevelItem {
+    /// Returns the head section label for this top-level item (e.g. `"Defines"`).
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            TopLevelItem::Title(_) => "Title",
+            TopLevelItem::SectionTitle(_) => "SectionTitle",
+            TopLevelItem::SubsectionTitle(_) => "SubsectionTitle",
+            TopLevelItem::Text(_) => "Text",
+            TopLevelItem::Writing(_) => "Writing",
+            TopLevelItem::Example(_) => "Example",
+            TopLevelItem::Disambiguates(_) => "Disambiguates",
+            TopLevelItem::Declares(_) => "Declares",
+            TopLevelItem::Defines(_) => "Defines",
+            TopLevelItem::Realizes(_) => "Realizes",
+            TopLevelItem::Refines(_) => "Refines",
+            TopLevelItem::States(_) => "States",
+            TopLevelItem::Axiom(_) => "Axiom",
+            TopLevelItem::Theorem(_) => "Theorem",
+            TopLevelItem::Conjecture(_) => "Conjecture",
+            TopLevelItem::Person(_) => "Person",
+            TopLevelItem::Resource(_) => "Resource",
+            TopLevelItem::Specify(_) => "Specify",
+            TopLevelItem::Relation(_) => "Relation",
+            TopLevelItem::Equivalent(_) => "Equivalent",
+            TopLevelItem::Views(_) => "Views",
+            TopLevelItem::Topic(_) => "Topic",
+        }
+    }
+
+    /// Returns whether `label` names a valid top-level item kind.
+    pub fn is_kind_label(label: &str) -> bool {
+        matches!(
+            label,
+            "Title"
+                | "SectionTitle"
+                | "SubsectionTitle"
+                | "Text"
+                | "Writing"
+                | "Example"
+                | "Disambiguates"
+                | "Declares"
+                | "Defines"
+                | "Realizes"
+                | "Refines"
+                | "States"
+                | "Axiom"
+                | "Theorem"
+                | "Conjecture"
+                | "Person"
+                | "Resource"
+                | "Specify"
+                | "Relation"
+                | "Equivalent"
+                | "Views"
+                | "Topic"
+        )
+    }
+}
+
 /// One entry in a top-level `Example:` section.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExampleItem {

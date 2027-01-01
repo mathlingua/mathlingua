@@ -117,6 +117,9 @@ pub enum Command {
     /// Generate and insert missing Id: sections on top-level items
     Id,
 
+    /// Print high-level statistics for the collection
+    Info(InfoArgs),
+
     /// Scaffold a new collection
     Init,
 
@@ -261,6 +264,13 @@ pub struct SearchArgs {
 }
 
 #[derive(Clone, Debug, Args, PartialEq, Eq)]
+pub struct InfoArgs {
+    /// Output statistics in JSON format.
+    #[arg(long, default_value_t = false)]
+    pub json: bool,
+}
+
+#[derive(Clone, Debug, Args, PartialEq, Eq)]
 pub struct StructureArgs {
     /// Output collection structure in JSON format.
     #[arg(long, default_value_t = false)]
@@ -272,7 +282,7 @@ pub struct StructureArgs {
 #[cfg(test)]
 mod tests {
     use super::{
-        CheckArgs, Cli, CliEventLevel, CliEventScope, Command, ExportArgs, ExtractArgs,
+        CheckArgs, Cli, CliEventLevel, CliEventScope, Command, ExportArgs, ExtractArgs, InfoArgs,
         JustifyArgs, ReleaseArgs, ReportArgs, ViewArgs,
     };
     use clap::{CommandFactory, Parser};
@@ -329,6 +339,15 @@ mod tests {
     fn parses_id() {
         let cli = Cli::parse_from(["mlg", "id"]);
         assert!(matches!(cli.command, Command::Id));
+    }
+
+    #[test]
+    fn parses_info_defaults_and_json() {
+        let cli = Cli::parse_from(["mlg", "info"]);
+        assert!(matches!(cli.command, Command::Info(InfoArgs { json: false })));
+
+        let cli = Cli::parse_from(["mlg", "info", "--json"]);
+        assert!(matches!(cli.command, Command::Info(InfoArgs { json: true })));
     }
 
     #[test]
@@ -497,6 +516,10 @@ mod tests {
         assert!(
             help.lines()
                 .any(|line| line.trim_start().starts_with("id "))
+        );
+        assert!(
+            help.lines()
+                .any(|line| line.trim_start().starts_with("info "))
         );
     }
 

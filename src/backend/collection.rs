@@ -10,7 +10,7 @@ use crate::backend::view::{
 use crate::events::{Event, EventLocation, EventLog};
 use crate::frontend::{
     ParsedSourceFile, ProtoArgument, ProtoGroup, ProtoParser, ProtoSection, SourceFileViewMetadata,
-    parse_source_file, parse_source_file_from_proto, top_level_group_id,
+    TopLevelItem, parse_source_file, parse_source_file_from_proto, top_level_group_id,
 };
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -483,6 +483,45 @@ pub(crate) fn ensure_collection_ids(root: &Path, event_log: &mut EventLog, origi
     updated
 }
 
+/// Loads and proto-parses every `.mlg` file belonging to the collection rooted
+/// at `root` (both regular pages and `_preface_.mlg` files) in parallel without
+/// modifying any files on disk.
+pub(crate) fn load_collection_proto_groups(
+    root: &Path,
+    event_log: &mut EventLog,
+    origin: &str,
+) -> Vec<(PathBuf, Vec<ProtoGroup>)> {
+    let discovery = resolve_collection_source_files(root, event_log, origin);
+    let mut all_paths = discovery.source_files;
+    all_paths.extend(discovery.preface_files.into_iter().map(|(_, path)| path));
+
+    let load_one = |path: PathBuf| -> Result<(PathBuf, Vec<ProtoGroup>), (PathBuf, io::Error)> {
+        let source = fs::read_to_string(&path).map_err(|error| (path.clone(), error))?;
+        let loaded = parse_proto_source(source);
+        Ok((path, loaded.groups))
+    };
+
+    let results: Vec<Result<(PathBuf, Vec<ProtoGroup>), (PathBuf, io::Error)>> =
+        if all_paths.len() <= 2 {
+            all_paths.into_iter().map(load_one).collect()
+        } else {
+            all_paths.into_par_iter().map(load_one).collect()
+        };
+
+    let mut loaded_groups = Vec::with_capacity(results.len());
+    for result in results {
+        match result {
+            Ok(entry) => loaded_groups.push(entry),
+            Err((path, error)) => event_log.user_error_at_path(
+                Some(origin),
+                path,
+                format!("Failed to read file: {error}"),
+            ),
+        }
+    }
+    loaded_groups
+}
+
 pub(crate) fn find_collection_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
@@ -785,31 +824,7 @@ fn is_top_level_item_group(group: &ProtoGroup) -> bool {
 }
 
 fn is_top_level_item_label(label: &str) -> bool {
-    matches!(
-        label,
-        "Title"
-            | "SectionTitle"
-            | "SubsectionTitle"
-            | "Text"
-            | "Writing"
-            | "Disambiguates"
-            | "Declares"
-            | "Defines"
-            | "Realizes"
-            | "Refines"
-            | "States"
-            | "Axiom"
-            | "Theorem"
-            | "Conjecture"
-            | "Example"
-            | "Person"
-            | "Resource"
-            | "Specify"
-            | "Relation"
-            | "Equivalent"
-            | "Views"
-            | "Topic"
-    )
+    TopLevelItem::is_kind_label(label)
 }
 
 fn has_top_level_id_section(group: &ProtoGroup) -> bool {

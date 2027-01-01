@@ -334,7 +334,7 @@ pub(super) struct TypeContext {
     /// current expression position (`when:` predicates and binding declarations).
     allow_inferred_names: bool,
     /// Recursion guard preventing Stage 5 enrichment from re-entering itself.
-    pub(super) in_stage5_enrichment: bool,
+    pub(super) in_stage5_enrichment: std::cell::Cell<bool>,
 }
 
 impl TypeContext {
@@ -510,9 +510,10 @@ impl TypeContext {
         required: &TypeFact,
         registry: &SignatureRegistry,
     ) -> bool {
-        let mut guard = self.clone();
-        guard.in_stage5_enrichment = true;
-        prove_fact(required, &guard, registry)
+        let prev = self.in_stage5_enrichment.replace(true);
+        let result = prove_fact(required, self, registry);
+        self.in_stage5_enrichment.set(prev);
+        result
     }
 
     pub(super) fn subject_has_type_signature(
@@ -18566,7 +18567,6 @@ pub(super) fn context_with_expression_result_facts(
         }
         result.add_fact(fact);
     }
-    enrich_expression_bottom_up(expression, &mut result, registry);
     result
 }
 

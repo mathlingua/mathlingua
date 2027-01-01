@@ -66,7 +66,7 @@ pub(super) struct RegisteredTier1Property {
 }
 
 /// Operator/command head for a Tier 2 Shape 1 functorial closure rule.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum ClosureOpHead {
     Binary(BinaryTargetKey),
     UnaryPrefix(String),
@@ -136,6 +136,25 @@ pub(super) struct Stage5Registry {
     pub(super) auto_promotions: Vec<AutoPromotionRule>,
     pub(super) auto_bridges: Vec<AutoBridgeRule>,
     pub(super) refines_bridges: Vec<RefinesBridgeRule>,
+    /// True if any Tier 1 property is algebraic (`commutative`, `associative`,
+    /// `idempotent`, or `identity`).
+    pub(super) has_algebraic_tier1: bool,
+    /// True if any Tier 1 property is relational (`reflexive`, `irreflexive`,
+    /// `symmetric`, `asymmetric`, `antisymmetric`, `transitive`, `total`,
+    /// `converseOf`, or `strictOf`).
+    pub(super) has_relation_tier1: bool,
+    /// True if any Tier 1 property is owned by a `StructureComponent`.
+    pub(super) has_structure_tier1: bool,
+    /// Global Tier 1 property indices keyed by `BinaryTargetKey`.
+    pub(super) global_tier1_by_target: HashMap<BinaryTargetKey, Vec<usize>>,
+    /// Structure-component Tier 1 property indices keyed by `type_signature`.
+    pub(super) struct_tier1_by_type: HashMap<String, Vec<usize>>,
+    /// Tier 1 `StrictOf(ns)` property indices keyed by non-strict target `ns`.
+    pub(super) strict_partner_by_non_strict: HashMap<BinaryTargetKey, Vec<usize>>,
+    /// Tier 1 `ConverseOf(target)` property indices keyed by either endpoint.
+    pub(super) converse_partners_by_target: HashMap<BinaryTargetKey, Vec<usize>>,
+    /// Shape 1 `AutoClosureRule` indices keyed by operator head.
+    pub(super) auto_closures_by_head: HashMap<ClosureOpHead, Vec<usize>>,
 }
 
 impl Stage5Registry {
@@ -145,6 +164,88 @@ impl Stage5Registry {
             && self.auto_promotions.is_empty()
             && self.auto_bridges.is_empty()
             && self.refines_bridges.is_empty()
+    }
+
+    pub(super) fn build_indexes(&mut self) {
+        self.has_algebraic_tier1 = false;
+        self.has_relation_tier1 = false;
+        self.has_structure_tier1 = false;
+        self.global_tier1_by_target.clear();
+        self.struct_tier1_by_type.clear();
+        self.strict_partner_by_non_strict.clear();
+        self.converse_partners_by_target.clear();
+        self.auto_closures_by_head.clear();
+
+        for (idx, reg) in self.tier1_properties.iter().enumerate() {
+            match &reg.kind {
+                RegisteredTier1Kind::Unary(
+                    UnaryPropertyKind::Commutative
+                    | UnaryPropertyKind::Associative
+                    | UnaryPropertyKind::Idempotent,
+                )
+                | RegisteredTier1Kind::Identity(_) => {
+                    self.has_algebraic_tier1 = true;
+                }
+                RegisteredTier1Kind::Unary(
+                    UnaryPropertyKind::Reflexive
+                    | UnaryPropertyKind::Irreflexive
+                    | UnaryPropertyKind::Symmetric
+                    | UnaryPropertyKind::Asymmetric
+                    | UnaryPropertyKind::Antisymmetric
+                    | UnaryPropertyKind::Transitive
+                    | UnaryPropertyKind::Total,
+                ) => {
+                    self.has_relation_tier1 = true;
+                }
+                RegisteredTier1Kind::StrictOf(ns) => {
+                    self.has_relation_tier1 = true;
+                    self.strict_partner_by_non_strict
+                        .entry(ns.clone())
+                        .or_default()
+                        .push(idx);
+                }
+                RegisteredTier1Kind::ConverseOf(target) => {
+                    self.has_relation_tier1 = true;
+                    let owner_key = match &reg.owner {
+                        PropertyOwnerKey::Global(k) => k,
+                        PropertyOwnerKey::StructureComponent { pattern_key, .. } => pattern_key,
+                    };
+                    self.converse_partners_by_target
+                        .entry(target.clone())
+                        .or_default()
+                        .push(idx);
+                    if owner_key != target {
+                        self.converse_partners_by_target
+                            .entry(owner_key.clone())
+                            .or_default()
+                            .push(idx);
+                    }
+                }
+            }
+
+            match &reg.owner {
+                PropertyOwnerKey::Global(k) => {
+                    self.global_tier1_by_target
+                        .entry(k.clone())
+                        .or_default()
+                        .push(idx);
+                }
+                PropertyOwnerKey::StructureComponent { type_signature, .. } => {
+                    self.has_structure_tier1 = true;
+                    self.struct_tier1_by_type
+                        .entry(type_signature.clone())
+                        .or_default()
+                        .push(idx);
+                }
+            }
+        }
+
+        for (idx, rule) in self.auto_closures.iter().enumerate() {
+            self.auto_closures_by_head
+                .entry(rule.head.clone())
+                .or_default()
+                .push(idx);
+        }
     }
 }
 
@@ -317,6 +418,9 @@ pub(super) fn collect_and_validate_properties(
 
     // 3. Inherit `Declares:` `StructureComponent` Tier 1 properties along `extends:` chains.
     propagate_inherited_structure_properties(files, registry);
+
+    // 4. Populate secondary lookup indexes for fast Phase 2 queries.
+    registry.stage5.build_indexes();
 }
 
 // =============================================================================
@@ -2984,21 +3088,23 @@ pub(super) fn active_properties_for_target(
     let mut props = ActiveBinaryProps::default();
     let current_sig = context.current_item_signature.as_deref();
 
-    // 1. Direct global properties matching `target`.
-    for reg in &registry.stage5.tier1_properties {
-        if is_self_bootstrapped(reg, current_sig) {
-            continue;
-        }
-        if let PropertyOwnerKey::Global(owner_key) = &reg.owner
-            && owner_key == target
-        {
+    // 1. Direct global properties matching `target` via O(1) index lookup.
+    if let Some(indices) = registry.stage5.global_tier1_by_target.get(target) {
+        for &idx in indices {
+            let reg = &registry.stage5.tier1_properties[idx];
+            if is_self_bootstrapped(reg, current_sig) {
+                continue;
+            }
             apply_tier1_kind_to_active(&reg.kind, None, &mut props);
         }
     }
 
     // 2. Structure & refinement component properties for destructured structures
     // active in `context` (e.g. `G ::= (X, *, e) is \group` + `G is? \(abelian)::group`).
-    let mut active_struct_bindings: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+    if !registry.stage5.has_structure_tier1 || context.destructured_components_map().is_empty() {
+        return props;
+    }
+
     for (owner_name, comps) in context.destructured_components_map() {
         let mut type_sigs = Vec::new();
         for fact in context.facts_slice() {
@@ -3030,32 +3136,31 @@ pub(super) fn active_properties_for_target(
         }
         // Expand supertypes transitively.
         let expanded_sigs = expand_supertype_signatures(&type_sigs, registry);
-        active_struct_bindings.push((owner_name.clone(), comps.clone(), expanded_sigs));
-    }
-
-    for (_owner_name, comps, type_sigs) in &active_struct_bindings {
-        for reg in &registry.stage5.tier1_properties {
-            if is_self_bootstrapped(reg, current_sig) {
-                continue;
-            }
-            let PropertyOwnerKey::StructureComponent {
-                type_signature,
-                component_index,
-                pattern_key,
-            } = &reg.owner
-            else {
+        for type_sig in &expanded_sigs {
+            let Some(indices) = registry.stage5.struct_tier1_by_type.get(type_sig) else {
                 continue;
             };
-            if !type_sigs.contains(type_signature) {
-                continue;
-            }
-            let matches_target = if let Some(idx) = component_index {
-                comps.get(*idx).is_some_and(|c| component_matches_target(c, target))
-            } else {
-                pattern_key == target
-            };
-            if matches_target {
-                apply_tier1_kind_to_active(&reg.kind, Some(comps.as_slice()), &mut props);
+            for &idx in indices {
+                let reg = &registry.stage5.tier1_properties[idx];
+                if is_self_bootstrapped(reg, current_sig) {
+                    continue;
+                }
+                let PropertyOwnerKey::StructureComponent {
+                    component_index,
+                    pattern_key,
+                    ..
+                } = &reg.owner
+                else {
+                    continue;
+                };
+                let matches_target = if let Some(idx) = component_index {
+                    comps.get(*idx).is_some_and(|c| component_matches_target(c, target))
+                } else {
+                    pattern_key == target
+                };
+                if matches_target {
+                    apply_tier1_kind_to_active(&reg.kind, Some(comps.as_slice()), &mut props);
+                }
             }
         }
     }
@@ -3549,7 +3654,7 @@ pub(super) fn are_equal_keys_stage5(
     if left == right || context.euf.are_equal_keys(left, right) {
         return true;
     }
-    if registry.stage5.tier1_properties.is_empty() {
+    if !registry.stage5.has_algebraic_tier1 {
         return false;
     }
     let nl = algebraic_normalize_key(left, context, registry);
@@ -3560,7 +3665,7 @@ pub(super) fn are_equal_keys_stage5(
 /// Merges algebraic normal forms of every interned key in `context.euf` so
 /// transitive chains such as `x = a + b`, `b + a = y` => `x = y` collapse in EUF.
 fn saturate_algebraic_euf(context: &mut TypeContext, registry: &SignatureRegistry) -> bool {
-    if registry.stage5.tier1_properties.is_empty() {
+    if !registry.stage5.has_algebraic_tier1 {
         return false;
     }
     let keys: Vec<String> = context.euf.all_keys();
@@ -3661,19 +3766,20 @@ fn find_strict_partner(
     context: &TypeContext,
     registry: &SignatureRegistry,
 ) -> Option<BinaryTargetKey> {
+    let indices = registry
+        .stage5
+        .strict_partner_by_non_strict
+        .get(non_strict)?;
     let current_sig = context.current_item_signature.as_deref();
-    for reg in &registry.stage5.tier1_properties {
+    for &idx in indices {
+        let reg = &registry.stage5.tier1_properties[idx];
         if is_self_bootstrapped(reg, current_sig) {
             continue;
         }
-        if let RegisteredTier1Kind::StrictOf(ns) = &reg.kind
-            && ns == non_strict
-        {
-            match &reg.owner {
-                PropertyOwnerKey::Global(k) => return Some(k.clone()),
-                PropertyOwnerKey::StructureComponent { pattern_key, .. } => {
-                    return Some(pattern_key.clone());
-                }
+        match &reg.owner {
+            PropertyOwnerKey::Global(k) => return Some(k.clone()),
+            PropertyOwnerKey::StructureComponent { pattern_key, .. } => {
+                return Some(pattern_key.clone());
             }
         }
     }
@@ -3684,7 +3790,7 @@ fn find_strict_partner(
 /// Tier 1 relation closure (converse, strictOf weakening/strengthening, total
 /// negation flipping, irreflexive/asymmetric !=, antisymmetric EUF collapse).
 fn saturate_tier1_relations(context: &mut TypeContext, registry: &SignatureRegistry) -> bool {
-    if registry.stage5.tier1_properties.is_empty() {
+    if !registry.stage5.has_relation_tier1 || context.prop_facts.facts().is_empty() {
         return false;
     }
 
@@ -3882,8 +3988,12 @@ fn find_converse_partners(
     registry: &SignatureRegistry,
 ) -> Vec<BinaryTargetKey> {
     let mut out = Vec::new();
+    let Some(indices) = registry.stage5.converse_partners_by_target.get(canon_rel) else {
+        return out;
+    };
     let current_sig = context.current_item_signature.as_deref();
-    for reg in &registry.stage5.tier1_properties {
+    for &idx in indices {
+        let reg = &registry.stage5.tier1_properties[idx];
         if is_self_bootstrapped(reg, current_sig) {
             continue;
         }
@@ -4045,19 +4155,10 @@ fn relation_reaches(
     false
 }
 
-/// Checks if a single `PropFact` goal follows directly from Tier 1 relation &
-/// algebraic rules on an already-saturated `context`.
-fn prove_goal_tier1(
-    goal: &PropFact,
+fn collect_positive_relation_edges(
     context: &TypeContext,
     registry: &SignatureRegistry,
-) -> bool {
-    // 1. Algebraic EUF equality (`commutative`, `associative`, `identity`, `idempotent`).
-    if let PropFact::Eq { left, right } = goal {
-        return are_equal_keys_stage5(left, right, context, registry);
-    }
-
-    // Collect canonical positive edges once.
+) -> Vec<(BinaryTargetKey, String, String)> {
     let mut pos_edges: Vec<(BinaryTargetKey, String, String)> = Vec::new();
     for fact in context.prop_facts.facts() {
         if let Some((rel, l, r)) = extract_binary_relation_from_prop(fact, context, registry) {
@@ -4067,6 +4168,33 @@ fn prove_goal_tier1(
             }
         }
     }
+    pos_edges
+}
+
+/// Checks if a single `PropFact` goal follows directly from Tier 1 relation &
+/// algebraic rules on an already-saturated `context`.
+fn prove_goal_tier1(
+    goal: &PropFact,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> bool {
+    prove_goal_tier1_with_edges(goal, None, context, registry)
+}
+
+fn prove_goal_tier1_with_edges(
+    goal: &PropFact,
+    precomputed_edges: Option<&[(BinaryTargetKey, String, String)]>,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> bool {
+    // 1. Algebraic EUF equality (`commutative`, `associative`, `identity`, `idempotent`).
+    if let PropFact::Eq { left, right } = goal {
+        return are_equal_keys_stage5(left, right, context, registry);
+    }
+
+    if !registry.stage5.has_relation_tier1 {
+        return false;
+    }
 
     // 2. Non-equality `a != b`: proved if any `irreflexive` or `asymmetric`
     //    relation reaches `(a, b)` or `(b, a)`.
@@ -4074,8 +4202,22 @@ fn prove_goal_tier1(
         if context.prop_facts.contains(goal, &context.euf) {
             return true;
         }
+        if context.prop_facts.facts().is_empty() {
+            return false;
+        }
+        let owned_edges;
+        let pos_edges = match precomputed_edges {
+            Some(edges) => edges,
+            None => {
+                owned_edges = collect_positive_relation_edges(context, registry);
+                owned_edges.as_slice()
+            }
+        };
+        if pos_edges.is_empty() {
+            return false;
+        }
         let mut seen_rels: Vec<BinaryTargetKey> = Vec::new();
-        for (rel, _, _) in &pos_edges {
+        for (rel, _, _) in pos_edges {
             if !seen_rels.contains(rel) {
                 seen_rels.push(rel.clone());
             }
@@ -4083,8 +4225,8 @@ fn prove_goal_tier1(
         for rel in &seen_rels {
             let props = active_properties_for_target(rel, context, registry);
             if (props.irreflexive || props.asymmetric)
-                && (relation_reaches(rel, left, right, &pos_edges, context, registry)
-                    || relation_reaches(rel, right, left, &pos_edges, context, registry))
+                && (relation_reaches(rel, left, right, pos_edges, context, registry)
+                    || relation_reaches(rel, right, left, pos_edges, context, registry))
             {
                 return true;
             }
@@ -4095,9 +4237,10 @@ fn prove_goal_tier1(
     // 3. Negated relational goal `not R(a, b)`:
     //    - `irreflexive` / `asymmetric` proves `not R(a, a)` (modulo EUF)
     //    - `asymmetric` proves `not R(a, b)` whenever `R(b, a)` holds!
-    if let PropFact::Not(inner) = goal
-        && let Some((rel, l, r)) = extract_binary_relation_from_prop(inner, context, registry)
-    {
+    if let PropFact::Not(inner) = goal {
+        let Some((rel, l, r)) = extract_binary_relation_from_prop(inner, context, registry) else {
+            return false;
+        };
         let (canon_rel, cl, cr) = canonicalize_relation_edge(&rel, l, r, context, registry);
         let props = active_properties_for_target(&canon_rel, context, registry);
         if (props.irreflexive || props.asymmetric)
@@ -4105,9 +4248,18 @@ fn prove_goal_tier1(
         {
             return true;
         }
-        if props.asymmetric && relation_reaches(&canon_rel, &cr, &cl, &pos_edges, context, registry)
-        {
-            return true;
+        if props.asymmetric && !context.prop_facts.facts().is_empty() {
+            let owned_edges;
+            let pos_edges = match precomputed_edges {
+                Some(edges) => edges,
+                None => {
+                    owned_edges = collect_positive_relation_edges(context, registry);
+                    owned_edges.as_slice()
+                }
+            };
+            if relation_reaches(&canon_rel, &cr, &cl, pos_edges, context, registry) {
+                return true;
+            }
         }
         return false;
     }
@@ -4116,18 +4268,36 @@ fn prove_goal_tier1(
     //    `transitive`, `converseOf`, `strictOf`!).
     if let Some((rel, l, r)) = extract_binary_relation_from_prop(goal, context, registry) {
         let (canon_rel, cl, cr) = canonicalize_relation_edge(&rel, l, r, context, registry);
-        if relation_reaches(&canon_rel, &cl, &cr, &pos_edges, context, registry) {
+        let props = active_properties_for_target(&canon_rel, context, registry);
+        if props.reflexive && are_equal_keys_stage5(&cl, &cr, context, registry) {
+            return true;
+        }
+        if context.prop_facts.facts().is_empty() {
+            return false;
+        }
+        let owned_edges;
+        let pos_edges = match precomputed_edges {
+            Some(edges) => edges,
+            None => {
+                owned_edges = collect_positive_relation_edges(context, registry);
+                owned_edges.as_slice()
+            }
+        };
+        if pos_edges.is_empty() {
+            return false;
+        }
+        if relation_reaches(&canon_rel, &cl, &cr, pos_edges, context, registry) {
             return true;
         }
         // Strengthening check: if `canon_rel` has `strictOf: S`, check `S(cl, cr)` AND `cl != cr`!
-        let props = active_properties_for_target(&canon_rel, context, registry);
         if let Some(ns_rel) = &props.strict_of
-            && relation_reaches(ns_rel, &cl, &cr, &pos_edges, context, registry)
-            && prove_goal_tier1(
+            && relation_reaches(ns_rel, &cl, &cr, pos_edges, context, registry)
+            && prove_goal_tier1_with_edges(
                 &PropFact::Neq {
                     left: cl.clone(),
                     right: cr.clone(),
                 },
+                Some(pos_edges),
                 context,
                 registry,
             )
@@ -4143,33 +4313,18 @@ fn prove_goal_tier1(
 // Tier 2 Automatic Enrichment Engine (Shape 1 + Shape 2 + Shape 3 + Direct Refines)
 // =============================================================================
 
-/// Bottom-up expression enrichment for Stage 5 (Shape 1 functorial closures +
-/// algebraic EUF interning + per-subject fixpoint).
-pub(super) fn enrich_expression_bottom_up(
-    expression: &Expression,
-    context: &mut TypeContext,
-    registry: &SignatureRegistry,
-) {
-    if registry.stage5.is_empty() || context.in_stage5_enrichment {
-        return;
-    }
-    let prev = context.in_stage5_enrichment;
-    context.in_stage5_enrichment = true;
-
-    enrich_expr_recursive(expression, context, registry, 0);
-    saturate_stage5_fixpoint(context, registry);
-
-    context.in_stage5_enrichment = prev;
-}
-
 fn enrich_expr_recursive(
     expression: &Expression,
     context: &mut TypeContext,
     registry: &SignatureRegistry,
     depth: usize,
-) {
+    per_subject_dirty: &mut bool,
+) -> bool {
     if depth > 24 {
-        return;
+        return false;
+    }
+    if !registry.stage5.has_algebraic_tier1 && registry.stage5.auto_closures.is_empty() {
+        return false;
     }
     let expr = unwrap_expr(expression);
 
@@ -4177,108 +4332,145 @@ fn enrich_expr_recursive(
     if !context.local_expression_aliases.is_empty() {
         let (expanded, _) = expand_local_aliases_in_expression(expr, context);
         if expanded != *expr {
+            let mut changed = false;
             let orig_key = effective_key_for_expression(expr, context, registry);
             let exp_key = effective_key_for_expression(&expanded, context, registry);
-            if orig_key != exp_key {
-                context.euf.merge_keys(&orig_key, &exp_key);
+            if orig_key != exp_key && context.euf.merge_keys(&orig_key, &exp_key) {
+                changed = true;
             }
             let mut child = context.clone();
             child.clear_local_expression_aliases();
-            enrich_expr_recursive(&expanded, &mut child, registry, depth + 1);
+            let mut child_dirty = *per_subject_dirty;
+            enrich_expr_recursive(&expanded, &mut child, registry, depth + 1, &mut child_dirty);
             // Copy newly derived facts back, rebinding expanded key to orig_key as well.
             for fact in child.facts_slice() {
                 if !context.facts_slice().contains(fact) {
                     context.add_direct_fact_only(fact.clone());
+                    changed = true;
+                    *per_subject_dirty = true;
                 }
                 if fact_subject(fact) == exp_key && orig_key != exp_key {
                     let rebound = rebind_fact_subject_simple(fact, &orig_key);
                     if !context.facts_slice().contains(&rebound) {
                         context.add_direct_fact_only(rebound);
+                        changed = true;
+                        *per_subject_dirty = true;
                     }
                 }
             }
-            return;
+            return changed;
         }
     }
+
+    let mut changed = false;
 
     // 1. Recurse bottom-up into sub-expressions first.
     match &expr.kind {
         ExpressionKind::Binary { left, right, .. } => {
-            enrich_expr_recursive(left, context, registry, depth + 1);
-            enrich_expr_recursive(right, context, registry, depth + 1);
+            changed |= enrich_expr_recursive(left, context, registry, depth + 1, per_subject_dirty);
+            changed |=
+                enrich_expr_recursive(right, context, registry, depth + 1, per_subject_dirty);
         }
         ExpressionKind::InfixCommand {
             left,
             command,
             right,
         } => {
-            enrich_expr_recursive(left, context, registry, depth + 1);
+            changed |= enrich_expr_recursive(left, context, registry, depth + 1, per_subject_dirty);
             for mid in infix_command_arguments(command) {
-                enrich_expr_recursive(mid, context, registry, depth + 1);
+                changed |=
+                    enrich_expr_recursive(mid, context, registry, depth + 1, per_subject_dirty);
             }
-            enrich_expr_recursive(right, context, registry, depth + 1);
+            changed |=
+                enrich_expr_recursive(right, context, registry, depth + 1, per_subject_dirty);
         }
         ExpressionKind::Prefix { expression, .. } | ExpressionKind::Postfix { expression, .. } => {
-            enrich_expr_recursive(expression, context, registry, depth + 1);
+            changed |=
+                enrich_expr_recursive(expression, context, registry, depth + 1, per_subject_dirty);
         }
         ExpressionKind::Command(cmd) => {
             for arg in command_expression_arguments(cmd) {
-                enrich_expr_recursive(arg, context, registry, depth + 1);
+                changed |=
+                    enrich_expr_recursive(arg, context, registry, depth + 1, per_subject_dirty);
             }
         }
         ExpressionKind::FunctionCall { arguments, .. } => {
             for arg in arguments {
-                enrich_expr_recursive(arg, context, registry, depth + 1);
+                changed |=
+                    enrich_expr_recursive(arg, context, registry, depth + 1, per_subject_dirty);
             }
         }
         ExpressionKind::MemberAccess { owner, .. } => {
-            enrich_expr_recursive(owner, context, registry, depth + 1);
+            changed |=
+                enrich_expr_recursive(owner, context, registry, depth + 1, per_subject_dirty);
         }
         ExpressionKind::MemberCall {
             owner, arguments, ..
         } => {
-            enrich_expr_recursive(owner, context, registry, depth + 1);
+            changed |=
+                enrich_expr_recursive(owner, context, registry, depth + 1, per_subject_dirty);
             for arg in arguments {
-                enrich_expr_recursive(arg, context, registry, depth + 1);
+                changed |=
+                    enrich_expr_recursive(arg, context, registry, depth + 1, per_subject_dirty);
             }
         }
         _ => {}
     }
 
-    // 2. Run per-subject fixpoint on already-enriched operands before firing Shape 1
-    //    (e.g., if `x > 0` is in scope, tag `x` as `positive` before checking `x + y`).
+    // 2. Register numeric literal type facts on leaf literals so `1` in `x^2 + 1` has its type.
     let expr_key = effective_key_for_expression(expr, context, registry);
 
-    // Register numeric literal type fact on leaf literals so `1` in `x^2 + 1` has its type!
     if let ExpressionKind::Name(lit) = &expr.kind
         && !context.has_symbol(lit)
         && let Some(lit_fact) = numeric_literal_fact(&expr_key, registry)
+        && !context.facts_slice().contains(&lit_fact)
     {
-        if !context.facts_slice().contains(&lit_fact) {
-            context.add_direct_fact_only(lit_fact);
-        }
+        context.add_direct_fact_only(lit_fact);
+        changed = true;
+        *per_subject_dirty = true;
     }
 
     // Intern into EUF so algebraic normalization sees this expression.
-    if !registry.stage5.tier1_properties.is_empty() {
+    if registry.stage5.has_algebraic_tier1 {
         let norm = algebraic_normalize_expr(expr, context, registry, 0);
-        if norm != expr_key {
-            context.euf.merge_keys(&expr_key, &norm);
+        if norm != expr_key && context.euf.merge_keys(&expr_key, &norm) {
+            changed = true;
         }
     }
 
     if registry.stage5.auto_closures.is_empty() {
-        return;
+        return changed;
     }
 
-    // Run a quick per-subject fixpoint so operand refinements (e.g. `x > 0 => positive`)
-    // are materialized before matching Shape 1 rules!
-    saturate_per_subject_fixpoint(context, registry);
-
-    // 3. Decompose this expression and fire matching Shape 1 `AutoClosureRule`s!
+    // 3. Decompose this expression and check indexed Shape 1 rules BEFORE running
+    //    any per-subject fixpoint (leaf nodes and unrelated operators skip it completely).
     let Some((head, arg_exprs)) = decompose_closure_expr(expr, context, &[], registry) else {
-        return;
+        return changed;
     };
+    let Some(rule_indices) = registry.stage5.auto_closures_by_head.get(&head) else {
+        return changed;
+    };
+
+    let current_sig = context.current_item_signature.as_deref();
+    let has_candidate = rule_indices.iter().any(|&idx| {
+        let rule = &registry.stage5.auto_closures[idx];
+        rule.arg_patterns.len() == arg_exprs.len()
+            && !(rule.source_theorem.is_some() && rule.source_theorem.as_deref() == current_sig)
+    });
+    if !has_candidate {
+        return changed;
+    }
+
+    // Materialize Tier 1 relation consequences and operand refinements (e.g.
+    // `not (y <= 0) => y > 0 => y is? positive`) once before matching Shape 1
+    // rules, skipping when nothing changed since the last saturation pass.
+    if *per_subject_dirty {
+        if saturate_stage5_fixpoint(context, registry) {
+            changed = true;
+        }
+        *per_subject_dirty = false;
+    }
+
     let arg_keys: Vec<String> = arg_exprs
         .iter()
         .map(|a| effective_key_for_expression(a, context, registry))
@@ -4291,12 +4483,13 @@ fn enrich_expr_recursive(
         _ => false,
     };
 
-    let current_sig = context.current_item_signature.clone();
-    for rule in &registry.stage5.auto_closures {
-        if rule.source_theorem.is_some() && rule.source_theorem == current_sig {
+    let current_sig_owned = context.current_item_signature.clone();
+    for &idx in rule_indices {
+        let rule = &registry.stage5.auto_closures[idx];
+        if rule.source_theorem.is_some() && rule.source_theorem == current_sig_owned {
             continue;
         }
-        if rule.head != head || rule.arg_patterns.len() != arg_keys.len() {
+        if rule.arg_patterns.len() != arg_keys.len() {
             continue;
         }
 
@@ -4306,7 +4499,9 @@ fn enrich_expr_recursive(
         }
 
         for ordered_args in candidate_arg_orders {
-            let Some(mut subst) = match_closure_args(&rule.arg_patterns, &ordered_args, context, registry) else {
+            let Some(mut subst) =
+                match_closure_args(&rule.arg_patterns, &ordered_args, context, registry)
+            else {
                 continue;
             };
             if satisfy_type_fact_premises(
@@ -4320,10 +4515,14 @@ fn enrich_expr_recursive(
                 instantiated = rebind_fact_subject_simple(&instantiated, &expr_key);
                 if !context.facts_slice().contains(&instantiated) {
                     context.add_direct_fact_only(instantiated);
+                    changed = true;
+                    *per_subject_dirty = true;
                 }
             }
         }
     }
+
+    changed
 }
 
 fn match_closure_args(
@@ -4399,28 +4598,55 @@ fn satisfy_type_fact_premises(
 /// Runs the finite, guaranteed-terminating Stage 5 fixpoint on `context`:
 /// Tier 1 relation & algebraic closure + Direct `Refines:` folding/unfolding +
 /// Shape 2 refinement promotions + Shape 3 derived `iff:` bridges.
+/// Returns `true` if any new facts, propositions, or EUF equalities were added.
 pub(super) fn saturate_stage5_fixpoint(
     context: &mut TypeContext,
     registry: &SignatureRegistry,
-) {
+) -> bool {
     if registry.stage5.is_empty() {
-        return;
+        return false;
     }
-    for _ in 0..12 {
-        let mut changed = false;
+    let mut changed_any = false;
+    let mut already_unfolded: HashSet<(usize, String)> = HashSet::new();
+    for round in 0..12 {
+        let mut pre_changed = false;
         if saturate_algebraic_euf(context, registry) {
-            changed = true;
+            pre_changed = true;
         }
         if saturate_tier1_relations(context, registry) {
-            changed = true;
+            pre_changed = true;
         }
-        if saturate_per_subject_fixpoint(context, registry) {
-            changed = true;
+        if pre_changed {
+            changed_any = true;
         }
-        if !changed {
+        // After round 0, `saturate_per_subject_fixpoint` has already reached its
+        // own fixpoint unless `alg` or `rel` changed something this round.
+        if round > 0 && !pre_changed {
+            break;
+        }
+        let subj_changed =
+            saturate_per_subject_fixpoint(context, registry, &mut already_unfolded);
+        if subj_changed {
+            changed_any = true;
+        } else {
             break;
         }
     }
+    changed_any
+}
+
+fn cached_has_direct_or_subtype_fact(
+    cache: &mut HashMap<TypeFact, bool>,
+    fact: &TypeFact,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> bool {
+    if let Some(&cached) = cache.get(fact) {
+        return cached;
+    }
+    let holds = context.has_direct_or_subtype_fact(fact, registry);
+    cache.insert(fact.clone(), holds);
+    holds
 }
 
 /// Per-subject fixpoint (never creates new terms -> strictly finite & fast!):
@@ -4431,6 +4657,7 @@ pub(super) fn saturate_stage5_fixpoint(
 fn saturate_per_subject_fixpoint(
     context: &mut TypeContext,
     registry: &SignatureRegistry,
+    already_unfolded: &mut HashSet<(usize, String)>,
 ) -> bool {
     if registry.stage5.refines_bridges.is_empty()
         && registry.stage5.auto_promotions.is_empty()
@@ -4441,24 +4668,35 @@ fn saturate_per_subject_fixpoint(
 
     let current_sig = context.current_item_signature.clone();
     let mut changed_any = false;
+    let mut prove_cache: HashMap<TypeFact, bool> = HashMap::new();
 
     for _iter in 0..16 {
         let mut changed = false;
 
         // Collect all known subjects currently mentioned in `context.facts` / `prop_facts`.
         let subjects = collect_active_subjects(context);
+        if subjects.is_empty() {
+            break;
+        }
+
+        // Precompute positive relation edges once per iteration (invalidated on `assume_prop_fact`).
+        let mut cached_pos_edges: Option<Vec<(BinaryTargetKey, String, String)>> = None;
 
         // A. Direct `Refines:` unfolding & folding.
-        for bridge in &registry.stage5.refines_bridges {
+        for (bridge_idx, bridge) in registry.stage5.refines_bridges.iter().enumerate() {
             // Skip self-bootstrapping while checking this `Refines:` item itself.
             if current_sig.as_deref() == Some(bridge.refines_signature.as_str()) {
                 continue;
             }
             for subj in &subjects {
+                if already_unfolded.contains(&(bridge_idx, subj.clone())) {
+                    continue;
+                }
                 let mut subst = HashMap::new();
                 subst.insert(bridge.subject_var.clone(), subj.clone());
                 let inst_ref = substitute_type_fact(&bridge.refined_fact, &subst);
-                let has_ref = context.has_direct_or_subtype_fact(&inst_ref, registry);
+                let has_ref =
+                    cached_has_direct_or_subtype_fact(&mut prove_cache, &inst_ref, context, registry);
 
                 if has_ref {
                     // Unfold: `t is? \(adj)::base` => each defining atomic predicate.
@@ -4466,19 +4704,58 @@ fn saturate_per_subject_fixpoint(
                         let inst_prop = substitute_prop_fact(dp, &subst);
                         if !context.prop_facts.contains(&inst_prop, &context.euf) {
                             context.assume_prop_fact(inst_prop);
+                            cached_pos_edges = None;
+                            prove_cache.clear();
                             changed = true;
                         }
                     }
+                    already_unfolded.insert((bridge_idx, subj.clone()));
                 } else if bridge.can_fold && bridge.param_vars.is_empty() {
-                    // Fold: if `t is? \base` and ALL defining predicates hold => `t is? \(adj)::base`!
-                    let inst_base = substitute_type_fact(&bridge.base_fact, &subst);
-                    if context.has_direct_or_subtype_fact(&inst_base, registry) {
-                        let all_hold = bridge.defining_props.iter().all(|dp| {
-                            let inst_prop = substitute_prop_fact(dp, &subst);
-                            prop_holds_fast(&inst_prop, context, registry)
-                        });
-                        if all_hold {
+                    // Fold: check cheap non-Type defining predicates FIRST (against
+                    // precomputed relation edges) before invoking the full type prover
+                    // on `inst_base`.
+                    let mut non_type_hold = true;
+                    let mut type_props: Vec<TypeFact> = Vec::new();
+                    for dp in &bridge.defining_props {
+                        let inst_prop = substitute_prop_fact(dp, &subst);
+                        if let PropFact::Type(tf) = inst_prop {
+                            type_props.push(tf);
+                        } else {
+                            if cached_pos_edges.is_none()
+                                && registry.stage5.has_relation_tier1
+                                && !context.prop_facts.facts().is_empty()
+                            {
+                                cached_pos_edges =
+                                    Some(collect_positive_relation_edges(context, registry));
+                            }
+                            if !prop_holds_fast_with_edges(
+                                &inst_prop,
+                                cached_pos_edges.as_deref(),
+                                context,
+                                registry,
+                            ) {
+                                non_type_hold = false;
+                                break;
+                            }
+                        }
+                    }
+                    if non_type_hold {
+                        let inst_base = substitute_type_fact(&bridge.base_fact, &subst);
+                        if cached_has_direct_or_subtype_fact(
+                            &mut prove_cache,
+                            &inst_base,
+                            context,
+                            registry,
+                        ) && type_props.iter().all(|tf| {
+                            cached_has_direct_or_subtype_fact(
+                                &mut prove_cache,
+                                tf,
+                                context,
+                                registry,
+                            )
+                        }) {
                             context.add_direct_fact_only(inst_ref);
+                            prove_cache.clear();
                             changed = true;
                         }
                     }
@@ -4504,6 +4781,7 @@ fn saturate_per_subject_fixpoint(
                     let inst_concl = substitute_type_fact(&rule.conclusion, &subst);
                     if !context.facts_slice().contains(&inst_concl) {
                         context.add_direct_fact_only(inst_concl);
+                        prove_cache.clear();
                         changed = true;
                     }
                 }
@@ -4529,14 +4807,29 @@ fn saturate_per_subject_fixpoint(
                 }
                 let inst_ref = substitute_type_fact(&rule.refinement, &subst);
                 let inst_pred = substitute_prop_fact(&rule.predicate, &subst);
-                let has_ref = context.has_direct_or_subtype_fact(&inst_ref, registry);
-                let has_pred = prop_holds_fast(&inst_pred, context, registry);
+                let has_ref =
+                    cached_has_direct_or_subtype_fact(&mut prove_cache, &inst_ref, context, registry);
+                if cached_pos_edges.is_none()
+                    && registry.stage5.has_relation_tier1
+                    && !context.prop_facts.facts().is_empty()
+                {
+                    cached_pos_edges = Some(collect_positive_relation_edges(context, registry));
+                }
+                let has_pred = prop_holds_fast_with_edges(
+                    &inst_pred,
+                    cached_pos_edges.as_deref(),
+                    context,
+                    registry,
+                );
 
                 if has_ref && !has_pred {
                     context.assume_prop_fact(inst_pred);
+                    cached_pos_edges = None;
+                    prove_cache.clear();
                     changed = true;
                 } else if has_pred && !has_ref {
                     context.add_direct_fact_only(inst_ref);
+                    prove_cache.clear();
                     changed = true;
                 }
             }
@@ -4585,17 +4878,20 @@ fn collect_active_subjects(context: &TypeContext) -> Vec<String> {
     subjects
 }
 
-fn prop_holds_fast(
+fn prop_holds_fast_with_edges(
     prop: &PropFact,
+    pos_edges: Option<&[(BinaryTargetKey, String, String)]>,
     context: &TypeContext,
     registry: &SignatureRegistry,
 ) -> bool {
     match prop {
         PropFact::Type(tf) => context.has_direct_or_subtype_fact(tf, registry),
-        PropFact::AllOf(parts) => parts.iter().all(|p| prop_holds_fast(p, context, registry)),
+        PropFact::AllOf(parts) => parts
+            .iter()
+            .all(|p| prop_holds_fast_with_edges(p, pos_edges, context, registry)),
         _ => {
             context.prop_facts.contains(prop, &context.euf)
-                || prove_goal_tier1(prop, context, registry)
+                || prove_goal_tier1_with_edges(prop, pos_edges, context, registry)
         }
     }
 }
@@ -4668,12 +4964,12 @@ pub(super) fn prove_prop_fact_stage5(
     goal: &PropFact,
     registry: &SignatureRegistry,
 ) -> bool {
-    if registry.stage5.is_empty() || context.in_stage5_enrichment {
+    if registry.stage5.is_empty() || context.in_stage5_enrichment.get() {
         return false;
     }
 
     let mut scratch = context.clone();
-    scratch.in_stage5_enrichment = true;
+    scratch.in_stage5_enrichment.set(true);
 
     // Enrich any compound expressions appearing inside `goal` bottom-up!
     enrich_prop_fact_expressions(goal, &mut scratch, registry);
@@ -4690,21 +4986,33 @@ pub(super) fn prove_type_fact_stage5(
     required: &TypeFact,
     registry: &SignatureRegistry,
 ) -> bool {
-    if registry.stage5.is_empty() || context.in_stage5_enrichment {
+    if registry.stage5.is_empty() || context.in_stage5_enrichment.get() {
         return false;
     }
 
     let mut scratch = context.clone();
-    scratch.in_stage5_enrichment = true;
+    scratch.in_stage5_enrichment.set(true);
 
-    // Enrich the subject expression bottom-up (e.g., `x^2 + 1`).
+    // Enrich the subject expression (and any EUF-equivalent expressions, e.g.
+    // from `let: a := y + x^2`) bottom-up.
+    let mut changed = false;
+    let mut per_subject_dirty = true;
     let subj = fact_subject(required);
-    if let Ok(expr) = crate::frontend::formulation::parse_expression(subj) {
-        enrich_expr_recursive(&expr, &mut scratch, registry, 0);
+    let equiv_keys = scratch.euf.equivalent_keys(subj);
+    for key in equiv_keys {
+        if let Ok(expr) = crate::frontend::formulation::parse_expression(&key) {
+            changed |= enrich_expr_recursive(
+                &expr,
+                &mut scratch,
+                registry,
+                0,
+                &mut per_subject_dirty,
+            );
+        }
     }
-    saturate_stage5_fixpoint(&mut scratch, registry);
+    changed |= saturate_stage5_fixpoint(&mut scratch, registry);
 
-    if prove_fact(required, &scratch, registry) {
+    if changed && prove_fact(required, &scratch, registry) {
         return true;
     }
     prove_goal_tier1(&PropFact::Type(required.clone()), &scratch, registry)
@@ -4715,11 +5023,15 @@ fn enrich_prop_fact_expressions(
     context: &mut TypeContext,
     registry: &SignatureRegistry,
 ) {
+    if !registry.stage5.has_algebraic_tier1 && registry.stage5.auto_closures.is_empty() {
+        return;
+    }
     let mut keys = Vec::new();
     collect_keys_in_prop_fact(prop, &mut keys);
+    let mut per_subject_dirty = true;
     for key in keys {
         if let Ok(expr) = crate::frontend::formulation::parse_expression(&key) {
-            enrich_expr_recursive(&expr, context, registry, 0);
+            enrich_expr_recursive(&expr, context, registry, 0, &mut per_subject_dirty);
         }
     }
 }

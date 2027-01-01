@@ -1282,6 +1282,7 @@ then:
             document: parse_document(bib_src, &mut event_log),
             item_ids: top_level_item_ids(bib_src),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
 
         let mut state = ServerState::new(None, true, false);

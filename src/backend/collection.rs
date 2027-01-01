@@ -263,29 +263,23 @@ impl SourceCollection {
         for file in &self.source_files {
             event_log.system_debug(Some(origin), format!("Parsing {}", file.display()));
             let parsed = if let Some(loaded) = self.loaded_source_files.remove(file) {
-                let parsed_file = parse_source_file_from_proto(
+                Some(parse_source_file_from_proto(
                     file.clone(),
                     loaded.source,
-                    &loaded.groups,
+                    loaded.groups,
                     loaded.events,
                     event_log,
-                );
-                Some((parsed_file, loaded.groups))
+                ))
             } else {
-                parse_source_file(file, event_log, origin).map(|parsed_file| {
-                    let mut proto_log = EventLog::new();
-                    let groups = ProtoParser::new(&parsed_file.source, &mut proto_log).parse();
-                    (parsed_file, groups)
-                })
+                parse_source_file(file, event_log, origin)
             };
 
-            if let Some((mut parsed_file, groups)) = parsed {
+            if let Some(mut parsed_file) = parsed {
                 parsed_file.view_metadata = self
                     .source_file_view_metadata
                     .get(file)
                     .cloned()
                     .unwrap_or_default();
-                self.proto_groups.insert(file.clone(), groups);
                 self.parsed_files.push(parsed_file);
             }
         }

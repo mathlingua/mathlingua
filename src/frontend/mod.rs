@@ -1,6 +1,8 @@
 use crate::events::{Event, EventLog};
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 pub(crate) mod formulation;
 pub(crate) mod proto;
 pub(crate) mod structural;
@@ -23,6 +25,21 @@ pub struct ParsedSourceFile {
     pub document: Document,
     pub item_ids: Vec<TopLevelItemId>,
     pub view_metadata: SourceFileViewMetadata,
+    pub(crate) proto_groups: Option<Arc<Vec<ProtoGroup>>>,
+}
+
+impl ParsedSourceFile {
+    /// Returns the cached proto groups from the initial parse, falling back to
+    /// parsing `self.source` only when constructed without cached groups (e.g.
+    /// in unit tests).
+    pub(crate) fn proto_groups(&self) -> Cow<'_, [ProtoGroup]> {
+        if let Some(groups) = &self.proto_groups {
+            Cow::Borrowed(groups.as_slice())
+        } else {
+            let mut discarded = EventLog::new();
+            Cow::Owned(ProtoParser::new(&self.source, &mut discarded).parse())
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,28 +86,19 @@ pub(crate) fn parse_source_file_from_source(
     source: String,
     event_log: &mut EventLog,
 ) -> ParsedSourceFile {
-    parse_source_file_from_source_with_groups(path, source, event_log).0
-}
-
-pub(crate) fn parse_source_file_from_source_with_groups(
-    path: PathBuf,
-    source: String,
-    event_log: &mut EventLog,
-) -> (ParsedSourceFile, Vec<ProtoGroup>) {
     let mut file_event_log = EventLog::new();
     let groups = {
         let mut parser = ProtoParser::new(&source, &mut file_event_log);
         parser.parse()
     };
     let proto_events = file_event_log.events().to_vec();
-    let parsed = parse_source_file_from_proto(path, source, &groups, proto_events, event_log);
-    (parsed, groups)
+    parse_source_file_from_proto(path, source, groups, proto_events, event_log)
 }
 
 pub(crate) fn parse_source_file_from_proto(
     path: PathBuf,
     source: String,
-    groups: &[ProtoGroup],
+    groups: Vec<ProtoGroup>,
     proto_events: Vec<Event>,
     event_log: &mut EventLog,
 ) -> ParsedSourceFile {
@@ -98,8 +106,8 @@ pub(crate) fn parse_source_file_from_proto(
     for event in proto_events {
         file_event_log.push(event);
     }
-    let document = structural::parse_document_from_groups(groups, &mut file_event_log);
-    let item_ids = top_level_item_ids_from_groups(groups);
+    let document = structural::parse_document_from_groups(&groups, &mut file_event_log);
+    let item_ids = top_level_item_ids_from_groups(&groups);
 
     for event in file_event_log.events() {
         event_log.push(event.clone().with_file_path(path.clone()));
@@ -111,9 +119,11 @@ pub(crate) fn parse_source_file_from_proto(
         document,
         item_ids,
         view_metadata: SourceFileViewMetadata::default(),
+        proto_groups: Some(Arc::new(groups)),
     }
 }
 
+#[cfg(test)]
 pub(crate) fn top_level_item_ids(source: &str) -> Vec<TopLevelItemId> {
     let mut event_log = EventLog::new();
     let groups = {

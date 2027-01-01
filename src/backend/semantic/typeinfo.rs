@@ -13,6 +13,7 @@
 //! matched against the walk's expressions by structural equality.  Both sides
 //! parse the same text with the same parser, so the match is exact.
 use super::*;
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -56,54 +57,71 @@ pub(super) struct Claim {
 /// expression tree in one go against the context in force there.
 pub(super) struct TypeRecorder {
     targets: Vec<Target>,
-    /// Rows of the top-level item currently being walked. Only targets inside it
-    /// are eligible, so a formulation spelled the same way in two items cannot
-    /// claim the other item's line.
-    item: Range<usize>,
+    /// Index slice `[item_start..item_end]` within `targets` covering the
+    /// top-level item currently being walked (computed once per item via binary
+    /// search on `targets`, which is sorted by `row`).
+    item_start: usize,
+    item_end: usize,
     info: DocumentTypeInfo,
 }
 
 impl TypeRecorder {
-    /// Seeds a recorder with every formulation in `source`, located by row.
-    pub(super) fn new(source: &str) -> Self {
+    /// Seeds a recorder with every formulation in `groups`, located by row,
+    /// without re-running `ProtoParser`. Formulations are parsed lazily on
+    /// first claim as either an expression or a declaration.
+    pub(super) fn from_proto_groups(groups: &[ProtoGroup]) -> Self {
+        let targets = collect_targets_from_groups(groups);
+        let len = targets.len();
         Self {
-            targets: collect_targets(source),
-            item: 0..usize::MAX,
+            targets,
+            item_start: 0,
+            item_end: len,
             info: DocumentTypeInfo::new(),
         }
     }
 
     /// Restricts matching to the rows of the top-level item about to be walked.
     pub(super) fn begin_item(&mut self, rows: Range<usize>) {
-        self.item = rows;
+        self.item_start = self.targets.partition_point(|target| target.row < rows.start);
+        self.item_end = self.targets.partition_point(|target| target.row < rows.end);
     }
 
     pub(super) fn claim_expression(&mut self, expression: &Expression) -> Option<Claim> {
-        self.claim(|form| match form {
-            TargetForm::Expression(target) => target.as_ref() == expression,
-            TargetForm::Declaration(_) => false,
-        })
+        let slice = &mut self.targets[self.item_start..self.item_end];
+        let target = slice.iter_mut().find(|target| {
+            !target.matched
+                && target
+                    .parsed_expression()
+                    .is_some_and(|parsed| parsed == expression)
+        })?;
+        target.matched = true;
+        let claim = Claim {
+            row: target.row,
+            text: target.text.clone(),
+        };
+        while self.item_start < self.item_end && self.targets[self.item_start].matched {
+            self.item_start += 1;
+        }
+        Some(claim)
     }
 
     pub(super) fn claim_declaration(&mut self, statement: &DeclarationStatement) -> Option<Claim> {
-        self.claim(|form| match form {
-            TargetForm::Declaration(target) => target.as_ref() == statement,
-            TargetForm::Expression(_) => false,
-        })
-    }
-
-    /// Claims the not-yet-recorded line in the current item whose formulation
-    /// `matches`, if there is one.
-    fn claim(&mut self, matches: impl Fn(&TargetForm) -> bool) -> Option<Claim> {
-        let item = self.item.clone();
-        let target = self.targets.iter_mut().find(|target| {
-            !target.matched && item.contains(&target.row) && target.forms.iter().any(&matches)
+        let slice = &mut self.targets[self.item_start..self.item_end];
+        let target = slice.iter_mut().find(|target| {
+            !target.matched
+                && target
+                    .parsed_declaration()
+                    .is_some_and(|parsed| parsed == statement)
         })?;
         target.matched = true;
-        Some(Claim {
+        let claim = Claim {
             row: target.row,
             text: target.text.clone(),
-        })
+        };
+        while self.item_start < self.item_end && self.targets[self.item_start].matched {
+            self.item_start += 1;
+        }
+        Some(claim)
     }
 
     pub(super) fn record(&mut self, claim: Claim, entries: Vec<TypeEntry>) {
@@ -155,36 +173,46 @@ pub(super) fn format_fact_predicate(fact: &TypeFact) -> String {
 
 // =============================================================================
 
-/// The AST a line's formulation parses to. A line is registered under every
-/// form it parses as, because which one the structural parser chose depends on
-/// the section the formulation appears in.
-enum TargetForm {
-    Expression(Box<Expression>),
-    Declaration(Box<DeclarationStatement>),
-}
-
-/// A line the recorder is looking for.
+/// A line the recorder is looking for, with lazy formulation parsing so each
+/// target is parsed only as the form (`Expression` or `DeclarationStatement`)
+/// actually queried for it.
 struct Target {
     row: usize,
     /// The formulation exactly as written, used as the outermost entry's label
     /// so the popup echoes the author's own spelling rather than a normalized
     /// rendering of it.
     text: String,
-    forms: Vec<TargetForm>,
+    declaration: OnceCell<Option<Box<DeclarationStatement>>>,
+    expression: OnceCell<Option<Box<Expression>>>,
     matched: bool,
 }
 
-/// Every formulation in `source`, parsed on its own and tagged with its row.
-///
-/// Parse failures are dropped silently: a formulation the checker cannot read is
-/// already being reported as a diagnostic, and a line with no target simply has
-/// no type information.
-fn collect_targets(source: &str) -> Vec<Target> {
-    let mut discarded = EventLog::new();
-    let groups = ProtoParser::new(source, &mut discarded).parse();
+impl Target {
+    fn parsed_declaration(&self) -> Option<&DeclarationStatement> {
+        self.declaration
+            .get_or_init(|| {
+                parse_refined_declaration_statement(&self.text)
+                    .ok()
+                    .map(Box::new)
+            })
+            .as_deref()
+    }
 
+    fn parsed_expression(&self) -> Option<&Expression> {
+        self.expression
+            .get_or_init(|| parse_expression(&self.text).ok().map(Box::new))
+            .as_deref()
+    }
+}
+
+/// Every candidate formulation line in `groups`, tagged with its row.
+///
+/// Parse failures are dropped silently during lazy parsing: a formulation the
+/// checker cannot read is already being reported as a diagnostic, and a line
+/// with no target simply has no type information.
+fn collect_targets_from_groups(groups: &[ProtoGroup]) -> Vec<Target> {
     let mut targets = Vec::new();
-    for group in &groups {
+    for group in groups {
         collect_group_targets(group, &mut targets);
     }
     targets.sort_by_key(|target| target.row);
@@ -193,6 +221,19 @@ fn collect_targets(source: &str) -> Vec<Target> {
 
 fn collect_group_targets(group: &ProtoGroup, targets: &mut Vec<Target>) {
     for section in &group.sections {
+        if matches!(
+            section.label.as_str(),
+            "Id" | "Title"
+                | "SectionTitle"
+                | "SubsectionTitle"
+                | "Text"
+                | "Metadata"
+                | "References"
+                | "Documented"
+                | "Proof"
+        ) {
+            continue;
+        }
         if let Some(inline) = section.inline_argument.as_deref() {
             push_target(section.metadata.row, inline, targets);
         }
@@ -210,25 +251,15 @@ fn collect_group_targets(group: &ProtoGroup, targets: &mut Vec<Target>) {
 
 fn push_target(row: usize, text: &str, targets: &mut Vec<Target>) {
     let text = text.trim();
-    if text.is_empty() {
-        return;
-    }
-
-    let mut forms = Vec::new();
-    if let Ok(statement) = parse_refined_declaration_statement(text) {
-        forms.push(TargetForm::Declaration(Box::new(statement)));
-    }
-    if let Ok(expression) = parse_expression(text) {
-        forms.push(TargetForm::Expression(Box::new(expression)));
-    }
-    if forms.is_empty() {
+    if text.is_empty() || text.starts_with('"') {
         return;
     }
 
     targets.push(Target {
         row,
         text: text.to_owned(),
-        forms,
+        declaration: OnceCell::new(),
+        expression: OnceCell::new(),
         matched: false,
     });
 }

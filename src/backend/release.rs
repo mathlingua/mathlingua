@@ -164,8 +164,7 @@ struct RawItem {
 }
 
 fn append_file_items(file: &ParsedSourceFile, raw_items: &mut Vec<RawItem>) {
-    let mut proto_log = EventLog::new();
-    let groups = ProtoParser::new(&file.source, &mut proto_log).parse();
+    let groups = file.proto_groups();
     let line_starts = line_start_offsets(&file.source);
     let line_count = line_starts.len();
     let lines = file.source.split('\n').collect::<Vec<_>>();
@@ -269,6 +268,7 @@ mod tests {
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         }
     }
 

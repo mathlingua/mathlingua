@@ -147,11 +147,10 @@ pub(super) fn validate_document_types(
     event_log: &mut EventLog,
 ) {
     let mut locator = SourceLocator::new(&file.source);
-    // The semantic AST intentionally reduces prose values to `OpenText`. Keep
-    // the proto groups alongside it so every quoted text position (including
-    // nested documentation and proof items) can be checked uniformly.
-    let mut proto_log = EventLog::new();
-    let proto_groups = ProtoParser::new(&file.source, &mut proto_log).parse();
+    // The semantic AST intentionally reduces prose values to `OpenText`. Reuse
+    // the cached proto groups so every quoted text position (including nested
+    // documentation and proof items) can be checked without re-running ProtoParser.
+    let proto_groups = file.proto_groups();
     for (index, item) in file.document.items.iter().enumerate() {
         begin_type_info_item(file, index, registry);
         validate_top_level_item_types(

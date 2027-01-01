@@ -12,7 +12,9 @@ use crate::frontend::formulation::ast::{
 };
 use crate::frontend::formulation::{parse_expression, parse_type_expression};
 use crate::frontend::proto::ast::{Argument, Group, Section};
-use crate::frontend::{ParsedSourceFile, ProtoParser};
+use crate::frontend::ParsedSourceFile;
+#[cfg(test)]
+use crate::frontend::ProtoParser;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -178,10 +180,9 @@ fn check_file_latex(
     seen: &mut HashSet<(PathBuf, usize, usize, String)>,
 ) {
     let locator = SourceLocator::new(&file.source);
-    let mut proto_log = EventLog::new();
-    let proto_groups = ProtoParser::new(&file.source, &mut proto_log).parse();
+    let proto_groups = file.proto_groups();
 
-    for group in &proto_groups {
+    for group in proto_groups.iter() {
         check_group_latex(
             &file.path, group, &locator, registry, filter, event_log, origin, seen,
         );

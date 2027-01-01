@@ -5152,6 +5152,7 @@ mod tests {
             document: doc,
             item_ids: Vec::new(),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         check_documents_collecting_type_info_with_options(&[parsed], &mut log, None, true);
         log.events()

@@ -1,9 +1,7 @@
 use crate::backend::collection::find_collection_root;
 use crate::backend::semantic::{DefinitionSite, find_definition};
 use crate::events::EventLog;
-use crate::frontend::{
-    ParsedSourceFile, SourceFileViewMetadata, parse_document, top_level_item_ids,
-};
+use crate::frontend::{ParsedSourceFile, parse_source_file_from_source};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -127,13 +125,7 @@ pub(crate) fn load_collection_files_cached(
 
 pub(crate) fn parse_in_memory(path: &Path, source: &str) -> ParsedSourceFile {
     let mut event_log = EventLog::new();
-    ParsedSourceFile {
-        path: path.to_path_buf(),
-        source: source.to_string(),
-        document: parse_document(source, &mut event_log),
-        item_ids: top_level_item_ids(source),
-        view_metadata: SourceFileViewMetadata::default(),
-    }
+    parse_source_file_from_source(path.to_path_buf(), source.to_string(), &mut event_log)
 }
 
 fn canonical(path: &Path) -> PathBuf {

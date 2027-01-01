@@ -368,7 +368,8 @@ fn check_documents_collecting_type_infos(
         let recording =
             collect_all || type_info_for.is_some_and(|target| is_same_file(target, &file.path));
         if recording {
-            *registry.recorder.borrow_mut() = Some(TypeRecorder::new(&file.source));
+            let proto_groups = file.proto_groups();
+            *registry.recorder.borrow_mut() = Some(TypeRecorder::from_proto_groups(&proto_groups));
         }
 
         validate_document_types(file, &registry, event_log);
@@ -799,6 +800,7 @@ mod tests {
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         }
     }
 

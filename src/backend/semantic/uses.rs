@@ -99,6 +99,7 @@ mod tests {
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         }
     }
 

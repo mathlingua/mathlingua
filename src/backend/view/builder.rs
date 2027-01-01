@@ -437,17 +437,20 @@ fn build_file_view(
 ) -> Option<FileView> {
     let groups = match cached_groups {
         Some(groups) => groups,
-        None => {
-            let mut proto_log = EventLog::new();
-            let groups = ProtoParser::new(&file.source, &mut proto_log).parse();
-            for event in proto_log.events() {
-                event_log.push(event.clone().with_file_path(file.path.clone()));
+        None => match &file.proto_groups {
+            Some(groups) => (**groups).clone(),
+            None => {
+                let mut proto_log = EventLog::new();
+                let groups = ProtoParser::new(&file.source, &mut proto_log).parse();
+                for event in proto_log.events() {
+                    event_log.push(event.clone().with_file_path(file.path.clone()));
+                }
+                if has_blocking_user_issues(proto_log.events()) {
+                    return None;
+                }
+                groups
             }
-            if has_blocking_user_issues(proto_log.events()) {
-                return None;
-            }
-            groups
-        }
+        },
     };
 
     let group_sources = source_for_groups(&file.source, &groups);
@@ -1637,6 +1640,7 @@ mod tests {
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
 
@@ -1693,6 +1697,7 @@ mod tests {
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -1735,6 +1740,7 @@ specifies: "A directed relationship."
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -1786,6 +1792,7 @@ that:
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -1840,6 +1847,7 @@ Appendix:
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -1881,6 +1889,7 @@ Appendix:
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -1935,6 +1944,7 @@ Id: "11111111-1111-4111-8111-111111111111"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2003,6 +2013,7 @@ Id: "11111111-1111-4111-8111-111111111111"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2050,6 +2061,7 @@ Id: "22222222-2222-4222-8222-222222222222"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2102,6 +2114,7 @@ Appendix:
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2155,6 +2168,7 @@ then: X = X
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2215,6 +2229,7 @@ Id: "22222222-2222-4222-8222-222222222222"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2278,6 +2293,7 @@ Id: "33333333-3333-4333-8333-333333333333"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2346,6 +2362,7 @@ Id: "44444444-4444-4444-8444-444444444444"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2402,6 +2419,7 @@ Second paragraph with $x \in X$."
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2461,6 +2479,7 @@ Second paragraph with $x \in X$."
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2509,6 +2528,7 @@ Id: "11111111-1111-4111-8111-111111111111"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2573,6 +2593,7 @@ Id: "22222222-2222-4222-8222-222222222222"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2624,6 +2645,7 @@ Id: "11111111-1111-4111-8111-111111111111"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2713,6 +2735,7 @@ Id: "32dd9150-8f43-46ee-aa6c-97809fc9ea8d"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2797,6 +2820,7 @@ Id: "32dd9150-8f43-46ee-aa6c-97809fc9ea8d"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -2883,6 +2907,7 @@ Id: "33333333-3333-4333-8333-333333333333"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
@@ -3084,6 +3109,7 @@ Id: "77777777-7777-4777-8777-777777777777"
             document,
             item_ids: top_level_item_ids(source),
             view_metadata: SourceFileViewMetadata::default(),
+            proto_groups: None,
         };
         let mut event_log = EventLog::new();
         let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)

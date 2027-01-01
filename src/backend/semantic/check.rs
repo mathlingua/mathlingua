@@ -310,6 +310,7 @@ fn check_documents_collecting_type_infos(
     collect_all: bool,
     allow_missing_ids: bool,
 ) -> CollectionTypeInfo {
+    let t_start = std::time::Instant::now();
     validate_top_level_item_ids(files, event_log, allow_missing_ids);
     validate_top_level_writing_count(files, event_log);
     validate_documented_mapping_writing(files, event_log);
@@ -322,10 +323,12 @@ fn check_documents_collecting_type_infos(
     registry.justification_cycles = compute_justification_cycles(&registry);
     collect_numeric_specifications(files, &mut registry, event_log);
     collect_and_validate_properties(files, &mut registry, event_log);
+    let t_phase1 = std::time::Instant::now();
 
     for file in files {
         validate_document_references(file, &registry, event_log);
     }
+    let t_refs = std::time::Instant::now();
 
     let mut type_info = CollectionTypeInfo::new();
     for file in files {
@@ -341,6 +344,16 @@ fn check_documents_collecting_type_infos(
             type_info.insert(file.path.clone(), recorder.finish());
         }
     }
+    let t_types = std::time::Instant::now();
+    event_log.system_debug(
+        Some(ORIGIN),
+        format!(
+            "Semantic timing: phase1={:.1}ms refs={:.1}ms types={:.1}ms",
+            (t_phase1 - t_start).as_secs_f64() * 1000.0,
+            (t_refs - t_phase1).as_secs_f64() * 1000.0,
+            (t_types - t_refs).as_secs_f64() * 1000.0,
+        ),
+    );
     type_info
 }
 

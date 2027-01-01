@@ -307,19 +307,23 @@ fn check_in_collecting_type_info(
         format!("Checking {} explicit path(s)", paths.len()),
     );
 
+    let t_start = std::time::Instant::now();
     let mut collection = if allow_missing_ids {
         SourceCollection::load_allowing_missing_ids(cwd, event_log, ORIGIN)
     } else {
         SourceCollection::load(cwd, event_log, ORIGIN)
     };
+    let t_loaded = std::time::Instant::now();
     let diagnostic_filter = collection.diagnostic_filter(cwd, paths, event_log, ORIGIN);
     let files_checked = diagnostic_filter.selected_file_count(&collection);
 
     let type_info =
         collection.run_check_passes_filtered(event_log, ORIGIN, &diagnostic_filter, type_info_for);
+    let t_checked = std::time::Instant::now();
 
     let all_parsed: Vec<_> = collection.all_parsed_files().cloned().collect();
     let render_registry = crate::backend::view::build_render_registry(&all_parsed);
+    let t_registry = std::time::Instant::now();
 
     if !has_blocking_user_issues_since(event_log, starting_event_count) {
         crate::backend::view::check_collection_latex(
@@ -330,6 +334,18 @@ fn check_in_collecting_type_info(
             ORIGIN,
         );
     }
+    let t_latex = std::time::Instant::now();
+    event_log.system_debug(
+        Some(ORIGIN),
+        format!(
+            "Timing: load={:.1}ms check={:.1}ms render_registry={:.1}ms latex={:.1}ms total={:.1}ms",
+            (t_loaded - t_start).as_secs_f64() * 1000.0,
+            (t_checked - t_loaded).as_secs_f64() * 1000.0,
+            (t_registry - t_checked).as_secs_f64() * 1000.0,
+            (t_latex - t_registry).as_secs_f64() * 1000.0,
+            (t_latex - t_start).as_secs_f64() * 1000.0,
+        ),
+    );
 
     let has_new_blocking_user_issues =
         has_blocking_user_issues_since(event_log, starting_event_count);

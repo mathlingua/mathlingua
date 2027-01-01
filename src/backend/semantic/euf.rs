@@ -37,11 +37,16 @@ pub(super) struct EufStore {
     intern_map: HashMap<Term, TermId>,
     key_to_id: HashMap<String, TermId>,
     sig_table: HashMap<(String, Vec<TermId>), TermId>,
+    has_merges: bool,
 }
 
 impl EufStore {
     pub(super) fn is_empty(&self) -> bool {
         self.nodes.is_empty()
+    }
+
+    pub(super) fn has_merges(&self) -> bool {
+        self.has_merges
     }
 
     pub(super) fn find_const(&self, mut id: TermId) -> TermId {
@@ -400,6 +405,7 @@ impl EufStore {
                 continue;
             }
             changed = true;
+            self.has_merges = true;
 
             // Choose canonical root deterministically: prefer shorter key, then lexicographical.
             let (winner, loser) = if (self.nodes[r1].key.len(), &self.nodes[r1].key)
@@ -667,6 +673,9 @@ impl EufStore {
     /// Returns the canonical representative key for `key`'s equivalence class
     /// if `key` is interned in this EUF store.
     pub(super) fn canonical_representative_key(&self, key: &str) -> Option<String> {
+        if !self.has_merges {
+            return None;
+        }
         let root = self.lookup_key_root(key)?;
         self.nodes.get(root).map(|n| n.key.clone())
     }
@@ -932,16 +941,35 @@ impl EufStore {
         if l == r {
             return true;
         }
-        if let (Some(&a), Some(&b)) = (self.key_to_id.get(l), self.key_to_id.get(r))
+        let l_id = self.key_to_id.get(l).copied();
+        let r_id = self.key_to_id.get(r).copied();
+        if let (Some(a), Some(b)) = (l_id, r_id)
             && self.find_const(a) == self.find_const(b)
         {
             return true;
         }
-        if self.is_empty()
+        let l_atomic = is_simple_atomic_key(l);
+        let r_atomic = is_simple_atomic_key(r);
+        if l_atomic && r_atomic {
+            // Both sides are simple atomic keys whose `key_to_id` equivalence
+            // was already checked above; parsing cannot discover any other link.
+            return false;
+        }
+        if l_atomic && l_id.is_none() && !r.starts_with('(') && !r.contains("[:") {
+            return false;
+        }
+        if r_atomic && r_id.is_none() && !l.starts_with('(') && !l.contains("[:") {
+            return false;
+        }
+        if !self.has_merges
             && !l.contains('{')
             && !l.contains("=>")
+            && !l.contains('(')
+            && !l.contains("[:")
             && !r.contains('{')
             && !r.contains("=>")
+            && !r.contains('(')
+            && !r.contains("[:")
         {
             return false;
         }
@@ -966,7 +994,7 @@ impl EufStore {
     /// including `key` itself).
     pub(super) fn equivalent_keys(&self, key: &str) -> Vec<String> {
         let trimmed = key.trim();
-        if self.is_empty() {
+        if !self.has_merges {
             return vec![trimmed.to_owned()];
         }
         let Some(root) = self.lookup_key_root(trimmed) else {

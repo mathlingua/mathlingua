@@ -291,6 +291,9 @@ pub(super) struct TypeContext {
     /// The same equivalence edges as `substitutions`, indexed once so the very
     /// frequent normalization path does not rebuild this map for every key.
     substitution_map: HashMap<String, String>,
+    /// True when `substitution_map` contains any key that is not a simple
+    /// `[A-Za-z0-9_]+` identifier (e.g. a member path `a.b` or compound expr).
+    has_compound_subst_keys: bool,
     collection_literals: HashMap<String, SetExpression>,
     symbols: HashSet<String>,
     defined_symbols: HashSet<String>,
@@ -355,11 +358,43 @@ impl TypeContext {
 
     fn add_substitution(&mut self, left: String, right: String) {
         self.euf.merge_keys(&left, &right);
-        let representative = std::cmp::min(&left, &right).clone();
-        self.substitution_map
-            .insert(left.clone(), representative.clone());
-        self.substitution_map.insert(right.clone(), representative);
+        if left != right && !left.is_empty() && !right.is_empty() {
+            // Preserve lexicographical representative choice unless that
+            // orientation would map a term to an expression containing itself
+            // (e.g. `x = \foo{x}` or `b = a + b`), in which case orient toward
+            // the shorter side so `normalize_key` cannot expand exponentially.
+            let (mut representative, mut other) = if left <= right {
+                (left.clone(), right.clone())
+            } else {
+                (right.clone(), left.clone())
+            };
+            if key_mentions_name(&representative, &other) {
+                std::mem::swap(&mut representative, &mut other);
+            }
+            if !key_mentions_name(&representative, &other)
+                && !self.substitution_creates_cycle(&other, &representative)
+            {
+                if !is_simple_ident_key(&other) {
+                    self.has_compound_subst_keys = true;
+                }
+                self.substitution_map.insert(other, representative);
+            }
+        }
         self.substitutions.push((left, right));
+    }
+
+    fn substitution_creates_cycle(&self, from: &str, to: &str) -> bool {
+        let mut current = to;
+        for _ in 0..self.substitution_map.len().saturating_add(1) {
+            if current == from || key_mentions_name(current, from) {
+                return true;
+            }
+            match self.substitution_map.get(current) {
+                Some(next) => current = next.as_str(),
+                None => return false,
+            }
+        }
+        true
     }
 
     /// Assumes a generalized `PropFact`, updating EUF and propositional unit
@@ -665,6 +700,9 @@ impl TypeContext {
     }
 
     pub(super) fn normalize_fact(&self, fact: &TypeFact) -> TypeFact {
+        if self.substitution_map.is_empty() && !fact_contains_value_for(fact) {
+            return fact.clone();
+        }
         match fact {
             TypeFact::Is {
                 subject,
@@ -746,15 +784,33 @@ impl TypeContext {
     }
 
     pub(super) fn normalize_key(&self, key: &str) -> String {
-        let mut result = self.reduce_value_for_in_key(key);
+        if self.substitution_map.is_empty() {
+            if !key.contains("\\\\value:for{") {
+                return key.to_owned();
+            }
+            return self.reduce_value_for_in_key(key);
+        }
+        let mut result = if key.contains("\\\\value:for{") {
+            self.reduce_value_for_in_key(key)
+        } else {
+            key.to_owned()
+        };
         let max_steps = self
             .substitutions
             .len()
             .saturating_add(self.symbol_targets.len())
             .saturating_add(2);
         for _ in 0..max_steps {
-            let substituted = substitute_key(&result, &self.substitution_map);
-            let next = self.reduce_value_for_in_key(&substituted);
+            let Some(substituted) =
+                substitute_key_if_changed(&result, &self.substitution_map, self.has_compound_subst_keys)
+            else {
+                break;
+            };
+            let next = if substituted.contains("\\\\value:for{") {
+                self.reduce_value_for_in_key(&substituted)
+            } else {
+                substituted
+            };
             if next == result {
                 break;
             }
@@ -28659,6 +28715,7 @@ fn command_requirement_facts(
     let mut requirement_context = TypeContext {
         substitutions: context.substitutions.clone(),
         substitution_map: context.substitution_map.clone(),
+        has_compound_subst_keys: context.has_compound_subst_keys,
         ..TypeContext::default()
     };
     for (left, right) in &info.substitutions {
@@ -30774,34 +30831,146 @@ fn substitute_function_type_spec(
     }
 }
 
+fn is_simple_ident_key(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn fact_contains_value_for(fact: &TypeFact) -> bool {
+    const PREFIX: &str = "\\\\value:for{";
+    match fact {
+        TypeFact::Is { subject, ty, .. } => subject.contains(PREFIX) || ty.contains(PREFIX),
+        TypeFact::Spec {
+            subject, target, ..
+        } => subject.contains(PREFIX) || target.contains(PREFIX),
+        TypeFact::InfixSpec {
+            subject,
+            args,
+            target,
+            ..
+        } => {
+            subject.contains(PREFIX)
+                || target.contains(PREFIX)
+                || args.iter().any(|arg| arg.contains(PREFIX))
+        }
+        TypeFact::RefinedIs {
+            subject,
+            ty,
+            base_ty,
+            ..
+        } => subject.contains(PREFIX) || ty.contains(PREFIX) || base_ty.contains(PREFIX),
+        TypeFact::MemberOf {
+            subject,
+            collection,
+        } => subject.contains(PREFIX) || collection.contains(PREFIX),
+        TypeFact::FunctionType {
+            subject,
+            inputs,
+            output,
+            ..
+        } => {
+            let spec_has = |spec: &FunctionTypeFactSpec| match spec {
+                FunctionTypeFactSpec::Is { ty, .. } => ty.contains(PREFIX),
+                FunctionTypeFactSpec::Spec { target, .. } => target.contains(PREFIX),
+            };
+            subject.contains(PREFIX) || spec_has(output) || inputs.iter().any(spec_has)
+        }
+    }
+}
+
 fn substitute_key(key: &str, substitutions: &HashMap<String, String>) -> String {
     if substitutions.is_empty() {
         return key.to_owned();
     }
+    let has_compound = substitutions.keys().any(|name| !is_simple_ident_key(name));
+    substitute_key_if_changed(key, substitutions, has_compound).unwrap_or_else(|| key.to_owned())
+}
 
-    // Find token-aligned occurrences with the standard library's optimized
-    // substring search. The former character-by-character loop tested every
-    // substitution at every byte position, making normalization quadratic in
-    // `key length × substitution count` on large typing contexts.
-    let mut replacements: Vec<Option<(usize, &str)>> = vec![None; key.len()];
+/// Applies token-aligned substitutions to `key`, returning `None` when no
+/// substitution actually changed `key` (zero allocations on no-op).
+fn substitute_key_if_changed(
+    key: &str,
+    substitutions: &HashMap<String, String>,
+    has_compound_keys: bool,
+) -> Option<String> {
+    if substitutions.is_empty() || key.is_empty() {
+        return None;
+    }
+
+    if !has_compound_keys {
+        // Fast single-pass linear token scan: every substitution key is a maximal
+        // `[A-Za-z0-9_]+` token, so each token needs only one HashMap lookup and
+        // zero `StrSearcher` / `Vec` allocations.
+        let bytes = key.as_bytes();
+        let len = bytes.len();
+        let mut result: Option<String> = None;
+        let mut copied_up_to = 0usize;
+        let mut i = 0usize;
+        while i < len {
+            if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
+                let start = i;
+                i += 1;
+                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let blocked_before = start > 0
+                    && (bytes[start - 1] == b'\\'
+                        || (bytes[start - 1] == b'.'
+                            && !(start >= 3 && &bytes[start - 3..start] == b"...")));
+                if !blocked_before {
+                    let token = &key[start..i];
+                    if let Some(value) = substitutions.get(token)
+                        && value.as_str() != token
+                    {
+                        let out = result.get_or_insert_with(|| String::with_capacity(len));
+                        out.push_str(&key[copied_up_to..start]);
+                        out.push_str(value);
+                        copied_up_to = i;
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
+        if let Some(mut out) = result {
+            out.push_str(&key[copied_up_to..]);
+            return Some(out);
+        }
+        return None;
+    }
+
+    // Compound-key fallback (handles member paths like `a.b` or expressions):
+    // lazily allocate the replacement table only if a match is found.
+    // Keep identity entries (`name == value`) in the table because a longer
+    // compound identity entry (e.g. `x[1...n] -> x[1...n]`) intentionally
+    // shadows a shorter prefix substitution (e.g. `x -> (x[1...n])`).
+    let mut replacements: Option<Vec<Option<(usize, &str)>>> = None;
     for (name, value) in substitutions {
-        if name.is_empty() {
+        if name.is_empty() || name.len() > key.len() {
             continue;
         }
-        for (index, _) in key.match_indices(name) {
-            if is_name_boundary(key, index, false)
-                && is_name_boundary(key, index + name.len(), true)
-                && replacements[index].is_none_or(|(length, _)| name.len() > length)
+        for (index, _) in key.match_indices(name.as_str()) {
+            if is_name_boundary(key, index, false) && is_name_boundary(key, index + name.len(), true)
             {
-                replacements[index] = Some((name.len(), value));
+                let table = replacements.get_or_insert_with(|| vec![None; key.len()]);
+                if table[index].is_none_or(|(length, _)| name.len() > length) {
+                    table[index] = Some((name.len(), value.as_str()));
+                }
             }
         }
     }
 
+    let replacements = replacements?;
     let mut result = String::with_capacity(key.len());
+    let mut changed = false;
     let mut index = 0;
     while index < key.len() {
         if let Some((len, value)) = replacements[index] {
+            if value != &key[index..index + len] {
+                changed = true;
+            }
             result.push_str(value);
             index += len;
             continue;
@@ -30812,7 +30981,7 @@ fn substitute_key(key: &str, substitutions: &HashMap<String, String>) -> String 
         result.push(ch);
         index += ch.len_utf8();
     }
-    result
+    changed.then_some(result)
 }
 
 fn key_mentions_name(key: &str, name: &str) -> bool {
@@ -34351,6 +34520,18 @@ mod normalization_tests {
         context.add_substitution("y".to_string(), "x".to_string());
 
         assert_eq!(context.normalize_key("f(z, y)"), "f(x, x)");
+    }
+
+    #[test]
+    fn self_referential_substitution_orients_shorter_without_expanding() {
+        let mut context = TypeContext::default();
+        context.add_substitution("x".to_string(), "\\foo{x}".to_string());
+        context.add_substitution("b".to_string(), "a + b".to_string());
+
+        assert_eq!(context.normalize_key("x"), "x");
+        assert_eq!(context.normalize_key("\\foo{x}"), "x");
+        assert_eq!(context.normalize_key("b"), "b");
+        assert_eq!(context.normalize_key("a + b"), "b");
     }
 
     #[test]

@@ -364,7 +364,7 @@ pub(super) fn type_facts_euf_equal(a: &TypeFact, b: &TypeFact, euf: &EufStore) -
     if a == b {
         return true;
     }
-    if euf.is_empty() {
+    if !euf.has_merges() {
         return false;
     }
     match (a, b) {

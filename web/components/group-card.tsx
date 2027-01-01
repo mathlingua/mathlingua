@@ -151,6 +151,7 @@ export function GroupCard({
                         target="_blank"
                       >
                         <MarkdownInline text={resourceCard.title} />
+                        <ExternalLinkIcon />
                       </a>
                     ) : (
                       <MarkdownInline text={resourceCard.title} />
@@ -350,11 +351,11 @@ export function GroupCard({
                 onClick={() => setShowProof((value) => !value)}
                 type="button"
               >
+                <span className={styles.proofAccordionTitle}>Proof</span>
                 <span
                   aria-hidden="true"
                   className={styles.proofAccordionChevron}
                 />
-                <span className={styles.proofAccordionTitle}>Proof</span>
               </button>
               {showProof && proofSource ? (
                 <button
@@ -451,6 +452,21 @@ export function GroupCard({
         )
       ) : null}
     </section>
+  );
+}
+
+function ExternalLinkIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      className={styles.externalLinkIcon}
+      focusable="false"
+      viewBox="0 0 24 24"
+    >
+      <path d="M14 5h5v5" />
+      <path d="M10 14 19 5" />
+      <path d="M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4" />
+    </svg>
   );
 }
 

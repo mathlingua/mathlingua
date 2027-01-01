@@ -248,7 +248,16 @@ export function InlineReferenceDisplay({
             target="_blank"
             title={safeHref}
           >
-            ↗
+            <svg
+              aria-hidden="true"
+              className={styles.referenceExternalIcon}
+              focusable="false"
+              viewBox="0 0 24 24"
+            >
+              <path d="M14 5h5v5" />
+              <path d="M10 14 19 5" />
+              <path d="M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4" />
+            </svg>
           </a>
         ) : null}
       </span>

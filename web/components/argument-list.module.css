@@ -111,21 +111,16 @@
   font-size: calc(1rem * var(--viewer-font-scale, 1));
   line-height: var(--viewer-spacing-formulation-line-height, 1.35);
   text-align: left;
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 0.15em;
+  text-decoration: none;
   cursor: pointer;
   transition:
     background-color 120ms ease,
-    color 120ms ease,
-    text-decoration-color 120ms ease;
+    color 120ms ease;
 }
 
 .referenceButton:hover {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
-  text-decoration-color: currentColor;
 }
 
 .referenceButton:focus-visible {
@@ -135,15 +130,25 @@
 
 .referenceExternalLink {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
   color: var(--muted);
-  font-size: calc(0.86rem * var(--viewer-font-scale, 1));
-  line-height: 1;
   text-decoration: none;
-  padding: 0.08rem 0.2rem;
+  padding: 0.12rem;
   border-radius: var(--radius-inline-ref);
   transition:
     background-color 120ms ease,
     color 120ms ease;
+}
+
+.referenceExternalIcon {
+  width: 0.85em;
+  height: 0.85em;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.85;
 }
 
 .referenceExternalLink:hover {
@@ -160,8 +165,12 @@
 }
 
 .referenceLink {
-  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
-  text-underline-offset: 0.14em;
+  text-decoration: none;
+  transition: color 120ms ease;
+}
+
+.referenceLink:hover {
+  color: var(--accent);
 }
 
 .nestedGroup {

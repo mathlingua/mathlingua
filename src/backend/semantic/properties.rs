@@ -1285,7 +1285,7 @@ fn resolve_skeleton_binary_op(
         _ => None,
     };
     let disamb_key = DisambiguationKey::BinaryOperator(op_sym.to_owned());
-    for rule in &registry.disambiguations {
+    for rule in registry.disambiguations_for(&disamb_key) {
         if rule.key != disamb_key {
             continue;
         }
@@ -3010,7 +3010,7 @@ pub(super) fn resolve_binary_op_key_in_context(
     let disamb_key = DisambiguationKey::BinaryOperator(op_sym.to_owned());
     let l_key = effective_key_for_expression(left, context, registry);
     let r_key = effective_key_for_expression(right, context, registry);
-    for rule in &registry.disambiguations {
+    for rule in registry.disambiguations_for(&disamb_key) {
         if rule.key != disamb_key {
             continue;
         }
@@ -3040,7 +3040,7 @@ pub(super) fn resolve_binary_op_key_in_context(
     }
 
     // 4. Check `Enables:` / `Requires:` provided symbol capabilities on operand types.
-    for rule in &registry.provided_symbols {
+    for rule in registry.provided_symbols_for(&disamb_key) {
         if rule.key != disamb_key {
             continue;
         }
@@ -3239,32 +3239,28 @@ fn expand_supertype_signatures(
             continue;
         }
         visited.push(sig.clone());
-        for ext in &registry.extension_rules {
-            if ext.subtype_signature == sig {
-                if let TypeFact::Is {
-                    signature: parent, ..
-                } = &ext.target
-                {
-                    if !visited.contains(parent) {
-                        queue.push_back(parent.clone());
-                    }
+        for ext in registry.extension_rules_for(&sig) {
+            if let TypeFact::Is {
+                signature: parent, ..
+            } = &ext.target
+            {
+                if !visited.contains(parent) {
+                    queue.push_back(parent.clone());
                 }
             }
         }
-        for rext in &registry.refinement_extension_rules {
-            if rext.subtype_signature == sig {
-                if let RefinementExtensionTarget::Fact(TypeFact::RefinedIs {
-                    signature: parent,
-                    base_signature,
-                    ..
-                }) = &rext.target
-                {
-                    if !visited.contains(parent) {
-                        queue.push_back(parent.clone());
-                    }
-                    if !visited.contains(base_signature) {
-                        queue.push_back(base_signature.clone());
-                    }
+        for rext in registry.refinement_extension_rules_for_subtype(&sig) {
+            if let RefinementExtensionTarget::Fact(TypeFact::RefinedIs {
+                signature: parent,
+                base_signature,
+                ..
+            }) = &rext.target
+            {
+                if !visited.contains(parent) {
+                    queue.push_back(parent.clone());
+                }
+                if !visited.contains(base_signature) {
+                    queue.push_back(base_signature.clone());
                 }
             }
         }

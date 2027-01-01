@@ -309,10 +309,7 @@ pub(super) fn ancestor_type_signatures(
             queue.push_back(head.to_owned());
         }
 
-        for rule in &registry.extension_rules {
-            if rule.subtype_signature != current {
-                continue;
-            }
+        for rule in registry.extension_rules_for(&current) {
             let parent = match &rule.target {
                 TypeFact::Is { signature, .. } => Some(signature.as_str()),
                 TypeFact::RefinedIs { base_signature, .. } => Some(base_signature.as_str()),

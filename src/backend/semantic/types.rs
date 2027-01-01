@@ -332,7 +332,7 @@ pub(super) enum RefinementExtensionTarget {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum DisambiguationKey {
     BinaryOperator(String),
     Function { name: String, arity: usize },
@@ -450,12 +450,22 @@ pub(super) struct SignatureRegistry {
     pub(super) equivalence_classes: Vec<EquivalenceClass>,
     pub(super) type_infos: HashMap<String, DefinitionTypeInfo>,
     pub(super) spec_rules: Vec<SpecOperatorRule>,
+    pub(super) spec_rules_by_operator: HashMap<String, Vec<usize>>,
     pub(super) extension_rules: Vec<TypeExtensionRule>,
+    pub(super) extension_rules_by_subtype: HashMap<String, Vec<usize>>,
     pub(super) refinement_extension_rules: Vec<RefinementExtensionRule>,
+    pub(super) refinement_extension_rules_by_subtype: HashMap<String, Vec<usize>>,
+    pub(super) refinement_extension_rules_by_prefix: HashMap<Vec<String>, Vec<usize>>,
     pub(super) disambiguations: Vec<DisambiguationRule>,
+    pub(super) disambiguations_by_key: HashMap<DisambiguationKey, Vec<usize>>,
     pub(super) provided_symbols: Vec<ProvidedSymbolRule>,
+    pub(super) provided_symbols_by_key: HashMap<DisambiguationKey, Vec<usize>>,
+    pub(super) callable_owner_provided_symbols: Vec<usize>,
     pub(super) cast_as_rules: Vec<CastAsRule>,
+    pub(super) cast_as_rules_by_owner: HashMap<String, Vec<usize>>,
     pub(super) view_rules: Vec<ViewRule>,
+    pub(super) canonical_view_indices: Vec<usize>,
+    pub(super) view_rules_by_signature: HashMap<String, usize>,
     /// Propositional connective / short-circuit flow derived directly from each
     /// `States:` item's `that:` block (zero hardcoded operator names — Q3.2).
     pub(super) states_connectives: HashMap<String, StatesConnective>,
@@ -486,6 +496,182 @@ pub(super) struct SignatureRegistry {
     /// recorder off it keeps the walk's signatures unchanged; an ordinary check
     /// leaves it `None` and pays a null check per expression.
     pub(super) recorder: RefCell<Option<TypeRecorder>>,
+}
+
+impl SignatureRegistry {
+    pub(super) fn push_spec_rule(&mut self, rule: SpecOperatorRule) {
+        let idx = self.spec_rules.len();
+        self.spec_rules_by_operator
+            .entry(rule.operator.clone())
+            .or_default()
+            .push(idx);
+        self.spec_rules.push(rule);
+    }
+
+    pub(super) fn spec_rules_for(&self, operator: &str) -> impl Iterator<Item = &SpecOperatorRule> {
+        self.spec_rules_by_operator
+            .get(operator)
+            .into_iter()
+            .flat_map(|indices| indices.iter().map(|&idx| &self.spec_rules[idx]))
+    }
+
+    pub(super) fn push_extension_rule(&mut self, rule: TypeExtensionRule) {
+        let idx = self.extension_rules.len();
+        self.extension_rules_by_subtype
+            .entry(rule.subtype_signature.clone())
+            .or_default()
+            .push(idx);
+        self.extension_rules.push(rule);
+    }
+
+    pub(super) fn extension_rules_for(
+        &self,
+        subtype: &str,
+    ) -> impl Iterator<Item = &TypeExtensionRule> {
+        self.extension_rules_by_subtype
+            .get(subtype)
+            .into_iter()
+            .flat_map(|indices| indices.iter().map(|&idx| &self.extension_rules[idx]))
+    }
+
+    pub(super) fn push_refinement_extension_rule(&mut self, rule: RefinementExtensionRule) {
+        let idx = self.refinement_extension_rules.len();
+        self.refinement_extension_rules_by_subtype
+            .entry(rule.subtype_signature.clone())
+            .or_default()
+            .push(idx);
+        if let Some(segments) = split_refined_key(&rule.subtype_signature)
+            && segments.len() >= 2
+        {
+            let prefix = segments[..segments.len() - 1].to_vec();
+            self.refinement_extension_rules_by_prefix
+                .entry(prefix)
+                .or_default()
+                .push(idx);
+        }
+        self.refinement_extension_rules.push(rule);
+    }
+
+    pub(super) fn refinement_extension_rules_for_subtype(
+        &self,
+        subtype: &str,
+    ) -> impl Iterator<Item = &RefinementExtensionRule> {
+        self.refinement_extension_rules_by_subtype
+            .get(subtype)
+            .into_iter()
+            .flat_map(|indices| {
+                indices
+                    .iter()
+                    .map(|&idx| &self.refinement_extension_rules[idx])
+            })
+    }
+
+    pub(super) fn push_disambiguation(&mut self, rule: DisambiguationRule) {
+        let idx = self.disambiguations.len();
+        let keys = std::iter::once(rule.key.clone())
+            .chain(equivalent_disambiguation_keys(&rule.key));
+        for key in keys {
+            let entry = self.disambiguations_by_key.entry(key).or_default();
+            if !entry.contains(&idx) {
+                entry.push(idx);
+            }
+        }
+        self.disambiguations.push(rule);
+    }
+
+    pub(super) fn first_disambiguation_for(
+        &self,
+        key: &DisambiguationKey,
+    ) -> Option<&DisambiguationRule> {
+        self.disambiguations_by_key
+            .get(key)
+            .and_then(|indices| indices.first())
+            .map(|&idx| &self.disambiguations[idx])
+    }
+
+    pub(super) fn has_disambiguation_key(&self, key: &DisambiguationKey) -> bool {
+        self.disambiguations_by_key
+            .get(key)
+            .is_some_and(|indices| !indices.is_empty())
+    }
+
+    pub(super) fn disambiguations_for(
+        &self,
+        key: &DisambiguationKey,
+    ) -> impl Iterator<Item = &DisambiguationRule> {
+        self.disambiguations_by_key
+            .get(key)
+            .into_iter()
+            .flat_map(|indices| indices.iter().map(|&idx| &self.disambiguations[idx]))
+    }
+
+    pub(super) fn push_provided_symbol(&mut self, rule: ProvidedSymbolRule) {
+        let idx = self.provided_symbols.len();
+        if matches!(
+            &rule.key,
+            DisambiguationKey::Function { name, .. } if name == &rule.owner_subject
+        ) {
+            self.callable_owner_provided_symbols.push(idx);
+        }
+        let keys = std::iter::once(rule.key.clone())
+            .chain(equivalent_disambiguation_keys(&rule.key));
+        for key in keys {
+            let entry = self.provided_symbols_by_key.entry(key).or_default();
+            if !entry.contains(&idx) {
+                entry.push(idx);
+            }
+        }
+        self.provided_symbols.push(rule);
+    }
+
+    pub(super) fn provided_symbols_for(
+        &self,
+        key: &DisambiguationKey,
+    ) -> impl Iterator<Item = &ProvidedSymbolRule> {
+        self.provided_symbols_by_key
+            .get(key)
+            .into_iter()
+            .flat_map(|indices| indices.iter().map(|&idx| &self.provided_symbols[idx]))
+    }
+
+    pub(super) fn push_cast_as_rule(&mut self, rule: CastAsRule) {
+        let idx = self.cast_as_rules.len();
+        self.cast_as_rules_by_owner
+            .entry(rule.owner_signature.clone())
+            .or_default()
+            .push(idx);
+        self.cast_as_rules.push(rule);
+    }
+
+    pub(super) fn cast_as_rules_for(&self, owner: &str) -> impl Iterator<Item = &CastAsRule> {
+        self.cast_as_rules_by_owner
+            .get(owner)
+            .into_iter()
+            .flat_map(|indices| indices.iter().map(|&idx| &self.cast_as_rules[idx]))
+    }
+
+    pub(super) fn push_view_rule(&mut self, rule: ViewRule) {
+        let idx = self.view_rules.len();
+        if rule.canonical {
+            self.canonical_view_indices.push(idx);
+        }
+        self.view_rules_by_signature
+            .entry(rule.signature.clone())
+            .or_insert(idx);
+        self.view_rules.push(rule);
+    }
+
+    pub(super) fn canonical_view_rules(&self) -> impl Iterator<Item = &ViewRule> {
+        self.canonical_view_indices
+            .iter()
+            .map(|&idx| &self.view_rules[idx])
+    }
+
+    pub(super) fn view_rule_by_signature(&self, signature: &str) -> Option<&ViewRule> {
+        self.view_rules_by_signature
+            .get(signature)
+            .map(|&idx| &self.view_rules[idx])
+    }
 }
 
 /// A `Defines:` marked `abstractly:`, together with what a realization owes it.

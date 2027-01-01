@@ -91,7 +91,7 @@ pub(super) fn collect_document_definitions(
                     ),
                 );
             } else {
-                registry.disambiguations.push(rule);
+                registry.push_disambiguation(rule);
             }
             continue;
         }

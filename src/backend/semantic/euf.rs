@@ -37,7 +37,7 @@ pub(super) struct EufStore {
     intern_map: HashMap<Term, TermId>,
     key_to_id: HashMap<String, TermId>,
     sig_table: HashMap<(String, Vec<TermId>), TermId>,
-    has_merges: bool,
+    merge_count: u64,
 }
 
 impl EufStore {
@@ -46,7 +46,11 @@ impl EufStore {
     }
 
     pub(super) fn has_merges(&self) -> bool {
-        self.has_merges
+        self.merge_count > 0
+    }
+
+    pub(super) fn merge_count(&self) -> u64 {
+        self.merge_count
     }
 
     pub(super) fn find_const(&self, mut id: TermId) -> TermId {
@@ -405,7 +409,7 @@ impl EufStore {
                 continue;
             }
             changed = true;
-            self.has_merges = true;
+            self.merge_count = self.merge_count.wrapping_add(1);
 
             // Choose canonical root deterministically: prefer shorter key, then lexicographical.
             let (winner, loser) = if (self.nodes[r1].key.len(), &self.nodes[r1].key)
@@ -673,7 +677,7 @@ impl EufStore {
     /// Returns the canonical representative key for `key`'s equivalence class
     /// if `key` is interned in this EUF store.
     pub(super) fn canonical_representative_key(&self, key: &str) -> Option<String> {
-        if !self.has_merges {
+        if !self.has_merges() {
             return None;
         }
         let root = self.lookup_key_root(key)?;
@@ -961,7 +965,7 @@ impl EufStore {
         if r_atomic && r_id.is_none() && !l.starts_with('(') && !l.contains("[:") {
             return false;
         }
-        if !self.has_merges
+        if !self.has_merges()
             && !l.contains('{')
             && !l.contains("=>")
             && !l.contains('(')
@@ -994,7 +998,7 @@ impl EufStore {
     /// including `key` itself).
     pub(super) fn equivalent_keys(&self, key: &str) -> Vec<String> {
         let trimmed = key.trim();
-        if !self.has_merges {
+        if !self.has_merges() {
             return vec![trimmed.to_owned()];
         }
         let Some(root) = self.lookup_key_root(trimmed) else {

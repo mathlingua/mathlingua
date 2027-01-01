@@ -280,9 +280,29 @@ struct ImplicitRefinedInfixSpecResolution {
     refined_type_fact: TypeFact,
 }
 
+#[derive(Default)]
+struct ProveCache {
+    epoch: (u64, u64, usize),
+    prove_fact: HashMap<(TypeFact, bool, bool), bool>,
+    has_type_sig: HashMap<(String, String, bool), bool>,
+}
+
+impl Clone for ProveCache {
+    fn clone(&self) -> Self {
+        // Intentionally start empty on clone so `TypeContext::clone()` stays O(1).
+        Self::default()
+    }
+}
+
 #[derive(Clone, Default)]
 pub(super) struct TypeContext {
     facts: Vec<TypeFact>,
+    /// Monotonic counter bumped whenever context facts, substitutions, symbols,
+    /// literals, aliases, or active disambiguations change; invalidates `prove_cache`.
+    fact_epoch: u64,
+    /// Per-context memoization cache for top-level `prove_fact_with_options` and
+    /// `has_type_signature_with_options` queries.
+    prove_cache: std::cell::RefCell<ProveCache>,
     /// Stage 3 generalized alpha-equivalent propositional fact store.
     pub(super) prop_facts: FactStore,
     /// Stage 3 EUF equality congruence-closure store.
@@ -347,6 +367,7 @@ impl TypeContext {
     }
 
     fn add_fact(&mut self, fact: TypeFact) {
+        self.fact_epoch = self.fact_epoch.wrapping_add(1);
         let norm = self.normalize_fact(&fact);
         self.facts.push(fact);
         if self.prop_facts.has_compound_rules() {
@@ -357,6 +378,7 @@ impl TypeContext {
     }
 
     fn add_substitution(&mut self, left: String, right: String) {
+        self.fact_epoch = self.fact_epoch.wrapping_add(1);
         self.euf.merge_keys(&left, &right);
         if left != right && !left.is_empty() && !right.is_empty() {
             // Preserve lexicographical representative choice unless that
@@ -400,6 +422,7 @@ impl TypeContext {
     /// Assumes a generalized `PropFact`, updating EUF and propositional unit
     /// propagation and materializing any newly derived positive `TypeFact`s.
     pub(super) fn assume_prop_fact(&mut self, fact: PropFact) {
+        self.fact_epoch = self.fact_epoch.wrapping_add(1);
         let derived_types = self.prop_facts.assume_fact(fact, &mut self.euf);
         for tf in derived_types {
             let norm = self.normalize_fact(&tf);
@@ -551,6 +574,7 @@ impl TypeContext {
     }
 
     fn add_collection_literal(&mut self, subject: String, literal: SetExpression) {
+        self.fact_epoch = self.fact_epoch.wrapping_add(1);
         self.collection_literals
             .insert(subject.clone(), literal.clone());
         let normalized = self.normalize_key(&subject);
@@ -564,10 +588,12 @@ impl TypeContext {
     }
 
     fn add_destructured_components(&mut self, subject: String, components: Vec<String>) {
+        self.fact_epoch = self.fact_epoch.wrapping_add(1);
         self.destructured_components.insert(subject, components);
     }
 
     fn add_symbol_target(&mut self, symbol: String, target: String) {
+        self.fact_epoch = self.fact_epoch.wrapping_add(1);
         let unstropped = unstropped_name(&symbol);
         self.symbol_targets.insert(symbol, target.clone());
         self.symbol_targets.insert(unstropped, target);
@@ -582,7 +608,7 @@ impl TypeContext {
 
     pub(super) fn reduce_value_for_in_key(&self, key: &str) -> String {
         const PREFIX: &str = "\\\\value:for{";
-        if !key.contains(PREFIX) {
+        if !contains_value_for(key) {
             return key.to_owned();
         }
         let mut result = String::with_capacity(key.len());
@@ -631,6 +657,7 @@ impl TypeContext {
     }
 
     fn declare_name(&mut self, name: impl Into<String>) {
+        self.fact_epoch = self.fact_epoch.wrapping_add(1);
         let name = name.into();
         let unstropped = unstropped_name(&name);
         self.symbols.insert(name);
@@ -638,6 +665,7 @@ impl TypeContext {
     }
 
     fn declare_defined_symbol(&mut self, name: impl Into<String>) {
+        self.fact_epoch = self.fact_epoch.wrapping_add(1);
         let name = name.into();
         let unstropped = unstropped_name(&name);
         self.defined_symbols.insert(name.clone());
@@ -679,10 +707,12 @@ impl TypeContext {
     }
 
     pub(super) fn set_local_expression_aliases(&mut self, aliases: Vec<ExpressionAlias>) {
+        self.fact_epoch = self.fact_epoch.wrapping_add(1);
         self.local_expression_aliases = Rc::new(aliases);
     }
 
     pub(super) fn clear_local_expression_aliases(&mut self) {
+        self.fact_epoch = self.fact_epoch.wrapping_add(1);
         self.local_expression_aliases = Rc::new(Vec::new());
     }
 
@@ -696,8 +726,17 @@ impl TypeContext {
         }
 
         let mut child = self.clone();
+        child.fact_epoch = child.fact_epoch.wrapping_add(1);
         child.active_disambiguations.push(key.clone());
         Some(child)
+    }
+
+    fn cache_epoch(&self) -> (u64, u64, usize) {
+        (
+            self.fact_epoch,
+            self.euf.merge_count(),
+            self.prop_facts.facts().len(),
+        )
     }
 
     pub(super) fn normalize_fact(&self, fact: &TypeFact) -> TypeFact {
@@ -786,12 +825,12 @@ impl TypeContext {
 
     pub(super) fn normalize_key(&self, key: &str) -> String {
         if self.substitution_map.is_empty() {
-            if !key.contains("\\\\value:for{") {
+            if !contains_value_for(key) {
                 return key.to_owned();
             }
             return self.reduce_value_for_in_key(key);
         }
-        let mut result = if key.contains("\\\\value:for{") {
+        let mut result = if contains_value_for(key) {
             self.reduce_value_for_in_key(key)
         } else {
             key.to_owned()
@@ -802,12 +841,14 @@ impl TypeContext {
             .saturating_add(self.symbol_targets.len())
             .saturating_add(2);
         for _ in 0..max_steps {
-            let Some(substituted) =
-                substitute_key_if_changed(&result, &self.substitution_map, self.has_compound_subst_keys)
-            else {
+            let Some(substituted) = substitute_key_if_changed(
+                &result,
+                &self.substitution_map,
+                self.has_compound_subst_keys,
+            ) else {
                 break;
             };
-            let next = if substituted.contains("\\\\value:for{") {
+            let next = if contains_value_for(&substituted) {
                 self.reduce_value_for_in_key(&substituted)
             } else {
                 substituted
@@ -2624,7 +2665,7 @@ fn collect_spec_operator_rules(
         if let Some(rule) =
             spec_operator_rule_from_alias(alias, info, source_subject, source_requires_literal)
         {
-            registry.spec_rules.push(rule);
+            registry.push_spec_rule(rule);
         }
     }
 }
@@ -2661,7 +2702,7 @@ fn collect_provided_symbol_rules(
             declare_expression_alias_lhs(&alias.lhs, &mut ctx);
             expand_local_aliases_in_expression(&alias.expression, &ctx).0
         };
-        registry.provided_symbols.push(ProvidedSymbolRule {
+        registry.push_provided_symbol(ProvidedSymbolRule {
             owner_signature: info.signature.clone(),
             owner_subject: described.clone(),
             source_subject: capability.source_subject,
@@ -2688,7 +2729,7 @@ fn collect_cast_as_rules(
         let EnablesItem::FromAs(group) = item else {
             continue;
         };
-        registry.cast_as_rules.push(CastAsRule {
+        registry.push_cast_as_rule(CastAsRule {
             owner_signature: info.signature.clone(),
             owner_subject: described.clone(),
             source_subject: primary_subject_key(&group.from.argument.subject),
@@ -2774,7 +2815,7 @@ fn collect_view_rules(
         .map(|fact| when_ctx.normalize_fact(fact))
         .collect();
 
-    registry.view_rules.push(ViewRule {
+    registry.push_view_rule(ViewRule {
         signature: info.signature.clone(),
         canonical: group.canonically,
         bidirectional,
@@ -2881,7 +2922,7 @@ fn collect_type_extension_rules(
             | TypeFact::MemberOf { subject, .. }
             | TypeFact::FunctionType { subject, .. } => subject.clone(),
         };
-        registry.extension_rules.push(TypeExtensionRule {
+        registry.push_extension_rule(TypeExtensionRule {
             subtype_signature: info.signature.clone(),
             subject,
             parameters: info.parameters.clone(),
@@ -2922,14 +2963,12 @@ fn collect_refinement_extension_rules(
     }
 
     for target in refinement_extension_targets_from_refines(group, &specifies.argument) {
-        registry
-            .refinement_extension_rules
-            .push(RefinementExtensionRule {
-                subtype_signature: info.signature.clone(),
-                subject: specifies_subject.clone(),
-                parameters: info.parameters.clone(),
-                target,
-            });
+        registry.push_refinement_extension_rule(RefinementExtensionRule {
+            subtype_signature: info.signature.clone(),
+            subject: specifies_subject.clone(),
+            parameters: info.parameters.clone(),
+            target,
+        });
     }
 }
 
@@ -5808,9 +5847,7 @@ fn extension_rule_supertype_signature(fact: &TypeFact) -> Option<String> {
 /// `Declares:` target extends.
 fn direct_parent_signatures(base_signature: &str, registry: &SignatureRegistry) -> Vec<String> {
     registry
-        .extension_rules
-        .iter()
-        .filter(|rule| rule.subtype_signature == base_signature)
+        .extension_rules_for(base_signature)
         .filter_map(|rule| extension_rule_supertype_signature(&rule.target))
         .collect()
 }
@@ -8967,10 +9004,8 @@ fn collect_refines_base_specified_symbols(
         let Some((_, base_signature)) = refined_header_base_type_fact_parts(&header_shape) else {
             continue;
         };
-        for rule in &registry.extension_rules {
-            if rule.subtype_signature == base_signature {
-                covered.insert(rule.subject.clone());
-            }
+        for rule in registry.extension_rules_for(&base_signature) {
+            covered.insert(rule.subject.clone());
         }
         if let Some(info) = registry.type_infos.get(&base_signature) {
             for fact in &info.component_types {
@@ -13434,9 +13469,8 @@ fn check_spec_fact_supported(
             operator, target, ..
         } => {
             let target = context.normalize_key(target);
-            if registry.spec_rules.iter().any(|rule| {
-                rule.operator == *operator
-                    && spec_rule_applies_to_target(rule, &target, context, registry)
+            if registry.spec_rules_for(operator).any(|rule| {
+                spec_rule_applies_to_target(rule, &target, context, registry)
             }) {
                 return;
             }
@@ -17836,11 +17870,7 @@ fn check_disambiguated_function_call(
         name: name.to_owned(),
         arity: arguments.len(),
     };
-    if !registry
-        .disambiguations
-        .iter()
-        .any(|rule| disambiguation_keys_match(&key, &rule.key))
-    {
+    if !registry.has_disambiguation_key(&key) {
         return;
     }
     let requirement_context = context_with_cast_expression_facts(arguments.iter(), context);
@@ -18047,11 +18077,7 @@ fn check_disambiguated_prefix(
     event_log: &mut EventLog,
 ) {
     let (key, label, symbol) = disambiguation_key_for_prefix_operator(operator);
-    if !registry
-        .disambiguations
-        .iter()
-        .any(|rule| disambiguation_keys_match(&key, &rule.key))
-    {
+    if !registry.has_disambiguation_key(&key) {
         return;
     }
     let requirement_context =
@@ -19122,10 +19148,9 @@ fn find_provided_symbol_rule<'a>(
     context: &TypeContext,
     registry: &'a SignatureRegistry,
 ) -> Option<&'a ProvidedSymbolRule> {
-    registry.provided_symbols.iter().find(|rule| {
-        let owner_actual = provided_symbol_owner_actual(kind, actuals);
-        disambiguation_keys_match(key, &rule.key)
-            && rule.parameters.len() == actuals.len()
+    let owner_actual = provided_symbol_owner_actual(kind, actuals);
+    registry.provided_symbols_for(key).find(|rule| {
+        rule.parameters.len() == actuals.len()
             && provided_symbol_owner_matches(
                 kind,
                 &rule.owner_signature,
@@ -19144,9 +19169,8 @@ fn find_member_provided_symbol_rule<'a>(
     context: &TypeContext,
     registry: &'a SignatureRegistry,
 ) -> Option<&'a ProvidedSymbolRule> {
-    registry.provided_symbols.iter().find(|rule| {
-        disambiguation_keys_match(key, &rule.key)
-            && rule.parameters.len() == actuals.len()
+    registry.provided_symbols_for(key).find(|rule| {
+        rule.parameters.len() == actuals.len()
             && has_type_signature(owner_actual, &rule.owner_signature, context, registry)
             && provided_symbol_source_matches(rule, Some(owner_actual), context)
     })
@@ -19159,15 +19183,18 @@ fn find_callable_owner_provided_symbol_rule<'a>(
     context: &TypeContext,
     registry: &'a SignatureRegistry,
 ) -> Option<&'a ProvidedSymbolRule> {
-    registry.provided_symbols.iter().find(|rule| {
-        matches!(
-            &rule.key,
-            DisambiguationKey::Function { name, arity: key_arity }
-                if name == &rule.owner_subject && *key_arity == arity
-        ) && rule.parameters.len() == actuals.len()
-            && has_type_signature(owner_actual, &rule.owner_signature, context, registry)
-            && provided_symbol_source_matches(rule, Some(owner_actual), context)
-    })
+    registry
+        .callable_owner_provided_symbols
+        .iter()
+        .map(|&idx| &registry.provided_symbols[idx])
+        .find(|rule| {
+            matches!(
+                &rule.key,
+                DisambiguationKey::Function { arity: key_arity, .. } if *key_arity == arity
+            ) && rule.parameters.len() == actuals.len()
+                && has_type_signature(owner_actual, &rule.owner_signature, context, registry)
+                && provided_symbol_source_matches(rule, Some(owner_actual), context)
+        })
 }
 
 fn provided_symbol_source_matches(
@@ -19605,10 +19632,7 @@ fn effective_key_for_disambiguated_target(
     registry: &SignatureRegistry,
     resolving: &mut HashSet<String>,
 ) -> Option<String> {
-    let rule = registry
-        .disambiguations
-        .iter()
-        .find(|rule| disambiguation_keys_match(key, &rule.key))?;
+    let rule = registry.first_disambiguation_for(key)?;
     if rule.parameters.len() != actuals.len()
         || context
             .active_disambiguations
@@ -19773,11 +19797,7 @@ fn check_disambiguated_expression(
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
-    let Some(rule) = registry
-        .disambiguations
-        .iter()
-        .find(|rule| disambiguation_keys_match(key, &rule.key))
-    else {
+    let Some(rule) = registry.first_disambiguation_for(key) else {
         return;
     };
     if rule.parameters.len() != actuals.len() {
@@ -19906,13 +19926,10 @@ fn disambiguation_keys_match(left: &DisambiguationKey, right: &DisambiguationKey
 }
 
 fn has_disambiguation_for_key(key: &DisambiguationKey, registry: &SignatureRegistry) -> bool {
-    registry
-        .disambiguations
-        .iter()
-        .any(|rule| disambiguation_keys_match(key, &rule.key))
+    registry.has_disambiguation_key(key)
 }
 
-fn equivalent_disambiguation_keys(key: &DisambiguationKey) -> Vec<DisambiguationKey> {
+pub(super) fn equivalent_disambiguation_keys(key: &DisambiguationKey) -> Vec<DisambiguationKey> {
     match key {
         DisambiguationKey::BinaryOperator(operator) => vec![DisambiguationKey::Function {
             name: function_name_for_operator(operator),
@@ -21651,11 +21668,9 @@ fn missing_membership_conditions(
             operator,
             target,
         } => registry
-            .spec_rules
-            .iter()
+            .spec_rules_for(operator)
             .filter(|rule| {
                 rule.kind == SpecOperatorAliasKind::Iff
-                    && &rule.operator == operator
                     && spec_rule_applies_to_target(rule, target, context, registry)
                     && (!rule.source_requires_literal
                         || collection_is_literal_or_has_body(target, context, registry))
@@ -23459,8 +23474,35 @@ fn prove_fact_with_options(
     registry: &SignatureRegistry,
     allow_viewable: bool,
 ) -> bool {
+    let required = context.normalize_fact(required);
+    let epoch = context.cache_epoch();
+    let cache_key = (
+        required.clone(),
+        allow_viewable,
+        context.in_stage5_enrichment.get(),
+    );
+    if let Ok(mut cache) = context.prove_cache.try_borrow_mut() {
+        if cache.epoch != epoch {
+            cache.epoch = epoch;
+            cache.prove_fact.clear();
+            cache.has_type_sig.clear();
+        } else if let Some(&cached) = cache.prove_fact.get(&cache_key) {
+            return cached;
+        }
+    }
+
     let mut spec_seen = HashSet::new();
-    prove_fact_threaded(required, context, registry, allow_viewable, &mut spec_seen)
+    let result = prove_fact_threaded(&required, context, registry, allow_viewable, &mut spec_seen);
+
+    if let Ok(mut cache) = context.prove_cache.try_borrow_mut() {
+        if cache.epoch != epoch {
+            cache.epoch = epoch;
+            cache.prove_fact.clear();
+            cache.has_type_sig.clear();
+        }
+        cache.prove_fact.insert(cache_key, result);
+    }
+    result
 }
 
 fn prove_fact_threaded(
@@ -23474,12 +23516,40 @@ fn prove_fact_threaded(
     if builtin_fact_holds(&required, registry) {
         return true;
     }
-    if context
-        .facts
-        .iter()
-        .any(|fact| type_facts_euf_equal(&context.normalize_fact(fact), &required, &context.euf))
-    {
-        return true;
+    let has_substs = !context.substitution_map.is_empty();
+    let has_euf_merges = context.euf.has_merges();
+    let req_subject = fact_subject(&required).to_owned();
+    let req_fn_name = function_call_parts_from_key(&req_subject)
+        .map(|(fn_name, _)| context.normalize_key(&fn_name));
+    let allow_cast_as =
+        !context.collection_literals.is_empty() && !registry.cast_as_rules.is_empty();
+    let req_has_backslash = req_subject.as_bytes().contains(&b'\\');
+    let has_equiv_classes = !registry.equivalence_classes.is_empty();
+
+    // Fast exact/EUF check first (normalize each fact once and retain only
+    // facts whose subject could possibly prove `required`).
+    let mut candidate_facts: Vec<TypeFact> = Vec::new();
+    for fact in &context.facts {
+        let norm = if has_substs || fact_contains_value_for(fact) {
+            context.normalize_fact(fact)
+        } else {
+            fact.clone()
+        };
+        if type_facts_euf_equal(&norm, &required, &context.euf) {
+            return true;
+        }
+        let fact_subj = fact_subject(&norm);
+        let relevant = fact_subj == req_subject
+            || req_fn_name.as_deref() == Some(fact_subj)
+            || (allow_cast_as && context.collection_literal(fact_subj).is_some())
+            || (has_euf_merges && context.euf.are_equal_keys(fact_subj, &req_subject))
+            || (has_equiv_classes
+                && req_has_backslash
+                && fact_subj.as_bytes().contains(&b'\\')
+                && keys_are_equivalent(fact_subj, &req_subject, context, registry));
+        if relevant {
+            candidate_facts.push(norm);
+        }
     }
     if composite_refined_requirement_holds(&required, context, registry, allow_viewable, spec_seen)
     {
@@ -23496,7 +23566,6 @@ fn prove_fact_threaded(
     {
         return true;
     }
-    let req_subject = fact_subject(&required).to_owned();
     let equiv_subjects = context.euf.equivalent_keys(&req_subject);
     for eq_subj in &equiv_subjects {
         if defined_output_facts_for_key(eq_subj, context, registry)
@@ -23521,10 +23590,9 @@ fn prove_fact_threaded(
         }
     }
 
-    if context.facts.iter().any(|fact| {
-        let norm = context.normalize_fact(fact);
+    if candidate_facts.iter().any(|norm| {
         if fact_implies_with_options(
-            &norm,
+            norm,
             &required,
             context,
             registry,
@@ -23533,11 +23601,11 @@ fn prove_fact_threaded(
         ) {
             return true;
         }
-        if !context.euf.is_empty()
-            && fact_subject(&norm) != req_subject
-            && context.euf.are_equal_keys(fact_subject(&norm), &req_subject)
+        if has_euf_merges
+            && fact_subject(norm) != req_subject
+            && context.euf.are_equal_keys(fact_subject(norm), &req_subject)
         {
-            let rebound = rebind_fact_subject_direct(&norm, &req_subject);
+            let rebound = rebind_fact_subject_direct(norm, &req_subject);
             return fact_implies_with_options(
                 &rebound,
                 &required,
@@ -23803,11 +23871,8 @@ fn spec_requirement_holds_via_provider(
     if !spec_seen.insert(required.clone()) {
         return false;
     }
-    for rule in &registry.spec_rules {
+    for rule in registry.spec_rules_for(operator) {
         if rule.kind != SpecOperatorAliasKind::Iff {
-            continue;
-        }
-        if &rule.operator != operator {
             continue;
         }
         if !spec_rule_applies_to_target(rule, target, context, registry) {
@@ -24412,7 +24477,7 @@ fn defined_value_view_facts_for_key(
     }
 
     let mut result = Vec::new();
-    for rule in registry.view_rules.iter().filter(|rule| rule.canonical) {
+    for rule in registry.canonical_view_rules() {
         for dir in view_rule_directions(rule) {
             if let Some(matched) = match_view_rule_for_concrete_targets(
                 rule,
@@ -24501,7 +24566,7 @@ fn simple_view_target_for_key(
         targets.extend(equivalent_defined_members(&signature, &actuals, context, registry));
     }
 
-    for rule in registry.view_rules.iter().filter(|rule| rule.canonical) {
+    for rule in registry.canonical_view_rules() {
         for dir in view_rule_directions(rule) {
             let (src, through_expr) = match dir {
                 ViewDirection::Forward => (&rule.left, rule.forward_through.as_ref()),
@@ -24604,7 +24669,7 @@ fn viewable_facts_from_fact(
     let fact = context.normalize_fact(fact);
     let subject = fact_subject(&fact).to_owned();
     let mut result = Vec::new();
-    for rule in registry.view_rules.iter().filter(|rule| rule.canonical) {
+    for rule in registry.canonical_view_rules() {
         for dir in view_rule_directions(rule) {
             if let Some(matched) = match_view_rule_for_single_fact(
                 rule,
@@ -25251,7 +25316,7 @@ fn view_as_euf_through_key(
         let active_command = active_command_expression(command, context);
         let shape = shape_for_command_expression(&active_command);
         let signature = resolved_command_signature(&shape, registry);
-        let rule = registry.view_rules.iter().find(|r| r.signature == signature)?;
+        let rule = registry.view_rule_by_signature(&signature)?;
         let info = registry.type_infos.get(&signature)?;
         let actual_args: Vec<String> = command_expression_arguments(&active_command)
             .into_iter()
@@ -25333,10 +25398,7 @@ fn canonical_view_chain_through_key(
         .unwrap_or_default();
 
     for step in path {
-        let rule = registry
-            .view_rules
-            .iter()
-            .find(|r| r.signature == step.signature)?;
+        let rule = registry.view_rule_by_signature(&step.signature)?;
         let mut edge = None;
         if !cur_concrete.is_empty() {
             edge = match_view_rule_for_concrete_targets(
@@ -25463,7 +25525,7 @@ fn find_canonical_view_paths(
     let mut used_views = HashSet::new();
 
     if !concrete_targets.is_empty() {
-        for rule in registry.view_rules.iter().filter(|rule| rule.canonical) {
+        for rule in registry.canonical_view_rules() {
             for dir in view_rule_directions(rule) {
                 if let Some(matched) = match_view_rule_for_concrete_targets(
                     rule,
@@ -25538,7 +25600,7 @@ fn search_canonical_view_paths_dfs(
     }
     let subject = fact_subject(required);
 
-    for rule in registry.view_rules.iter().filter(|rule| rule.canonical) {
+    for rule in registry.canonical_view_rules() {
         if used_views.contains(&rule.signature) {
             continue;
         }
@@ -25781,11 +25843,7 @@ fn check_view_as_expression(
                 .locate_reference(&shape)
                 .or_else(|| cast_expression_position(expression, context, locator));
 
-            let Some(rule) = registry
-                .view_rules
-                .iter()
-                .find(|rule| rule.signature == signature)
-            else {
+            let Some(rule) = registry.view_rule_by_signature(&signature) else {
                 emit_error(
                     event_log,
                     path,
@@ -25994,7 +26052,7 @@ fn view_as_result_facts(
         let active_command = active_command_expression(command, context);
         let shape = shape_for_command_expression(&active_command);
         let signature = resolved_command_signature(&shape, registry);
-        if let Some(rule) = registry.view_rules.iter().find(|r| r.signature == signature)
+        if let Some(rule) = registry.view_rule_by_signature(&signature)
             && let Some(info) = registry.type_infos.get(&signature)
         {
             let lhs_key = effective_key_for_expression(expression, context, registry);
@@ -26771,6 +26829,9 @@ fn keys_are_equivalent_seen(
     if registry.equivalence_classes.is_empty() {
         return false;
     }
+    if !left.as_bytes().contains(&b'\\') || !right.as_bytes().contains(&b'\\') {
+        return false;
+    }
     if !seen.insert((left.clone(), right.clone())) {
         return false;
     }
@@ -26952,11 +27013,7 @@ fn cast_as_fact_implies_required(
         return false;
     };
 
-    for rule in registry
-        .cast_as_rules
-        .iter()
-        .filter(|rule| rule.owner_signature == *signature)
-    {
+    for rule in registry.cast_as_rules_for(signature) {
         let mut substitutions = HashMap::from([
             (rule.owner_subject.clone(), subject.clone()),
             (rule.source_subject.clone(), subject.clone()),
@@ -27114,9 +27171,7 @@ fn reduce_extension_fact(
         .collect::<Vec<_>>();
     result.extend(
         registry
-            .extension_rules
-            .iter()
-            .filter(|rule| rule.subtype_signature == signature.as_str())
+            .extension_rules_for(signature.as_str())
             .map(|rule| {
                 let mut substitutions = rule
                     .parameters
@@ -27195,11 +27250,7 @@ fn implicit_refined_infix_spec_resolution(
     let mut visited = HashSet::new();
     visited.insert(base_signature.clone());
     let mut queue = VecDeque::new();
-    for rule in registry
-        .extension_rules
-        .iter()
-        .filter(|rule| rule.subtype_signature == base_signature)
-    {
+    for rule in registry.extension_rules_for(&base_signature) {
         let mut substitutions = base_info
             .parameters
             .iter()
@@ -27520,10 +27571,29 @@ fn reduce_refinement_extension_fact(
     registry: &SignatureRegistry,
     allow_viewable: bool,
 ) -> Vec<TypeFact> {
+    let candidate_indices: &[usize] =
+        if let Some(fact_segments) = split_refined_key(signature)
+            && fact_segments.len() >= 2
+        {
+            registry
+                .refinement_extension_rules_by_prefix
+                .get(&fact_segments[..fact_segments.len() - 1])
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+        } else {
+            registry
+                .refinement_extension_rules_by_subtype
+                .get(signature)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+        };
+    if candidate_indices.is_empty() {
+        return Vec::new();
+    }
     let actuals = actuals_for_refined_type_key(signature, ty).unwrap_or_default();
-    registry
-        .refinement_extension_rules
+    candidate_indices
         .iter()
+        .map(|&idx| &registry.refinement_extension_rules[idx])
         .filter(|rule| {
             refinement_extension_rule_matches(
                 signature,
@@ -27659,11 +27729,7 @@ fn reduce_spec_fact(
 
     let mut result = Vec::new();
     let mut produced = HashSet::new();
-    for rule in &registry.spec_rules {
-        if &rule.operator != operator {
-            continue;
-        }
-
+    for rule in registry.spec_rules_for(operator) {
         if !spec_rule_applies_to_target_seen(rule, target, context, registry, seen) {
             continue;
         }
@@ -28386,15 +28452,42 @@ fn has_type_signature_with_options(
     registry: &SignatureRegistry,
     allow_viewable: bool,
 ) -> bool {
+    let normalized_subject = context.normalize_key(subject);
+    let epoch = context.cache_epoch();
+    let cache_key = (
+        normalized_subject.clone(),
+        signature.to_owned(),
+        allow_viewable,
+    );
+    if let Ok(mut cache) = context.prove_cache.try_borrow_mut() {
+        if cache.epoch != epoch {
+            cache.epoch = epoch;
+            cache.prove_fact.clear();
+            cache.has_type_sig.clear();
+        } else if let Some(&cached) = cache.has_type_sig.get(&cache_key) {
+            return cached;
+        }
+    }
+
     let mut spec_seen = HashSet::new();
-    has_type_signature_with_options_seen(
-        subject,
+    let result = has_type_signature_with_options_seen(
+        &normalized_subject,
         signature,
         context,
         registry,
         allow_viewable,
         &mut spec_seen,
-    )
+    );
+
+    if let Ok(mut cache) = context.prove_cache.try_borrow_mut() {
+        if cache.epoch != epoch {
+            cache.epoch = epoch;
+            cache.prove_fact.clear();
+            cache.has_type_sig.clear();
+        }
+        cache.has_type_sig.insert(cache_key, result);
+    }
+    result
 }
 
 fn has_type_signature_with_options_seen(
@@ -28406,10 +28499,23 @@ fn has_type_signature_with_options_seen(
     spec_seen: &mut HashSet<TypeFact>,
 ) -> bool {
     let subject = context.normalize_key(subject);
+    let subject_is_global = subject.starts_with('\\');
+    let has_substs = !context.substitution_map.is_empty();
     let mut seen = HashSet::new();
     context.facts.iter().any(|fact| {
+        let norm = if has_substs || fact_contains_value_for(fact) {
+            context.normalize_fact(fact)
+        } else {
+            fact.clone()
+        };
+        if fact_subject(&norm) != subject
+            && !subject_is_global
+            && !fact_mentions_name(&norm, &subject)
+        {
+            return false;
+        }
         fact_has_type_signature(
-            fact,
+            &norm,
             &subject,
             signature,
             context,
@@ -28692,10 +28798,19 @@ fn command_requirement_facts(
     context: &TypeContext,
     registry: &SignatureRegistry,
 ) -> Vec<TypeFact> {
-    let Some((signature, actuals)) = command_fact_signature_and_actuals(fact) else {
+    let signature = match fact {
+        TypeFact::Is { signature, .. }
+        | TypeFact::RefinedIs { signature, .. }
+        | TypeFact::InfixSpec { signature, .. } => signature.as_str(),
+        _ => return Vec::new(),
+    };
+    let Some(info) = registry.type_infos.get(signature) else {
         return Vec::new();
     };
-    let Some(info) = registry.type_infos.get(&signature) else {
+    if info.requirements.is_empty() {
+        return Vec::new();
+    }
+    let Some((_, actuals)) = command_fact_signature_and_actuals(fact) else {
         return Vec::new();
     };
 
@@ -28709,9 +28824,22 @@ fn command_requirement_facts(
         substitutions.insert(name.clone(), "#".repeat(index + 1));
     }
 
+    if info.substitutions.is_empty() {
+        return info
+            .requirements
+            .iter()
+            .filter(|requirement| {
+                !info
+                    .using_parameters
+                    .iter()
+                    .any(|name| fact_mentions_name(requirement, name))
+            })
+            .map(|requirement| context.normalize_fact(&substitute_fact(requirement, &substitutions)))
+            .collect();
+    }
+
     // This derived context is used only to normalize instantiated requirement
-    // facts. Avoid cloning every known fact, symbol, literal, and
-    // disambiguation during each recursive type lookup.
+    // facts when `info.substitutions` adds command-local equations.
     let mut requirement_context = TypeContext {
         substitutions: context.substitutions.clone(),
         substitution_map: context.substitution_map.clone(),
@@ -30838,33 +30966,42 @@ fn is_simple_ident_key(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-fn fact_contains_value_for(fact: &TypeFact) -> bool {
+#[inline]
+fn contains_value_for(s: &str) -> bool {
     const PREFIX: &str = "\\\\value:for{";
+    s.len() >= PREFIX.len() && s.as_bytes().contains(&b':') && s.contains(PREFIX)
+}
+
+fn fact_contains_value_for(fact: &TypeFact) -> bool {
     match fact {
-        TypeFact::Is { subject, ty, .. } => subject.contains(PREFIX) || ty.contains(PREFIX),
+        TypeFact::Is { subject, ty, .. } => contains_value_for(subject) || contains_value_for(ty),
         TypeFact::Spec {
             subject, target, ..
-        } => subject.contains(PREFIX) || target.contains(PREFIX),
+        } => contains_value_for(subject) || contains_value_for(target),
         TypeFact::InfixSpec {
             subject,
             args,
             target,
             ..
         } => {
-            subject.contains(PREFIX)
-                || target.contains(PREFIX)
-                || args.iter().any(|arg| arg.contains(PREFIX))
+            contains_value_for(subject)
+                || contains_value_for(target)
+                || args.iter().any(|arg| contains_value_for(arg))
         }
         TypeFact::RefinedIs {
             subject,
             ty,
             base_ty,
             ..
-        } => subject.contains(PREFIX) || ty.contains(PREFIX) || base_ty.contains(PREFIX),
+        } => {
+            contains_value_for(subject)
+                || contains_value_for(ty)
+                || contains_value_for(base_ty)
+        }
         TypeFact::MemberOf {
             subject,
             collection,
-        } => subject.contains(PREFIX) || collection.contains(PREFIX),
+        } => contains_value_for(subject) || contains_value_for(collection),
         TypeFact::FunctionType {
             subject,
             inputs,
@@ -30872,10 +31009,10 @@ fn fact_contains_value_for(fact: &TypeFact) -> bool {
             ..
         } => {
             let spec_has = |spec: &FunctionTypeFactSpec| match spec {
-                FunctionTypeFactSpec::Is { ty, .. } => ty.contains(PREFIX),
-                FunctionTypeFactSpec::Spec { target, .. } => target.contains(PREFIX),
+                FunctionTypeFactSpec::Is { ty, .. } => contains_value_for(ty),
+                FunctionTypeFactSpec::Spec { target, .. } => contains_value_for(target),
             };
-            subject.contains(PREFIX) || spec_has(output) || inputs.iter().any(spec_has)
+            contains_value_for(subject) || spec_has(output) || inputs.iter().any(spec_has)
         }
     }
 }
@@ -30985,7 +31122,36 @@ fn substitute_key_if_changed(
 }
 
 fn key_mentions_name(key: &str, name: &str) -> bool {
-    if name.is_empty() {
+    if name.is_empty() || name.len() > key.len() {
+        return false;
+    }
+
+    if is_simple_ident_key(name) {
+        // Fast single-pass linear token scan with zero `StrSearcher` setup.
+        let bytes = key.as_bytes();
+        let target = name.as_bytes();
+        let len = bytes.len();
+        let mut i = 0usize;
+        while i < len {
+            if bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' {
+                let start = i;
+                i += 1;
+                while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if i - start == target.len() && &bytes[start..i] == target {
+                    let blocked_before = start > 0
+                        && (bytes[start - 1] == b'\\'
+                            || (bytes[start - 1] == b'.'
+                                && !(start >= 3 && &bytes[start - 3..start] == b"...")));
+                    if !blocked_before {
+                        return true;
+                    }
+                }
+            } else {
+                i += 1;
+            }
+        }
         return false;
     }
 
@@ -33919,39 +34085,50 @@ fn collect_segment_actuals(
     rest.is_empty().then_some(())
 }
 
-fn split_refined_key(key: &str) -> Option<Vec<String>> {
+pub(super) fn split_refined_key(key: &str) -> Option<Vec<String>> {
     let body = key.strip_prefix('\\')?;
-    let mut segments = Vec::new();
-    let mut start = 0;
-    let mut index = 0;
+    let bytes = body.as_bytes();
+    if bytes.len() < 2 || !bytes.contains(&b':') {
+        return None;
+    }
+    let mut segments: Option<Vec<String>> = None;
+    let mut start = 0usize;
+    let mut index = 0usize;
     let mut paren_depth = 0usize;
     let mut brace_depth = 0usize;
     let mut bracket_depth = 0usize;
 
-    while index < body.len() {
-        let rest = &body[index..];
-        if rest.starts_with("::") && paren_depth == 0 && brace_depth == 0 && bracket_depth == 0 {
-            segments.push(body[start..index].to_owned());
-            index += "::".len();
+    while index < bytes.len() {
+        let b = bytes[index];
+        if b == b':'
+            && index + 1 < bytes.len()
+            && bytes[index + 1] == b':'
+            && paren_depth == 0
+            && brace_depth == 0
+            && bracket_depth == 0
+        {
+            segments
+                .get_or_insert_with(Vec::new)
+                .push(body[start..index].to_owned());
+            index += 2;
             start = index;
             continue;
         }
-
-        let ch = rest.chars().next()?;
-        match ch {
-            '(' => paren_depth += 1,
-            ')' => paren_depth = paren_depth.saturating_sub(1),
-            '{' => brace_depth += 1,
-            '}' => brace_depth = brace_depth.saturating_sub(1),
-            '[' => bracket_depth += 1,
-            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+        match b {
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b'{' => brace_depth += 1,
+            b'}' => brace_depth = brace_depth.saturating_sub(1),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
             _ => {}
         }
-        index += ch.len_utf8();
+        index += 1;
     }
 
+    let mut segments = segments?;
     segments.push(body[start..].to_owned());
-    (segments.len() >= 2).then_some(segments)
+    Some(segments)
 }
 
 fn collect_adjacent_key_args(rest: &mut &str, actuals: &mut Vec<String>) -> Option<()> {

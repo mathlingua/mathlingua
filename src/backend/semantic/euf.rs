@@ -967,14 +967,20 @@ impl EufStore {
             return false;
         }
         if !self.has_merges()
-            && !l.contains('{')
+            && !l.starts_with('{')
+            && !r.starts_with('{')
+            && !l.contains("{{")
+            && !r.contains("{{")
+            && !l.contains('|')
+            && !r.contains('|')
             && !l.contains("=>")
-            && !l.contains('(')
-            && !l.contains("[:")
-            && !r.contains('{')
             && !r.contains("=>")
+            && !l.contains('(')
             && !r.contains('(')
+            && !l.contains("[:")
             && !r.contains("[:")
+            && !l.contains(' ')
+            && !r.contains(' ')
         {
             return false;
         }

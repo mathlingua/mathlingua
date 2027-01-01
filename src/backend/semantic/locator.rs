@@ -15,10 +15,29 @@ pub(super) struct SourceLocatorShared {
 }
 
 impl SourceLocatorShared {
-    pub(super) fn new(source: &str) -> Self {
+    /// Builds immutable file search data using exact proto-group start rows for
+    /// item boundaries so files with column-0 comments or multi-paragraph
+    /// `Text:` blocks still align 1-to-1 with `document.items` for parallel
+    /// item-level checking.
+    pub(super) fn from_proto_groups(source: &str, proto_groups: &[ProtoGroup]) -> Self {
+        let mut line_starts = vec![0usize];
+        for (idx, b) in source.bytes().enumerate() {
+            if b == b'\n' {
+                line_starts.push(idx + 1);
+            }
+        }
+        let item_boundaries = proto_groups
+            .iter()
+            .map(|group| {
+                line_starts
+                    .get(group.metadata.row)
+                    .copied()
+                    .unwrap_or(source.len())
+            })
+            .collect();
         Self {
             search: mask_text_values(source),
-            item_boundaries: item_boundaries(source),
+            item_boundaries,
         }
     }
 

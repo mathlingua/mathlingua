@@ -398,8 +398,8 @@ fn check_documents_collecting_type_infos(
                     let file = &files[idx];
                     let recording = collect_all
                         || type_info_for.is_some_and(|target| is_same_file(target, &file.path));
-                    let shared = SourceLocatorShared::new(&file.source);
                     let proto_groups = file.proto_groups();
+                    let shared = SourceLocatorShared::from_proto_groups(&file.source, &proto_groups);
                     (idx, recording, shared, proto_groups)
                 })
                 .collect()
@@ -410,8 +410,8 @@ fn check_documents_collecting_type_infos(
                     let file = &files[idx];
                     let recording = collect_all
                         || type_info_for.is_some_and(|target| is_same_file(target, &file.path));
-                    let shared = SourceLocatorShared::new(&file.source);
                     let proto_groups = file.proto_groups();
+                    let shared = SourceLocatorShared::from_proto_groups(&file.source, &proto_groups);
                     (idx, recording, shared, proto_groups)
                 })
                 .collect()

@@ -27915,7 +27915,7 @@ fn instantiated_collection_body(
         return None;
     };
 
-    let actual_arg_groups = if is_direct {
+    let actual_arg_groups = if is_direct && !info.variadic_parameters.is_empty() {
         actual_arg_groups_for_key(collection)
     } else {
         None
@@ -28177,7 +28177,7 @@ fn direct_component_facts_for_key(
     let component_name = unstropped_name(component_name);
     let (signature, actuals) = infix_command_signature_and_actuals_from_key(owner_key)
         .or_else(|| command_signature_and_actuals_from_key(owner_key))?;
-    let (resolved_sig, resolved_actuals, actual_arg_groups) =
+    let (resolved_sig, resolved_actuals, allow_direct_arg_groups) =
         if signature_has_kind(&signature, DefinitionKind::Equivalent, registry) {
             let (member_sig, member_actuals) =
                 equivalent_defined_members(&signature, &actuals, context, registry)
@@ -28189,9 +28189,9 @@ fn direct_component_facts_for_key(
                                 .any(|fact| unstropped_name(fact_subject(fact)) == component_name)
                         })
                     })?;
-            (member_sig, member_actuals, None)
+            (member_sig, member_actuals, false)
         } else {
-            (signature, actuals, actual_arg_groups_for_key(owner_key))
+            (signature, actuals, true)
         };
     let info = registry.type_infos.get(&resolved_sig)?;
     if !info
@@ -28201,6 +28201,12 @@ fn direct_component_facts_for_key(
     {
         return None;
     }
+
+    let actual_arg_groups = if allow_direct_arg_groups && !info.variadic_parameters.is_empty() {
+        actual_arg_groups_for_key(owner_key)
+    } else {
+        None
+    };
 
     let (mut substitutions, variadic_actuals) = command_parameter_substitutions(
         info,
@@ -28275,7 +28281,7 @@ fn defined_output_facts_for_signature_guarded(
         signature,
         actuals,
         key,
-        actual_arg_groups_for_key(key),
+        true,
         context,
         registry,
         visited,
@@ -28286,7 +28292,7 @@ fn defined_output_facts_for_signature_guarded_inner(
     signature: &str,
     actuals: &[String],
     key: &str,
-    actual_arg_groups: Option<Vec<ArgGroupShape>>,
+    parse_arg_groups_if_variadic: bool,
     context: &TypeContext,
     registry: &SignatureRegistry,
     visited: &mut HashSet<String>,
@@ -28307,7 +28313,7 @@ fn defined_output_facts_for_signature_guarded_inner(
                     &member_sig,
                     &member_actuals,
                     key,
-                    None,
+                    false,
                     context,
                     registry,
                     visited,
@@ -28322,6 +28328,12 @@ fn defined_output_facts_for_signature_guarded_inner(
         return Vec::new();
     }
 
+    let actual_arg_groups =
+        if parse_arg_groups_if_variadic && !info.variadic_parameters.is_empty() {
+            actual_arg_groups_for_key(key)
+        } else {
+            None
+        };
     let (mut base_substitutions, variadic_actuals) =
         command_parameter_substitutions(info, actuals, actual_arg_groups.as_deref(), context);
     let initial_holes = collect_unbound_holes(info, &base_substitutions);
@@ -28341,13 +28353,17 @@ fn defined_output_facts_for_signature_guarded_inner(
             .or_insert_with(|| "#".repeat(index + 1));
     }
 
-    let mut output_context = context.clone();
-    for (left, right) in &info.substitutions {
-        output_context.add_substitution(
-            substitute_key(left, &base_substitutions),
-            substitute_key(right, &base_substitutions),
-        );
-    }
+    let owned_output_context = (!info.substitutions.is_empty()).then(|| {
+        let mut ctx = context.clone();
+        for (left, right) in &info.substitutions {
+            ctx.add_substitution(
+                substitute_key(left, &base_substitutions),
+                substitute_key(right, &base_substitutions),
+            );
+        }
+        ctx
+    });
+    let output_context = owned_output_context.as_ref().unwrap_or(context);
 
     let mut result: Vec<TypeFact> = info
         .outputs
@@ -28373,7 +28389,7 @@ fn defined_output_facts_for_signature_guarded_inner(
             output_context.normalize_key(&substitute_key(defined_value, &base_substitutions));
         for fact in defined_output_facts_for_key_guarded(
             &instantiated_value,
-            &output_context,
+            output_context,
             registry,
             visited,
         ) {

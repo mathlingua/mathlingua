@@ -35,10 +35,49 @@ thread_local! {
         .unwrap();
 }
 
+/// Returns true for plain ASCII math expressions containing only ordinary
+/// letters, digits, whitespace, and punctuation atoms that cannot trigger a
+/// KaTeX parse error (no `\`, `{`, `}`, `^`, `_`, `'`, `&`, `$`, `%`, `#`, `~`,
+/// or non-ASCII characters).
+#[inline]
+fn is_trivially_valid_katex(s: &str) -> bool {
+    s.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b' ' | b','
+                    | b'.'
+                    | b'+'
+                    | b'-'
+                    | b'='
+                    | b'<'
+                    | b'>'
+                    | b'('
+                    | b')'
+                    | b'['
+                    | b']'
+                    | b'/'
+                    | b';'
+                    | b':'
+                    | b'!'
+                    | b'|'
+                    | b'*'
+            )
+    })
+}
+
+#[inline]
+fn katex_shard_index(s: &str) -> usize {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    s.hash(&mut hasher);
+    (hasher.finish() as usize) & (KATEX_CACHE_SHARDS - 1)
+}
+
 /// Validates whether a rendered LaTeX string can be parsed by KaTeX.
 pub fn validate_latex(latex: &str) -> Result<(), String> {
     let trimmed = latex.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || is_trivially_valid_katex(trimmed) {
         return Ok(());
     }
 
@@ -46,7 +85,8 @@ pub fn validate_latex(latex: &str) -> Result<(), String> {
         return res;
     }
 
-    if let Ok(cache) = KATEX_CACHE.read()
+    let shard = &KATEX_CACHE[katex_shard_index(trimmed)];
+    if let Ok(cache) = shard.read()
         && let Some(res) = cache.get(trimmed)
     {
         let res = res.clone();
@@ -61,7 +101,7 @@ pub fn validate_latex(latex: &str) -> Result<(), String> {
         Err(err) => Err(clean_katex_error(&err)),
     });
 
-    if let Ok(mut cache) = KATEX_CACHE.write() {
+    if let Ok(mut cache) = shard.write() {
         cache.insert(trimmed.to_string(), result.clone());
     }
     LOCAL_KATEX_CACHE.with(|local| {
@@ -169,8 +209,10 @@ pub(crate) fn check_collection_latex(
 
 // =============================================================================
 
-static KATEX_CACHE: LazyLock<RwLock<FxHashMap<String, Result<(), String>>>> =
-    LazyLock::new(|| RwLock::new(FxHashMap::default()));
+const KATEX_CACHE_SHARDS: usize = 64;
+
+static KATEX_CACHE: LazyLock<[RwLock<FxHashMap<String, Result<(), String>>>; KATEX_CACHE_SHARDS]> =
+    LazyLock::new(|| std::array::from_fn(|_| RwLock::new(FxHashMap::default())));
 
 enum TextMathFragment<'a> {
     MathLingua {

@@ -108,35 +108,44 @@ impl ScanState {
             && self.bracket_depth == 0
     }
 
-    /// Advances the scanner state by one character.
-    ///
-    /// Closing delimiters use saturating subtraction so malformed intermediate
-    /// text does not panic while a later parser emits the actual syntax error.
-    fn advance(&mut self, ch: char) {
+    /// Advances the scanner state by one UTF-8 byte (all tracked delimiters are
+    /// single-byte ASCII, so non-ASCII bytes are no-ops).
+    #[inline]
+    fn advance_byte(&mut self, b: u8) {
         if self.in_quote {
-            if ch == '"' {
+            if b == b'"' {
                 self.in_quote = false;
             }
             return;
         }
 
         if self.in_backtick {
-            if ch == '`' {
+            if b == b'`' {
                 self.in_backtick = false;
             }
             return;
         }
 
-        match ch {
-            '"' => self.in_quote = true,
-            '`' => self.in_backtick = true,
-            '(' => self.paren_depth += 1,
-            ')' => self.paren_depth = self.paren_depth.saturating_sub(1),
-            '{' => self.brace_depth += 1,
-            '}' => self.brace_depth = self.brace_depth.saturating_sub(1),
-            '[' => self.bracket_depth += 1,
-            ']' => self.bracket_depth = self.bracket_depth.saturating_sub(1),
+        match b {
+            b'"' => self.in_quote = true,
+            b'`' => self.in_backtick = true,
+            b'(' => self.paren_depth += 1,
+            b')' => self.paren_depth = self.paren_depth.saturating_sub(1),
+            b'{' => self.brace_depth += 1,
+            b'}' => self.brace_depth = self.brace_depth.saturating_sub(1),
+            b'[' => self.bracket_depth += 1,
+            b']' => self.bracket_depth = self.bracket_depth.saturating_sub(1),
             _ => {}
+        }
+    }
+
+    /// Advances the scanner state by one character.
+    ///
+    /// Closing delimiters use saturating subtraction so malformed intermediate
+    /// text does not panic while a later parser emits the actual syntax error.
+    fn advance(&mut self, ch: char) {
+        if ch.is_ascii() {
+            self.advance_byte(ch as u8);
         }
     }
 }
@@ -291,12 +300,40 @@ pub(super) fn contains_top_level(input: &str, needle: &str) -> bool {
 /// index yielded by `char_indices`, which keeps returned indices valid UTF-8
 /// byte offsets into the original input.
 pub(super) fn find_top_level_substring(input: &str, needle: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let nlen = needle_bytes.len();
+    if nlen == 0 {
+        return Some(0);
+    }
+    if bytes.len() < nlen {
+        return None;
+    }
+    // Fast single-byte pre-check on the first non-space byte of `needle`
+    // rejects absent delimiters before scanning nesting state.
+    let probe_byte = needle_bytes
+        .iter()
+        .copied()
+        .find(|&b| b != b' ')
+        .unwrap_or(needle_bytes[0]);
+    if !bytes.contains(&probe_byte) {
+        return None;
+    }
+
+    let first_byte = needle_bytes[0];
+    let limit = bytes.len() - nlen;
     let mut state = ScanState::default();
-    for (index, ch) in input.char_indices() {
-        if state.is_top_level() && input[index..].starts_with(needle) {
+    let mut index = 0usize;
+    while index <= limit {
+        let b = bytes[index];
+        if b == first_byte
+            && state.is_top_level()
+            && &bytes[index..index + nlen] == needle_bytes
+        {
             return Some(index);
         }
-        state.advance(ch);
+        state.advance_byte(b);
+        index += 1;
     }
 
     None
@@ -312,16 +349,25 @@ pub(super) fn find_top_level_introduce(input: &str) -> Option<usize> {
 /// This deliberately ignores `::=` and `:=>` so declaration statements and
 /// expression aliases do not get split as value definitions.
 pub(super) fn find_top_level_definition(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    if bytes.len() < 2 || !bytes.contains(&b'=') || !bytes.contains(&b':') {
+        return None;
+    }
+    let limit = bytes.len() - 2;
     let mut state = ScanState::default();
-    for (index, ch) in input.char_indices() {
-        if state.is_top_level()
-            && input[index..].starts_with(":=")
-            && !input[index..].starts_with("::=")
-            && !input[index..].starts_with(":=>")
+    let mut index = 0usize;
+    while index <= limit {
+        let b = bytes[index];
+        if b == b':'
+            && bytes[index + 1] == b'='
+            && state.is_top_level()
+            && bytes.get(index + 2) != Some(&b'>')
+            && !(index > 0 && bytes[index - 1] == b':')
         {
             return Some(index);
         }
-        state.advance(ch);
+        state.advance_byte(b);
+        index += 1;
     }
 
     None
@@ -2678,14 +2724,27 @@ fn parse_view_expression(input: &str) -> Option<Result<Expression, ParseError>> 
 }
 
 fn find_top_level_view_keyword(input: &str, keyword: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let kw_bytes = keyword.as_bytes();
+    let klen = kw_bytes.len();
+    if bytes.len() < klen + 2 || !bytes.contains(&b' ') || !input.contains(keyword) {
+        return None;
+    }
+    let first_byte = kw_bytes[0];
+    let limit = bytes.len() - klen;
     let mut state = ScanState::default();
-    for (index, ch) in input.char_indices() {
-        if state.is_top_level() && input[index..].starts_with(keyword) {
+    let mut index = 0usize;
+    while index <= limit {
+        let b = bytes[index];
+        if b == first_byte
+            && state.is_top_level()
+            && &bytes[index..index + klen] == kw_bytes
+        {
             let before_ok = input[..index]
                 .chars()
                 .next_back()
                 .is_some_and(char::is_whitespace);
-            let after_ok = input[index + keyword.len()..]
+            let after_ok = input[index + klen..]
                 .chars()
                 .next()
                 .is_some_and(char::is_whitespace);
@@ -2693,7 +2752,8 @@ fn find_top_level_view_keyword(input: &str, keyword: &str) -> Option<usize> {
                 return Some(index);
             }
         }
-        state.advance(ch);
+        state.advance_byte(b);
+        index += 1;
     }
     None
 }

@@ -175,6 +175,7 @@ mod tests {
                     label: "when".to_string(),
                     inline_argument: None,
                     inline_latex: None,
+                    inline_reference: None,
                     inline_type_info: Vec::new(),
                     arguments: vec![ArgumentView::Formulation {
                         text: "n > 2".to_string(),
@@ -188,6 +189,7 @@ mod tests {
                     label: "then".to_string(),
                     inline_argument: None,
                     inline_latex: None,
+                    inline_reference: None,
                     inline_type_info: Vec::new(),
                     arguments: vec![ArgumentView::Formulation {
                         text: "a^n + b^n != c^n".to_string(),

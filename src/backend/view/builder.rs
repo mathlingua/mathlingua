@@ -1,12 +1,12 @@
 use super::model::{
-    ArgumentView, CollectionView, DirectoryView, FileView, GroupView, PageView, SectionView,
-    TypeEntryView,
+    ArgumentView, CollectionView, DirectoryView, FileView, GroupView, InlineReferenceView,
+    PageView, SectionView, TypeEntryView,
 };
 use super::render::{
     LocalAliasRender, RenderRegistry, build_linked_render_registry,
     definition_reference_keys_for_heading, join_title_parts, parse_local_alias_render,
     render_documented_text_latex, render_formulation_latex, render_group_heading_latex,
-    render_group_parameter_destructurings, render_refines_section_latex,
+    render_group_parameter_destructurings, render_person_reference, render_refines_section_latex,
     render_resource_reference, render_scoped_text_markdown,
     render_scoped_text_markdown_with_labels, render_writing_alias_latex,
     resolve_topic_heading_latex, writing_alias_override,
@@ -927,6 +927,7 @@ fn section_view(
             label,
             inline_argument: Some("see above".to_string()),
             inline_latex: Some(r#"\langle\textrm{see above}\rangle"#.to_string()),
+            inline_reference: None,
             inline_type_info: Vec::new(),
             arguments: Vec::new(),
         };
@@ -936,16 +937,25 @@ fn section_view(
         .then(|| registry.without_local_aliases());
     let registry = without_local_aliases.as_ref().unwrap_or(registry);
 
-    let inline_latex = section
+    let inline_reference = section
         .inline_argument
         .as_deref()
-        .and_then(|text| render_section_inline_latex(&label, text, group_heading, registry));
+        .and_then(|text| inline_reference_for_section(&label, text, registry));
+    let inline_latex = if inline_reference.is_some() {
+        None
+    } else {
+        section
+            .inline_argument
+            .as_deref()
+            .and_then(|text| render_section_inline_latex(&label, text, group_heading, registry))
+    };
     let render_kind = documented_render_kind(&label);
 
     SectionView {
         label: label.clone(),
         inline_argument: section.inline_argument,
         inline_latex,
+        inline_reference,
         inline_type_info: type_entries_for_row(type_info, row),
         arguments: section
             .arguments
@@ -982,9 +992,79 @@ fn render_section_inline_latex(
         return Some(latex);
     }
 
+    if label == "by" && text.contains(',') {
+        if let Some(latex) = render_formulation_latex(text, registry) {
+            return Some(latex);
+        }
+        let parts = split_top_level_commas(text);
+        if parts.len() > 1 {
+            let rendered: Option<Vec<String>> = parts
+                .into_iter()
+                .map(|part| render_formulation_latex(part.trim(), registry))
+                .collect();
+            if let Some(rendered) = rendered {
+                return Some(rendered.join(",\\ "));
+            }
+        }
+    }
+
     documented_render_kind(label)
         .and_then(|kind| render_documented_template_argument(kind, text))
         .or_else(|| render_formulation_latex(text, registry))
+}
+
+fn split_top_level_commas(text: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (idx, ch) in text.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                parts.push(&text[start..idx]);
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&text[start..]);
+    parts
+}
+
+fn is_person_reference_section(label: &str) -> bool {
+    matches!(label, "author" | "authors" | "editor" | "discoverer")
+}
+
+fn inline_reference_for_section(
+    label: &str,
+    text: &str,
+    registry: &RenderRegistry,
+) -> Option<InlineReferenceView> {
+    if matches!(label, "references" | "entry") {
+        let source = strip_quoted_text(text).unwrap_or_else(|| text.trim().to_owned());
+        let reference = parse_resource_header(&source).ok()?;
+        let rendered = render_resource_reference(&reference, registry);
+        return Some(InlineReferenceView {
+            source,
+            text: rendered.text,
+            href: rendered.href,
+            reference_key: rendered.reference_key,
+        });
+    }
+
+    if is_person_reference_section(label) {
+        let source = strip_quoted_text(text).unwrap_or_else(|| text.trim().to_owned());
+        let rendered = render_person_reference(&source, registry)?;
+        return Some(InlineReferenceView {
+            source,
+            text: rendered.text,
+            href: None,
+            reference_key: rendered.reference_key,
+        });
+    }
+
+    None
 }
 
 /// Renders an anonymous binary property pattern (`_ + _`, `_ \.real.gt./ _`,
@@ -1192,6 +1272,14 @@ fn argument_view(
                 }
                 return reference;
             }
+            if is_person_reference_section(section_label)
+                && let Some(mut reference) = person_argument_view(&formulation.text, registry)
+            {
+                if let ArgumentView::Reference { label, .. } = &mut reference {
+                    *label = formulation.label;
+                }
+                return reference;
+            }
             // A labeled specification `(.spec.)[:label:]` renders
             // as the inner `spec` with the labels shown as separate tags.
             let (spec_label, spec_ref_label, latex) =
@@ -1218,6 +1306,14 @@ fn argument_view(
         ProtoArgument::Text(text) => {
             if matches!(section_label, "references" | "entry")
                 && let Some(mut reference) = reference_argument_view(&text.text, registry)
+            {
+                if let ArgumentView::Reference { label, .. } = &mut reference {
+                    *label = text.label;
+                }
+                return reference;
+            }
+            if is_person_reference_section(section_label)
+                && let Some(mut reference) = person_argument_view(&text.text, registry)
             {
                 if let ArgumentView::Reference { label, .. } = &mut reference {
                     *label = text.label;
@@ -1286,6 +1382,19 @@ fn reference_argument_view(text: &str, registry: &RenderRegistry) -> Option<Argu
         source,
         text: rendered.text,
         href: rendered.href,
+        reference_key: rendered.reference_key,
+        label: None,
+    })
+}
+
+fn person_argument_view(text: &str, registry: &RenderRegistry) -> Option<ArgumentView> {
+    let source = strip_quoted_text(text).unwrap_or_else(|| text.trim().to_owned());
+    let rendered = render_person_reference(&source, registry)?;
+    Some(ArgumentView::Reference {
+        source,
+        text: rendered.text,
+        href: None,
+        reference_key: rendered.reference_key,
         label: None,
     })
 }
@@ -1316,6 +1425,8 @@ fn split_labeled_formulation(text: &str) -> Option<(Option<String>, Option<Strin
 #[cfg(test)]
 mod tests {
     use super::build_collection_view;
+    use crate::backend::view::model::InlineReferenceView;
+    use crate::backend::view::render::definition_reference_keys_for_heading;
     use crate::backend::view::ArgumentView;
     use crate::events::EventLog;
     use crate::frontend::{
@@ -2438,12 +2549,19 @@ Id: "32dd9150-8f43-46ee-aa6c-97809fc9ea8d"
         };
         let references = &ref_sections[0];
         assert_eq!(references.arguments.len(), 2);
+        let expected_key =
+            definition_reference_keys_for_heading(Some("$royden.real.analysis"))[0].clone();
+        assert_eq!(
+            view.files[0].items[1].definition_keys,
+            vec![expected_key.clone()]
+        );
         assert_eq!(
             references.arguments[0],
             ArgumentView::Reference {
                 source: "$royden.real.analysis".to_string(),
                 text: "Real Analysis (Royden)".to_string(),
                 href: Some("https://example.com/royden.pdf".to_string()),
+                reference_key: Some(expected_key.clone()),
                 label: None,
             }
         );
@@ -2453,6 +2571,7 @@ Id: "32dd9150-8f43-46ee-aa6c-97809fc9ea8d"
                 source: "$royden.real.analysis:page{4}".to_string(),
                 text: "Real Analysis (Royden)".to_string(),
                 href: Some("https://example.com/royden.pdf#page=6".to_string()),
+                reference_key: Some(expected_key),
                 label: None,
             }
         );
@@ -2514,12 +2633,14 @@ Id: "32dd9150-8f43-46ee-aa6c-97809fc9ea8d"
         };
         let references = &ref_sections[0];
         assert_eq!(references.arguments.len(), 2);
+        let expected_key = definition_reference_keys_for_heading(Some("$some.book"))[0].clone();
         assert_eq!(
             references.arguments[0],
             ArgumentView::Reference {
                 source: "$some.book:part{1}:chapter{2}:section{1.4}".to_string(),
                 text: "Real Analysis (Royden), Part 1, Ch. 2, §1.4".to_string(),
                 href: Some("https://example.com/royden.pdf".to_string()),
+                reference_key: Some(expected_key.clone()),
                 label: None,
             }
         );
@@ -2529,8 +2650,142 @@ Id: "32dd9150-8f43-46ee-aa6c-97809fc9ea8d"
                 source: "$some.book:section{3}:page{4}:offset{5}".to_string(),
                 text: "Real Analysis (Royden), §3".to_string(),
                 href: Some("https://example.com/royden.pdf#page=8".to_string()),
+                reference_key: Some(expected_key),
                 label: None,
             }
+        );
+        assert!(!event_log.has_errors());
+    }
+
+    #[test]
+    fn links_person_cards_from_resource_authors_and_discoverers() {
+        let temp_dir = TestDir::new();
+        let root = temp_dir.path().join("repo");
+        let content = root.join("content");
+        let file = content.join("people.mlg");
+        let source = r#"[@emmy.noether]
+Person: "Emmy Noether"
+biography: "Pioneer of abstract algebra."
+Id: "11111111-1111-4111-8111-111111111111"
+
+
+[$noether.book]
+Resource:
+. title: "Abstract Algebra"
+. author: "Emmy Noether"
+Id: "22222222-2222-4222-8222-222222222222"
+
+
+[\sample.theorem]
+Theorem:
+then: x = x
+Appendix:
+. called: "Sample Theorem"
+. discoverer: "@emmy.noether"
+. references:
+  . for: (:step:)
+    entry: $noether.book
+Id: "33333333-3333-4333-8333-333333333333"
+"#;
+
+        fs::create_dir_all(&content).unwrap();
+        fs::write(&file, source).unwrap();
+
+        let mut parse_log = EventLog::new();
+        let document = parse_document(source, &mut parse_log);
+        assert!(!parse_log.has_errors(), "{:#?}", parse_log.events());
+        let parsed_file = ParsedSourceFile {
+            path: file,
+            source: source.to_string(),
+            document,
+            item_ids: top_level_item_ids(source),
+            view_metadata: SourceFileViewMetadata::default(),
+        };
+        let mut event_log = EventLog::new();
+        let view = build_collection_view(&root, &[parsed_file], &[], &[], &mut event_log)
+            .expect("expected view");
+
+        let person_key = definition_reference_keys_for_heading(Some("@emmy.noether"))[0].clone();
+        let resource_key = definition_reference_keys_for_heading(Some("$noether.book"))[0].clone();
+
+        // Person and Resource cards expose definition_keys for inline lookup.
+        assert_eq!(
+            view.files[0].items[0].definition_keys,
+            vec![person_key.clone()]
+        );
+        assert_eq!(
+            view.files[0].items[1].definition_keys,
+            vec![resource_key.clone()]
+        );
+
+        // Resource card's inline `author:` resolves to the Person card.
+        let resource_sec = &view.files[0].items[1].sections[0];
+        let ArgumentView::Group {
+            sections: author_secs,
+            ..
+        } = &resource_sec.arguments[1]
+        else {
+            panic!("expected author group");
+        };
+        assert_eq!(
+            author_secs[0].inline_reference,
+            Some(InlineReferenceView {
+                source: "Emmy Noether".to_string(),
+                text: "Emmy Noether".to_string(),
+                href: None,
+                reference_key: Some(person_key.clone()),
+            })
+        );
+
+        // Theorem's Appendix `discoverer:` resolves `@emmy.noether` to "Emmy Noether"
+        // with the Person card key, and scoped `entry: $noether.book` resolves to the Resource key.
+        let appendix = view.files[0].items[2]
+            .sections
+            .iter()
+            .find(|s| s.label == "Appendix")
+            .expect("expected Appendix");
+        let ArgumentView::Group {
+            sections: disc_secs,
+            ..
+        } = &appendix.arguments[1]
+        else {
+            panic!("expected discoverer group");
+        };
+        assert_eq!(
+            disc_secs[0].inline_reference,
+            Some(InlineReferenceView {
+                source: "@emmy.noether".to_string(),
+                text: "Emmy Noether".to_string(),
+                href: None,
+                reference_key: Some(person_key),
+            })
+        );
+        let ArgumentView::Group {
+            sections: refs_secs,
+            ..
+        } = &appendix.arguments[2]
+        else {
+            panic!("expected references group");
+        };
+        let ArgumentView::Group {
+            sections: for_entry_secs,
+            ..
+        } = &refs_secs[0].arguments[0]
+        else {
+            panic!("expected for/entry group");
+        };
+        let entry_sec = for_entry_secs
+            .iter()
+            .find(|s| s.label == "entry")
+            .expect("expected entry section");
+        assert_eq!(
+            entry_sec.inline_reference,
+            Some(InlineReferenceView {
+                source: "$noether.book".to_string(),
+                text: "Abstract Algebra (Emmy Noether)".to_string(),
+                href: None,
+                reference_key: Some(resource_key),
+            })
         );
         assert!(!event_log.has_errors());
     }

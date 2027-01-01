@@ -166,6 +166,41 @@ function tokenizeInline(text: string, insideString = false): Token[] {
       continue;
     }
 
+    if (
+      !insideString &&
+      char === "$" &&
+      index + 1 < text.length &&
+      /[A-Za-z]/.test(text[index + 1])
+    ) {
+      const baseEnd = scanEntityName(text, index + 1);
+      const baseHandle = text.slice(index, baseEnd);
+      const fullEnd = scanResourceLocatorTail(text, baseEnd);
+      tokens.push({
+        kind: "command",
+        text: text.slice(index, fullEnd),
+        referenceKey: encodeReferenceKey(baseHandle),
+      });
+      index = fullEnd;
+      continue;
+    }
+
+    if (
+      char === "@" &&
+      (index === 0 || !/[A-Za-z0-9_]/.test(text[index - 1])) &&
+      index + 1 < text.length &&
+      /[A-Za-z]/.test(text[index + 1])
+    ) {
+      const end = scanEntityName(text, index + 1);
+      const handle = text.slice(index, end);
+      tokens.push({
+        kind: "command",
+        text: handle,
+        referenceKey: encodeReferenceKey(handle),
+      });
+      index = end;
+      continue;
+    }
+
     if (char === "<" && text[index - 1] !== "<") {
       const angleMatch = /^<([A-Za-z_][A-Za-z0-9_.-]*)>/.exec(
         text.slice(index),
@@ -268,6 +303,32 @@ function scanString(text: string, start: number): number {
   }
 
   return text.length;
+}
+
+function scanEntityName(text: string, start: number): number {
+  let index = start;
+  while (index < text.length && /[A-Za-z0-9_.-]/.test(text[index])) {
+    index += 1;
+  }
+  while (index > start && text[index - 1] === ".") {
+    index -= 1;
+  }
+  return index;
+}
+
+function scanResourceLocatorTail(text: string, start: number): number {
+  let cursor = start;
+  while (text[cursor] === ":") {
+    const match = /^:(part|chapter|section|page|offset)\{/.exec(
+      text.slice(cursor),
+    );
+    if (!match) {
+      break;
+    }
+    const braceStart = cursor + match[0].length - 1;
+    cursor = scanBalancedGroup(text, braceStart);
+  }
+  return cursor;
 }
 
 function scanCommand(text: string, start: number): number {

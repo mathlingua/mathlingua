@@ -1,4 +1,5 @@
 use super::*;
+use crate::frontend::formulation::{parse_author_header, parse_resource_header};
 use std::collections::{HashSet, VecDeque};
 
 #[derive(Clone, Debug, Default)]
@@ -27,6 +28,10 @@ pub struct RenderRegistry {
     pub(super) topic_titles: HashMap<String, String>,
     /// Bibliographic metadata keyed by the dotted path after the `$` sigil.
     pub(super) resources: HashMap<String, ResourceRender>,
+    /// Person metadata keyed by the dotted path after the `@` sigil.
+    pub(super) people: HashMap<String, PersonRender>,
+    /// Lowercased, whitespace-normalized person display names mapped to `@` handles.
+    pub(super) person_names: HashMap<String, String>,
     /// Whether resolved command renderings should carry clickable reference keys.
     pub(super) link_references: bool,
     /// Item-local expression aliases declared in `Appendix: . aliases:`.
@@ -145,10 +150,23 @@ pub(super) struct ResourceRender {
     offset: u64,
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct PersonRender {
+    primary_name: String,
+    reference_key: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::backend::view) struct RenderedResourceReference {
     pub text: String,
     pub href: Option<String>,
+    pub reference_key: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::backend::view) struct RenderedPersonReference {
+    pub text: String,
+    pub reference_key: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -272,12 +290,13 @@ pub fn build_render_registry(
         for item in &file.document.items {
             collect_writing_aliases(item, &mut registry);
             collect_mapping_writing(item, &mut registry);
-            collect_resource(item, &mut registry);
+            collect_person(item, &mut registry);
         }
     }
 
     for file in files {
         for item in &file.document.items {
+            collect_resource(item, &mut registry);
             for entry in render_entries(item) {
                 registry.commands.insert(entry.signature, entry.render);
             }
@@ -612,6 +631,7 @@ pub(in crate::backend::view) fn render_resource_reference(
         return RenderedResourceReference {
             text: fallback,
             href: None,
+            reference_key: None,
         };
     };
 
@@ -642,8 +662,49 @@ pub(in crate::backend::view) fn render_resource_reference(
         }
         url.clone()
     });
+    let ref_key = registry
+        .link_references
+        .then(|| reference_key(&format!("${key}")));
 
-    RenderedResourceReference { text, href }
+    RenderedResourceReference {
+        text,
+        href,
+        reference_key: ref_key,
+    }
+}
+
+/// Resolves an author/person reference (either an `@handle` or a display name
+/// matching a registered `Person:` item) to its display label and optional
+/// clickable reference key.
+pub(in crate::backend::view) fn render_person_reference(
+    raw: &str,
+    registry: &RenderRegistry,
+) -> Option<RenderedPersonReference> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Ok(header) = parse_author_header(trimmed) {
+        let key = header.parts.join(".");
+        let person = registry.people.get(&key)?;
+        return Some(RenderedPersonReference {
+            text: person.primary_name.clone(),
+            reference_key: registry
+                .link_references
+                .then(|| person.reference_key.clone()),
+        });
+    }
+
+    let normalized = normalize_person_name(trimmed);
+    let handle = registry.person_names.get(&normalized)?;
+    let person = registry.people.get(handle)?;
+    Some(RenderedPersonReference {
+        text: trimmed.to_string(),
+        reference_key: registry
+            .link_references
+            .then(|| person.reference_key.clone()),
+    })
 }
 
 /// Resolves the rendered title for a top-level `Topic:` heading string.
@@ -698,14 +759,19 @@ pub(in crate::backend::view) fn definition_reference_keys_for_heading(
     let Some(heading) = heading else {
         return Vec::new();
     };
-    let Ok(header) = parse_command_header(heading) else {
-        return Vec::new();
-    };
-
-    command_header_signatures(&header)
-        .into_iter()
-        .map(|signature| reference_key(&signature.signature))
-        .collect()
+    if let Ok(header) = parse_command_header(heading) {
+        return command_header_signatures(&header)
+            .into_iter()
+            .map(|signature| reference_key(&signature.signature))
+            .collect();
+    }
+    if let Ok(header) = parse_resource_header(heading) {
+        return vec![reference_key(&format!("${}", header.parts.join(".")))];
+    }
+    if let Ok(header) = parse_author_header(heading) {
+        return vec![reference_key(&format!("@{}", header.parts.join(".")))];
+    }
+    Vec::new()
 }
 
 pub(in crate::backend::view) fn render_formulation_latex(
@@ -1092,6 +1158,47 @@ pub(super) fn primary_written_text(section: &WrittenSection) -> String {
 /// name requires updating both.
 const TITLE_WRITTEN_CLASS: &str = "mlg-title-written";
 
+fn collect_person(item: &TopLevelItem, registry: &mut RenderRegistry) {
+    let TopLevelItem::Person(group) = item else {
+        return;
+    };
+
+    let key = group.heading.parts.join(".");
+    let primary_name = group
+        .person
+        .arguments
+        .first()
+        .map(|name| name.0.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| title_case_label(&key));
+    let ref_key = reference_key(&format!("@{key}"));
+
+    registry.people.insert(
+        key.clone(),
+        PersonRender {
+            primary_name,
+            reference_key: ref_key,
+        },
+    );
+
+    for name in &group.person.arguments {
+        let normalized = normalize_person_name(&name.0);
+        if !normalized.is_empty() {
+            registry
+                .person_names
+                .entry(normalized)
+                .or_insert_with(|| key.clone());
+        }
+    }
+}
+
+fn normalize_person_name(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase()
+}
+
 fn collect_resource(item: &TopLevelItem, registry: &mut RenderRegistry) {
     let TopLevelItem::Resource(group) = item else {
         return;
@@ -1106,7 +1213,15 @@ fn collect_resource(item: &TopLevelItem, registry: &mut RenderRegistry) {
         match item {
             ResourceItem::Title(group) => title = Some(group.title.argument.0.clone()),
             ResourceItem::Author(group) => {
-                authors.extend(group.author.arguments.iter().map(|author| author.0.clone()))
+                authors.extend(group.author.arguments.iter().map(|author| {
+                    let trimmed = author.0.trim();
+                    if let Ok(header) = parse_author_header(trimmed)
+                        && let Some(person) = registry.people.get(&header.parts.join("."))
+                    {
+                        return person.primary_name.clone();
+                    }
+                    author.0.clone()
+                }))
             }
             ResourceItem::Url(group) => url = Some(group.url.argument.0.clone()),
             ResourceItem::Offset(group) => {

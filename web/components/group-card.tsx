@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { ArgumentList } from "./argument-list";
+import { ArgumentList, InlineReferenceDisplay } from "./argument-list";
 import type { GroupView, SectionView } from "../lib/types";
 import { LatexRenderer } from "./latex-renderer";
 import { MathLinguaSource } from "./mathlingua-source";
@@ -21,6 +21,8 @@ interface GroupCardProps {
   onReferenceClick?: (referenceKey: string) => void;
   /** Optional close action shown for inline definition cards. */
   onClose?: () => void;
+  /** Whether a theorem proof should render inside a collapsed-by-default accordion. */
+  collapsibleProof?: boolean;
   /** Whether resolved expression types are visible. */
   showTypes?: boolean;
   /** Optional definition trail or child cards rendered below the card face. */
@@ -36,11 +38,13 @@ export function GroupCard({
   group,
   onReferenceClick,
   onClose,
+  collapsibleProof = false,
   showTypes = false,
   children,
 }: GroupCardProps) {
   const [showSupportSections, setShowSupportSections] = useState(false);
   const [showSource, setShowSource] = useState(false);
+  const [showProof, setShowProof] = useState(false);
   const [showProofSource, setShowProofSource] = useState(false);
   const headingTooltip = group.heading ?? undefined;
   const headingParts = group.heading_latex
@@ -214,6 +218,7 @@ export function GroupCard({
             {resourceCard ? (
               <ResourceCardDetails
                 card={resourceCard}
+                onReferenceClick={onReferenceClick}
                 showHiddenFields={showSupportSections}
               />
             ) : null}
@@ -234,7 +239,17 @@ export function GroupCard({
                       <span className={sectionStyles.sectionLabel}>
                         {section.label}
                       </span>
-                      {section.inline_argument ? (
+                      {section.inline_reference ? (
+                        <span className={sectionStyles.inlineArgument}>
+                          <InlineReferenceDisplay
+                            href={section.inline_reference.href ?? null}
+                            onReferenceClick={onReferenceClick}
+                            referenceKey={section.inline_reference.reference_key}
+                            source={section.inline_reference.source}
+                            text={section.inline_reference.text}
+                          />
+                        </span>
+                      ) : section.inline_argument ? (
                         section.inline_latex ? (
                           <span
                             className={`${sectionStyles.inlineArgument} ${sectionStyles.inlineArgumentLatex}`}
@@ -326,51 +341,114 @@ export function GroupCard({
       </div>
       {children}
       {proofText ? (
-        <article className={styles.proof}>
-          <header className={styles.proofHeader}>
-            <h4 className={styles.proofHeading}>Proof</h4>
-            {proofSource ? (
+        collapsibleProof ? (
+          <div className={styles.proofAccordion}>
+            <div className={styles.proofAccordionHeader}>
               <button
-                aria-label={
-                  showProofSource
-                    ? "Show rendered proof"
-                    : "Show proof MathLingua source"
-                }
-                aria-pressed={showProofSource}
-                className={`${styles.iconToggle} ${styles.proofSourceToggle}`}
-                onClick={() => setShowProofSource((value) => !value)}
-                title={
-                  showProofSource
-                    ? "Show rendered proof"
-                    : "Show proof MathLingua source"
-                }
+                aria-expanded={showProof}
+                className={styles.proofAccordionToggle}
+                onClick={() => setShowProof((value) => !value)}
                 type="button"
               >
-                {showProofSource ? <CardIcon /> : <CodeIcon />}
+                <span
+                  aria-hidden="true"
+                  className={styles.proofAccordionChevron}
+                />
+                <span className={styles.proofAccordionTitle}>Proof</span>
               </button>
-            ) : null}
-          </header>
-          {showProofSource && proofSource ? (
-            <div className={styles.proofSource}>
-              <MathLinguaSource
-                onReferenceClick={onReferenceClick}
-                source={proofSource}
-              />
+              {showProof && proofSource ? (
+                <button
+                  aria-label={
+                    showProofSource
+                      ? "Show rendered proof"
+                      : "Show proof MathLingua source"
+                  }
+                  aria-pressed={showProofSource}
+                  className={`${styles.iconToggle} ${styles.proofSourceToggle}`}
+                  onClick={() => setShowProofSource((value) => !value)}
+                  title={
+                    showProofSource
+                      ? "Show rendered proof"
+                      : "Show proof MathLingua source"
+                  }
+                  type="button"
+                >
+                  {showProofSource ? <CardIcon /> : <CodeIcon />}
+                </button>
+              ) : null}
             </div>
-          ) : (
-            <div className={styles.proofContent}>
-              <div className={styles.proofBody}>
-                <MarkdownText
+            {showProof ? (
+              <div className={styles.proofAccordionBody}>
+                {showProofSource && proofSource ? (
+                  <div className={styles.proofSource}>
+                    <MathLinguaSource
+                      onReferenceClick={onReferenceClick}
+                      source={proofSource}
+                    />
+                  </div>
+                ) : (
+                  <div className={styles.proofContent}>
+                    <div className={styles.proofBody}>
+                      <MarkdownText
+                        onReferenceClick={onReferenceClick}
+                        text={proofText}
+                      />
+                    </div>
+                    <span aria-label="End of proof" className={styles.proofEnd}>
+                      <LatexRenderer latex={"\\Box"} />
+                    </span>
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        ) : (
+          <article className={styles.proof}>
+            <header className={styles.proofHeader}>
+              <h4 className={styles.proofHeading}>Proof</h4>
+              {proofSource ? (
+                <button
+                  aria-label={
+                    showProofSource
+                      ? "Show rendered proof"
+                      : "Show proof MathLingua source"
+                  }
+                  aria-pressed={showProofSource}
+                  className={`${styles.iconToggle} ${styles.proofSourceToggle}`}
+                  onClick={() => setShowProofSource((value) => !value)}
+                  title={
+                    showProofSource
+                      ? "Show rendered proof"
+                      : "Show proof MathLingua source"
+                  }
+                  type="button"
+                >
+                  {showProofSource ? <CardIcon /> : <CodeIcon />}
+                </button>
+              ) : null}
+            </header>
+            {showProofSource && proofSource ? (
+              <div className={styles.proofSource}>
+                <MathLinguaSource
                   onReferenceClick={onReferenceClick}
-                  text={proofText}
+                  source={proofSource}
                 />
               </div>
-              <span aria-label="End of proof" className={styles.proofEnd}>
-                <LatexRenderer latex={"\\Box"} />
-              </span>
-            </div>
-          )}
-        </article>
+            ) : (
+              <div className={styles.proofContent}>
+                <div className={styles.proofBody}>
+                  <MarkdownText
+                    onReferenceClick={onReferenceClick}
+                    text={proofText}
+                  />
+                </div>
+                <span aria-label="End of proof" className={styles.proofEnd}>
+                  <LatexRenderer latex={"\\Box"} />
+                </span>
+              </div>
+            )}
+          </article>
+        )
       ) : null}
     </section>
   );
@@ -444,18 +522,26 @@ interface ResourceCardData {
   fields: ResourceField[];
 }
 
+interface ResourceFieldValue {
+  text: string;
+  referenceKey: string | null;
+  source?: string;
+}
+
 interface ResourceField {
   label: string;
-  values: string[];
+  values: ResourceFieldValue[];
   kind: "inline" | "link" | "description";
   hidden: boolean;
 }
 
 function ResourceCardDetails({
   card,
+  onReferenceClick,
   showHiddenFields,
 }: {
   card: ResourceCardData;
+  onReferenceClick?: (referenceKey: string) => void;
   showHiddenFields: boolean;
 }) {
   const descriptionFields = card.fields.filter(
@@ -480,17 +566,28 @@ function ResourceCardDetails({
               <dd className={styles.resourceMetaValue}>
                 {field.values.map((value, index) => (
                   <span className={styles.resourceMetaItem} key={index}>
-                    {field.kind === "link" && isSafeResourceHref(value) ? (
+                    {value.referenceKey && onReferenceClick ? (
+                      <button
+                        className={styles.resourceMetaButton}
+                        data-mlg-ref={value.referenceKey}
+                        onClick={() => onReferenceClick(value.referenceKey!)}
+                        title={value.source ?? value.text}
+                        type="button"
+                      >
+                        <MarkdownInline text={value.text} />
+                      </button>
+                    ) : field.kind === "link" &&
+                      isSafeResourceHref(value.text) ? (
                       <a
                         className={styles.resourceDataLink}
-                        href={value}
+                        href={value.text}
                         rel="noreferrer"
                         target="_blank"
                       >
-                        {value}
+                        {value.text}
                       </a>
                     ) : (
-                      <MarkdownInline text={value} />
+                      <MarkdownInline text={value.text} />
                     )}
                   </span>
                 ))}
@@ -502,7 +599,11 @@ function ResourceCardDetails({
       {descriptionFields.map((field) => (
         <div className={styles.resourceDescription} key={field.label}>
           {field.values.map((value, index) => (
-            <MarkdownText key={index} text={value} />
+            <MarkdownText
+              key={index}
+              onReferenceClick={onReferenceClick}
+              text={value.text}
+            />
           ))}
         </div>
       ))}
@@ -523,7 +624,7 @@ function buildResourceCard(group: GroupView): ResourceCardData | null {
     return null;
   }
 
-  const rawFields = new Map<string, string[]>();
+  const rawFields = new Map<string, ResourceFieldValue[]>();
 
   for (const argument of resourceSection.arguments) {
     if (argument.kind !== "group") {
@@ -531,7 +632,7 @@ function buildResourceCard(group: GroupView): ResourceCardData | null {
     }
 
     for (const section of argument.sections) {
-      const values = sectionTextValues(section);
+      const values = sectionFieldValues(section);
 
       if (values.length === 0) {
         continue;
@@ -545,10 +646,14 @@ function buildResourceCard(group: GroupView): ResourceCardData | null {
   }
 
   const title =
-    rawFields.get("title")?.[0] ??
+    rawFields.get("title")?.[0]?.text ??
     readableResourceHeading(group.heading) ??
     "Resource";
-  const href = rawFields.get("url")?.find(isSafeResourceHref) ?? null;
+  const href =
+    rawFields
+      .get("url")
+      ?.map((v) => v.text)
+      .find(isSafeResourceHref) ?? null;
   const fields: ResourceField[] = [];
 
   for (const label of RESOURCE_FIELD_ORDER) {
@@ -613,20 +718,40 @@ const RESOURCE_FIELD_ORDER = [
   "description",
 ];
 
-function sectionTextValues(section: SectionView): string[] {
-  const values: string[] = [];
+function sectionFieldValues(section: SectionView): ResourceFieldValue[] {
+  const values: ResourceFieldValue[] = [];
 
-  if (section.inline_argument) {
-    values.push(stripQuotedText(section.inline_argument));
+  if (section.inline_reference) {
+    values.push({
+      text: section.inline_reference.text,
+      referenceKey: section.inline_reference.reference_key ?? null,
+      source: section.inline_reference.source,
+    });
+  } else if (section.inline_argument) {
+    values.push({
+      text: stripQuotedText(section.inline_argument),
+      referenceKey: null,
+    });
   }
 
   for (const argument of section.arguments) {
-    if (argument.kind === "text" || argument.kind === "formulation") {
-      values.push(argument.text);
+    if (argument.kind === "reference") {
+      values.push({
+        text: argument.text,
+        referenceKey: argument.reference_key ?? null,
+        source: argument.source,
+      });
+    } else if (argument.kind === "text" || argument.kind === "formulation") {
+      values.push({
+        text: argument.text,
+        referenceKey: null,
+      });
     }
   }
 
-  return values.map((value) => value.trim()).filter(Boolean);
+  return values
+    .map((value) => ({ ...value, text: value.text.trim() }))
+    .filter((value) => value.text.length > 0);
 }
 
 function stripQuotedText(text: string): string {

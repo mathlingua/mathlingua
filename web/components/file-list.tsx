@@ -608,8 +608,15 @@ export function FileList({
                       return (
                         <PageItem
                           anchorId={anchorId}
+                          definitionIndex={definitionIndex}
                           key={itemKey}
+                          loadedDefinitions={loadedDefinitions}
+                          onCloseDefinition={handleCloseDefinition}
+                          onCloseDefinitionTrail={handleCloseDefinitionTrail}
+                          onReferenceClick={handleReferenceClick}
                           page={item.page}
+                          showTypes={showTypes}
+                          trail={trail}
                         />
                       );
                     }
@@ -784,6 +791,74 @@ function ChapterMark() {
  * Chapter-opener header shown when the reader lands on a section's page. It
  * announces the move into a new part of the collection, like a book divider.
  */
+function DefinitionTrail({
+  anchorId,
+  definitionIndex,
+  loadedDefinitions,
+  onCloseDefinition,
+  onCloseDefinitionTrail,
+  onReferenceClick,
+  showTypes,
+  trail,
+}: {
+  anchorId: string;
+  definitionIndex: Map<string, DefinitionIndexEntry>;
+  loadedDefinitions?: Record<string, GroupView>;
+  onCloseDefinition: (rootAnchorId: string, index: number) => void;
+  onCloseDefinitionTrail: (rootAnchorId: string) => void;
+  onReferenceClick: (rootAnchorId: string, referenceKey: string) => void;
+  showTypes: boolean;
+  trail: string[];
+}) {
+  if (trail.length === 0) {
+    return null;
+  }
+
+  return (
+    <div className={styles.definitionTrail}>
+      <button
+        aria-label="Close all definitions"
+        className={styles.definitionTrailClose}
+        onClick={() => onCloseDefinitionTrail(anchorId)}
+        title="Close all definitions"
+        type="button"
+      >
+        <DefinitionTrailCloseIcon />
+      </button>
+      {trail.map((referenceKey, trailIndex) => {
+        const definition =
+          definitionIndex.get(referenceKey)?.group ??
+          loadedDefinitions?.[referenceKey];
+
+        if (!definition) {
+          return <LoadingDefinition key={`${referenceKey}-${trailIndex}`} />;
+        }
+
+        return (
+          <div
+            className={styles.definitionTrailItem}
+            key={`${referenceKey}-${trailIndex}`}
+          >
+            <GroupCard
+              anchorId={`${makeGroupAnchor(
+                definition,
+                `${anchorId}-definition-${trailIndex}`,
+              )}-definition-${trailIndex}`}
+              collapsibleProof
+              group={definition}
+              showTypes={showTypes}
+              onClose={() => onCloseDefinition(anchorId, trailIndex)}
+              onReferenceClick={(nextReferenceKey) =>
+                onReferenceClick(anchorId, nextReferenceKey)
+              }
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function GroupStack({
   anchorId,
   definitionIndex,
@@ -815,50 +890,16 @@ function GroupStack({
           onReferenceClick(anchorId, referenceKey)
         }
       >
-        {trail.length > 0 ? (
-          <div className={styles.definitionTrail}>
-            <button
-              aria-label="Close all definitions"
-              className={styles.definitionTrailClose}
-              onClick={() => onCloseDefinitionTrail(anchorId)}
-              title="Close all definitions"
-              type="button"
-            >
-              <DefinitionTrailCloseIcon />
-            </button>
-            {trail.map((referenceKey, trailIndex) => {
-              const definition =
-                definitionIndex.get(referenceKey)?.group ??
-                loadedDefinitions?.[referenceKey];
-
-              if (!definition) {
-                return (
-                  <LoadingDefinition key={`${referenceKey}-${trailIndex}`} />
-                );
-              }
-
-              return (
-                <div
-                  className={styles.definitionTrailItem}
-                  key={`${referenceKey}-${trailIndex}`}
-                >
-                  <GroupCard
-                    anchorId={`${makeGroupAnchor(
-                      definition,
-                      `${anchorId}-definition-${trailIndex}`,
-                    )}-definition-${trailIndex}`}
-                    group={definition}
-                    showTypes={showTypes}
-                    onClose={() => onCloseDefinition(anchorId, trailIndex)}
-                    onReferenceClick={(nextReferenceKey) =>
-                      onReferenceClick(anchorId, nextReferenceKey)
-                    }
-                  />
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
+        <DefinitionTrail
+          anchorId={anchorId}
+          definitionIndex={definitionIndex}
+          loadedDefinitions={loadedDefinitions}
+          onCloseDefinition={onCloseDefinition}
+          onCloseDefinitionTrail={onCloseDefinitionTrail}
+          onReferenceClick={onReferenceClick}
+          showTypes={showTypes}
+          trail={trail}
+        />
       </GroupCard>
     </div>
   );
@@ -902,7 +943,18 @@ function DividerPage({
           const anchorId = makeGroupAnchor(item, `preface-${index}`);
           const key = item.id || `preface-${index}`;
           return item.page ? (
-            <PageItem anchorId={anchorId} key={key} page={item.page} />
+            <PageItem
+              anchorId={anchorId}
+              definitionIndex={definitionIndex}
+              key={key}
+              loadedDefinitions={loadedDefinitions}
+              onCloseDefinition={onCloseDefinition}
+              onCloseDefinitionTrail={onCloseDefinitionTrail}
+              onReferenceClick={onReferenceClick}
+              page={item.page}
+              showTypes={showTypes}
+              trail={definitionTrails[anchorId] ?? []}
+            />
           ) : (
             <GroupStack
               anchorId={anchorId}
@@ -1011,14 +1063,49 @@ function LoadingDefinition() {
   );
 }
 
-function PageItem({ anchorId, page }: { anchorId: string; page: PageView }) {
+function PageItem({
+  anchorId,
+  definitionIndex,
+  loadedDefinitions,
+  onCloseDefinition,
+  onCloseDefinitionTrail,
+  onReferenceClick,
+  page,
+  showTypes,
+  trail,
+}: {
+  anchorId: string;
+  definitionIndex: Map<string, DefinitionIndexEntry>;
+  loadedDefinitions?: Record<string, GroupView>;
+  onCloseDefinition: (rootAnchorId: string, index: number) => void;
+  onCloseDefinitionTrail: (rootAnchorId: string) => void;
+  onReferenceClick: (rootAnchorId: string, referenceKey: string) => void;
+  page: PageView;
+  showTypes: boolean;
+  trail: string[];
+}) {
   if (page.kind === "Text") {
     return (
       <section
         className={`${styles.pageItem} ${styles.pageText}`}
         id={anchorId}
       >
-        <MarkdownText text={page.text} />
+        <MarkdownText
+          onReferenceClick={(referenceKey) =>
+            onReferenceClick(anchorId, referenceKey)
+          }
+          text={page.text}
+        />
+        <DefinitionTrail
+          anchorId={anchorId}
+          definitionIndex={definitionIndex}
+          loadedDefinitions={loadedDefinitions}
+          onCloseDefinition={onCloseDefinition}
+          onCloseDefinitionTrail={onCloseDefinitionTrail}
+          onReferenceClick={onReferenceClick}
+          showTypes={showTypes}
+          trail={trail}
+        />
       </section>
     );
   }

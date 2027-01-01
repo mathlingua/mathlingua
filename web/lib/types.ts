@@ -131,10 +131,24 @@ export type SectionView = {
   inline_argument: string | null;
   /** Backend-rendered LaTeX for the inline argument, if available. */
   inline_latex: string | null;
+  /** Resolved inline resource or author/person reference, if available. */
+  inline_reference?: InlineReferenceView | null;
   /** Resolved expression types for the inline formulation, when available. */
   inline_type_info?: TypeEntryView[];
   /** Block arguments nested under this section. */
   arguments: ArgumentView[];
+};
+
+/** Resolved inline `$resource` or `@person`/author citation on a section header. */
+export type InlineReferenceView = {
+  /** Original citation source, without optional quotes. */
+  source: string;
+  /** Human-readable display label. */
+  text: string;
+  /** Optional direct external URL (such as a PDF page link). */
+  href?: string | null;
+  /** Reference key resolving to the target `Resource:` or `Person:` card. */
+  reference_key?: string | null;
 };
 
 /** Serialized representation of a section argument. */
@@ -172,14 +186,16 @@ export type ArgumentView =
       label?: string | null;
     }
   | {
-      /** A resolved bibliographic `$resource` citation. */
+      /** A resolved bibliographic `$resource` or `@person`/author citation. */
       kind: "reference";
       /** Original citation source, without optional quotes. */
       source: string;
-      /** Resource title followed by its authors in parentheses. */
+      /** Resource title with authors, person name, or source when unresolved. */
       text: string;
       /** Direct or page-adjusted resource URL, when one was declared. */
       href: string | null;
+      /** Reference key resolving to the target `Resource:` or `Person:` card. */
+      reference_key?: string | null;
       /**
        * Optional label for labeled reference (e.g. `[label]: $resource`).
        */

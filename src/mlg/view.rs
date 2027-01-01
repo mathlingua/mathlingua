@@ -884,6 +884,7 @@ mod tests {
                         label: "Title".to_string(),
                         inline_argument: Some("\"Example\"".to_string()),
                         inline_latex: None,
+                        inline_reference: None,
                         inline_type_info: Vec::new(),
                         arguments: vec![],
                     }],

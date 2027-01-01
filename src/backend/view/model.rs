@@ -77,9 +77,28 @@ pub struct SectionView {
     pub label: String,
     pub inline_argument: Option<String>,
     pub inline_latex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_reference: Option<InlineReferenceView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inline_type_info: Vec<TypeEntryView>,
     pub arguments: Vec<ArgumentView>,
+}
+
+/// A resolved inline `$resource` or `@person`/author citation attached directly
+/// to a section header (e.g. `entry: $some.book:page{4}`, `author: "Euclid"`,
+/// or `discoverer: "@ada"`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InlineReferenceView {
+    /// Original citation source, without optional quotes.
+    pub source: String,
+    /// Human-readable display label.
+    pub text: String,
+    /// Optional external URL (such as a PDF page link for resources).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub href: Option<String>,
+    /// Definition key resolving to the target `Resource:` or `Person:` card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_key: Option<String>,
 }
 
 /// One expression or subexpression and the types resolved for it.
@@ -115,12 +134,15 @@ pub enum ArgumentView {
         label: Option<String>,
     },
     Reference {
-        /// Original `$resource[:page{n}]` source, without optional quotes.
+        /// Original `$resource[:page{n}]` or `@person`/author source, without optional quotes.
         source: String,
-        /// Resolved resource title with its authors, or the source when unresolved.
+        /// Resolved resource title with its authors, person name, or source when unresolved.
         text: String,
         /// Resource URL, adjusted to the requested physical PDF page when possible.
         href: Option<String>,
+        /// Definition key resolving to the target `Resource:` or `Person:` card.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference_key: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
     },

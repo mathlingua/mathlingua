@@ -128,42 +128,25 @@ export function ArgumentList({
           {argument.kind === "reference" ? (
             argument.label ? (
               <div className={styles.labeledFormulation}>
-                {argument.href && isSafeReferenceHref(argument.href) ? (
-                  <a
-                    className={styles.referenceLink}
-                    href={argument.href}
-                    rel="noreferrer"
-                    target="_blank"
-                    title={argument.source}
-                  >
-                    <MarkdownInline text={argument.text} />
-                  </a>
-                ) : (
-                  <span
-                    className={styles.referenceText}
-                    title={argument.source}
-                  >
-                    <MarkdownInline text={argument.text} />
-                  </span>
-                )}
+                <InlineReferenceDisplay
+                  href={argument.href}
+                  onReferenceClick={onReferenceClick}
+                  referenceKey={argument.reference_key}
+                  source={argument.source}
+                  text={argument.text}
+                />
                 <span className={styles.formulationLabel}>
                   [{argument.label}]
                 </span>
               </div>
-            ) : argument.href && isSafeReferenceHref(argument.href) ? (
-              <a
-                className={styles.referenceLink}
-                href={argument.href}
-                rel="noreferrer"
-                target="_blank"
-                title={argument.source}
-              >
-                <MarkdownInline text={argument.text} />
-              </a>
             ) : (
-              <span className={styles.referenceText} title={argument.source}>
-                <MarkdownInline text={argument.text} />
-              </span>
+              <InlineReferenceDisplay
+                href={argument.href}
+                onReferenceClick={onReferenceClick}
+                referenceKey={argument.reference_key}
+                source={argument.source}
+                text={argument.text}
+              />
             )
           ) : null}
           {argument.kind === "group" ? (
@@ -180,7 +163,17 @@ export function ArgumentList({
                     <span className={sectionStyles.sectionLabel}>
                       {section.label}
                     </span>
-                    {section.inline_argument ? (
+                    {section.inline_reference ? (
+                      <span className={sectionStyles.inlineArgument}>
+                        <InlineReferenceDisplay
+                          href={section.inline_reference.href ?? null}
+                          onReferenceClick={onReferenceClick}
+                          referenceKey={section.inline_reference.reference_key}
+                          source={section.inline_reference.source}
+                          text={section.inline_reference.text}
+                        />
+                      </span>
+                    ) : section.inline_argument ? (
                       section.inline_latex ? (
                         <span
                           className={`${sectionStyles.inlineArgument} ${sectionStyles.inlineArgumentLatex}`}
@@ -215,6 +208,71 @@ export function ArgumentList({
         </li>
       ))}
     </ul>
+  );
+}
+
+/** Renders a resolved resource or author/person reference; clicking opens its card when linked. */
+export function InlineReferenceDisplay({
+  href,
+  onReferenceClick,
+  referenceKey,
+  source,
+  text,
+}: {
+  href?: string | null;
+  onReferenceClick?: (referenceKey: string) => void;
+  referenceKey?: string | null;
+  source: string;
+  text: string;
+}) {
+  const safeHref = href && isSafeReferenceHref(href) ? href : null;
+
+  if (referenceKey && onReferenceClick) {
+    return (
+      <span className={styles.referenceInlineGroup}>
+        <button
+          className={styles.referenceButton}
+          data-mlg-ref={referenceKey}
+          onClick={() => onReferenceClick(referenceKey)}
+          title={source}
+          type="button"
+        >
+          <MarkdownInline text={text} />
+        </button>
+        {safeHref ? (
+          <a
+            aria-label={`Open external link for ${text}`}
+            className={styles.referenceExternalLink}
+            href={safeHref}
+            rel="noreferrer"
+            target="_blank"
+            title={safeHref}
+          >
+            ↗
+          </a>
+        ) : null}
+      </span>
+    );
+  }
+
+  if (safeHref) {
+    return (
+      <a
+        className={styles.referenceLink}
+        href={safeHref}
+        rel="noreferrer"
+        target="_blank"
+        title={source}
+      >
+        <MarkdownInline text={text} />
+      </a>
+    );
+  }
+
+  return (
+    <span className={styles.referenceText} title={source}>
+      <MarkdownInline text={text} />
+    </span>
   );
 }
 

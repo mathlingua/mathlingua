@@ -91,6 +91,66 @@
   line-height: var(--viewer-spacing-formulation-line-height, 1.35);
 }
 
+.referenceInlineGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.referenceButton {
+  min-width: 0;
+  padding: 0 0.14em;
+  margin: 0 -0.14em;
+  border: none;
+  border-radius: var(--radius-inline-ref);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(1rem * var(--viewer-font-scale, 1));
+  line-height: var(--viewer-spacing-formulation-line-height, 1.35);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 38%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.15em;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    text-decoration-color 120ms ease;
+}
+
+.referenceButton:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+
+.referenceButton:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.referenceExternalLink {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: calc(0.86rem * var(--viewer-font-scale, 1));
+  line-height: 1;
+  text-decoration: none;
+  padding: 0.08rem 0.2rem;
+  border-radius: var(--radius-inline-ref);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.referenceExternalLink:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
 .referenceLink,
 .referenceText {
   min-width: 0;

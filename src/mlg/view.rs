@@ -446,11 +446,14 @@ fn drain_refresh_events(receiver: &Receiver<ViewRefreshMessage>, event_log: &mut
 }
 
 fn write_collection_view_data(path: &Path, collection_view: &CollectionView) -> io::Result<()> {
+    use std::io::Write;
     let temp_path = temporary_view_data_path(path);
     let result = (|| {
         let file = fs::File::create(&temp_path)?;
-        to_writer(file, collection_view)
+        let mut writer = io::BufWriter::new(file);
+        to_writer(&mut writer, collection_view)
             .map_err(|error| io::Error::other(format!("Failed to write view data: {error}")))?;
+        writer.flush()?;
         fs::rename(&temp_path, path)?;
         Ok(())
     })();

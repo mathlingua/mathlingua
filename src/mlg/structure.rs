@@ -58,10 +58,9 @@ pub fn structure(
     }
 
     let starting_event_count = event_log.events().len();
-    let mut collection = SourceCollection::load_allowing_missing_ids(cwd, &mut event_log, ORIGIN);
-    collection.run_view_check_passes(&mut event_log, ORIGIN);
+    let collection = SourceCollection::load_allowing_missing_ids(cwd, &mut event_log, ORIGIN);
 
-    let view = collection.build_view(&mut event_log);
+    let view = collection.build_lightweight_index(&mut event_log);
     let report = view.as_ref().map(build_structure_report);
 
     if let Some(ref report) = report {

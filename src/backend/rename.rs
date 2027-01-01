@@ -1,4 +1,4 @@
-use crate::backend::definition::load_collection_files;
+use crate::backend::definition::{load_collection_files, parse_in_memory};
 use crate::backend::semantic::{plan_rename, prepare_rename as prepare_rename_in_files};
 use std::path::Path;
 pub use crate::backend::semantic::{
@@ -7,18 +7,18 @@ pub use crate::backend::semantic::{
 
 /// If `offset` lies on the command signature of a top-level item's heading in
 /// `target` (whose current buffer is `target_source`), report the signature's
-/// span and text so the editor can seed a rename. The collection rooted at (or
-/// above) `root` supplies the target's headings; other files are not needed.
+/// span and text so the editor can seed a rename. Other files in the collection
+/// are not needed.
 ///
 /// The lookup is read-only and reflects unsaved edits to `target`.
 pub fn prepare_rename(
-    root: &Path,
+    _root: &Path,
     target: &Path,
     target_source: &str,
     offset: usize,
 ) -> Option<RenamePreparation> {
-    let (files, target_index) = load_collection_files(root, target, target_source);
-    prepare_rename_in_files(&files[target_index], offset)
+    let target_file = parse_in_memory(target, target_source);
+    prepare_rename_in_files(&target_file, offset)
 }
 
 /// Compute the edits that rename the command whose heading is under `offset` in

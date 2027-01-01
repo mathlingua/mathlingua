@@ -203,6 +203,179 @@ pub fn build_single_group_view(
     group_view(group, source, type_info, registry, id)
 }
 
+/// Renders only a group's heading LaTeX and parameter destructuring LaTeX
+/// (using an already-scoped registry), avoiding the full `GroupView` section
+/// rendering work when validating LaTeX in `check_group_latex`.
+pub(crate) fn group_heading_and_destructurings_latex(
+    group: &ProtoGroup,
+    registry: &RenderRegistry,
+) -> (Option<String>, Vec<String>) {
+    let kind = group
+        .sections
+        .first()
+        .map(|section| section.label.as_str())
+        .unwrap_or("Group");
+    let primary_inline_argument = group
+        .sections
+        .first()
+        .and_then(|section| section.inline_argument.as_deref());
+
+    let heading_latex = person_heading_latex(kind, &group.sections)
+        .or_else(|| topic_heading_latex(kind, group.heading.as_deref(), registry))
+        .or_else(|| {
+            render_group_heading_latex(
+                kind,
+                group.heading.as_deref(),
+                primary_inline_argument,
+                registry,
+            )
+        })
+        .or_else(|| theorem_like_heading_latex(kind, group.heading.as_deref(), &group.sections));
+    let parameter_destructurings =
+        render_group_parameter_destructurings(kind, group.heading.as_deref(), registry);
+
+    (heading_latex, parameter_destructurings)
+}
+
+/// Builds a lightweight structural/search `CollectionView` directly from
+/// proto-parsed groups without semantic checking or LaTeX/Markdown rendering.
+pub(crate) fn build_lightweight_collection_index(
+    collection_root: &Path,
+    files: &[(&Path, &SourceFileViewMetadata, &str, &[ProtoGroup])],
+    directory_metadata: &[(PathBuf, SourceFileViewMetadata)],
+    preface_files: &[(PathBuf, PathBuf)],
+    event_log: &mut EventLog,
+) -> Option<CollectionView> {
+    let rendered_files = files
+        .iter()
+        .map(|(path, metadata, source, groups)| {
+            let group_sources = source_for_groups(source, groups);
+            let mut items = Vec::with_capacity(groups.len());
+            for (group, group_source) in groups.iter().zip(group_sources) {
+                let id = top_level_group_id(group).unwrap_or_default();
+                let description = documented_description_text(group);
+                if description
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty())
+                {
+                    items.push(GroupView {
+                        id: if id.is_empty() {
+                            "description".to_string()
+                        } else {
+                            format!("{id}-description")
+                        },
+                        kind: "Text".to_string(),
+                        definition_keys: Vec::new(),
+                        heading: None,
+                        heading_latex: None,
+                        parameter_destructurings: Vec::new(),
+                        body_text: None,
+                        description_text: None,
+                        proof_text: None,
+                        proof_source: None,
+                        page: None,
+                        source: String::new(),
+                        has_unverified_justifications: false,
+                        sections: Vec::new(),
+                    });
+                }
+                let kind = group
+                    .sections
+                    .first()
+                    .map(|section| section.label.clone())
+                    .unwrap_or_else(|| "Group".to_string());
+                items.push(GroupView {
+                    id,
+                    kind,
+                    definition_keys: definition_reference_keys_for_heading(
+                        group.heading.as_deref(),
+                    ),
+                    heading: group.heading.clone(),
+                    heading_latex: None,
+                    parameter_destructurings: Vec::new(),
+                    body_text: None,
+                    description_text: None,
+                    proof_text: None,
+                    proof_source: None,
+                    page: None,
+                    source: group_source,
+                    has_unverified_justifications: false,
+                    sections: Vec::new(),
+                });
+            }
+            FileView {
+                path: relative_path(collection_root, path),
+                title: metadata.title.clone(),
+                source: (*source).to_string(),
+                items,
+            }
+        })
+        .collect::<Vec<_>>();
+
+    let mut preface_nonempty: BTreeMap<String, bool> = BTreeMap::new();
+    for (directory, preface_path) in preface_files {
+        let Ok(source) = std::fs::read_to_string(preface_path) else {
+            continue;
+        };
+        let mut proto_log = EventLog::new();
+        let groups = ProtoParser::new(&source, &mut proto_log).parse();
+        for event in proto_log.events() {
+            event_log.push(event.clone().with_file_path(preface_path.clone()));
+        }
+        if has_blocking_user_issues(proto_log.events()) {
+            continue;
+        }
+        preface_nonempty.insert(relative_path(collection_root, directory), !groups.is_empty());
+    }
+
+    let placeholder_preface = || {
+        vec![GroupView {
+            id: String::new(),
+            kind: "Text".to_string(),
+            definition_keys: Vec::new(),
+            heading: None,
+            heading_latex: None,
+            parameter_destructurings: Vec::new(),
+            body_text: None,
+            description_text: None,
+            proof_text: None,
+            proof_source: None,
+            page: None,
+            source: String::new(),
+            has_unverified_justifications: false,
+            sections: Vec::new(),
+        }]
+    };
+
+    Some(CollectionView {
+        title: collection_title(collection_root),
+        preface: Vec::new(),
+        preface_source: None,
+        directories: directory_metadata
+            .iter()
+            .filter(|(_, metadata)| !metadata.hidden)
+            .filter_map(|(path, metadata)| {
+                let path = relative_path(collection_root, path);
+                if path == "content" {
+                    return None;
+                }
+                let has_preface = preface_nonempty.get(&path).copied().unwrap_or(false);
+                Some(DirectoryView {
+                    path,
+                    title: metadata.title.clone(),
+                    preface: if has_preface {
+                        placeholder_preface()
+                    } else {
+                        Vec::new()
+                    },
+                    preface_source: None,
+                })
+            })
+            .collect(),
+        files: rendered_files,
+    })
+}
+
 // =============================================================================
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

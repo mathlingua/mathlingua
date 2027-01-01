@@ -157,6 +157,9 @@ struct ServerState {
     /// Checks waiting for the editor to acknowledge their progress token.
     pending_checks: HashMap<RequestId, PendingCheck>,
     next_progress_id: u64,
+    /// `mtime`-validated parsed files cache for go-to-definition and rename.
+    parsed_file_cache:
+        std::cell::RefCell<HashMap<PathBuf, crate::backend::definition::CachedParsedFile>>,
 }
 
 impl ServerState {
@@ -176,6 +179,7 @@ impl ServerState {
             work_done_progress,
             pending_checks: HashMap::new(),
             next_progress_id: 1,
+            parsed_file_cache: std::cell::RefCell::new(HashMap::new()),
         }
     }
 
@@ -354,7 +358,11 @@ impl ServerState {
         let root = project_root_for(&file_path, self.workspace_root.as_deref());
         let offset = byte_offset_at(text, position.line, position.character)?;
 
-        let site = crate::backend::definition::resolve_definition(&root, &file_path, text, offset)?;
+        let mut cache = self.parsed_file_cache.borrow_mut();
+        let (files, _) = crate::backend::definition::load_collection_files_cached(
+            &root, &file_path, text, &mut cache,
+        );
+        let site = crate::backend::semantic::find_definition(&files, text, offset)?;
 
         let target_uri = Url::from_file_path(&site.path).ok()?;
         let target = Position::new(site.row as u32, site.column as u32);
@@ -425,9 +433,17 @@ impl ServerState {
         let offset = byte_offset_at(text, position.line, position.character)
             .ok_or("The cursor is out of range")?;
 
-        let edits =
-            crate::backend::rename::resolve_rename(&root, &file_path, text, offset, &new_name)
-                .map_err(rename_error_message)?;
+        let mut cache = self.parsed_file_cache.borrow_mut();
+        let (files, target_index) = crate::backend::definition::load_collection_files_cached(
+            &root, &file_path, text, &mut cache,
+        );
+        let edits = crate::backend::semantic::plan_rename(
+            &files,
+            &files[target_index],
+            offset,
+            &new_name,
+        )
+        .map_err(rename_error_message)?;
 
         Ok(workspace_edit_from_edits(edits))
     }

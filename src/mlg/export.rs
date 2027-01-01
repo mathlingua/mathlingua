@@ -8,10 +8,9 @@ use serde::Serialize;
 use serde_json::to_writer_pretty;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io;
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct ExportResult {
     pub event_log: EventLog,
@@ -118,17 +117,14 @@ pub(super) fn export_in(
 
     prepare_output_directory(&output, force, event_log)?;
 
-    let temp_dir = create_export_session_dir()?;
-    let data_dir = temp_dir.join(DATA_DIR);
+    let data_dir = output.join(DATA_DIR);
     write_static_export_data(&data_dir, &collection_view)?;
 
     let index = export_viewer_index(&export_options)?;
     copy_embedded_viewer(&output, &index)?;
     write_static_route_indexes(&output, &collection_view, &index)?;
-    copy_dir_contents(&data_dir, &output.join(DATA_DIR))?;
     write_github_pages_files(&output, &export_options)?;
 
-    let _ = fs::remove_dir_all(&temp_dir);
     event_log.user_log(
         Some(ORIGIN),
         format!("Exported static site to {}", output.display()),
@@ -287,23 +283,6 @@ fn write_cname_file(output: &Path, options: &ExportOptions) -> io::Result<()> {
     fs::write(output.join("CNAME"), format!("{cname}\n"))
 }
 
-fn copy_dir_contents(source: &Path, destination: &Path) -> io::Result<()> {
-    fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let source_path = entry.path();
-        let destination_path = destination.join(entry.file_name());
-
-        if entry.file_type()?.is_dir() {
-            copy_dir_contents(&source_path, &destination_path)?;
-        } else {
-            fs::copy(&source_path, &destination_path)?;
-        }
-    }
-
-    Ok(())
-}
-
 fn write_static_export_data(data_dir: &Path, collection: &CollectionView) -> io::Result<()> {
     fs::create_dir_all(data_dir.join("pages"))?;
     fs::create_dir_all(data_dir.join("items"))?;
@@ -363,8 +342,10 @@ fn write_json(path: PathBuf, value: &impl Serialize) -> io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     let file = fs::File::create(path)?;
-    to_writer_pretty(file, value)
-        .map_err(|error| io::Error::other(format!("Failed to write export JSON: {error}")))
+    let mut writer = BufWriter::new(file);
+    to_writer_pretty(&mut writer, value)
+        .map_err(|error| io::Error::other(format!("Failed to write export JSON: {error}")))?;
+    writer.flush()
 }
 
 fn export_item_id(item: &GroupView, file_path: &str, index: usize) -> String {
@@ -432,16 +413,6 @@ fn sanitize_data_file_stem(value: &str) -> String {
     } else {
         sanitized
     }
-}
-
-fn create_export_session_dir() -> io::Result<PathBuf> {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("mlg-export-{}-{unique}", std::process::id()));
-    fs::create_dir(&path)?;
-    Ok(path)
 }
 
 /// Infers the GitHub Pages base path for the collection rooted at `root`, or `None`

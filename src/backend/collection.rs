@@ -1,11 +1,11 @@
 use crate::backend::config::{CONFIG_FILE, validate_config_file};
 use crate::backend::semantic::{
     CollectionTypeInfo, DocumentTypeInfo, check_documents_collecting_all_type_info_with_options,
-    check_documents_collecting_type_info_with_options,
+    check_documents_collecting_type_info_filtered,
 };
 use crate::backend::view::{
     CollectionView, SingleFileViewUpdate, build_collection_view_with_cached_proto_groups,
-    build_single_file_view_with_cached_proto_groups,
+    build_lightweight_collection_index, build_single_file_view_with_cached_proto_groups,
 };
 use crate::events::{Event, EventLocation, EventLog};
 use crate::frontend::{
@@ -47,6 +47,13 @@ impl SourceFileFilter {
         match self {
             Self::All => true,
             Self::Only(files) => event_file_path(event).is_some_and(|path| files.contains(path)),
+        }
+    }
+
+    pub(crate) fn allows_path(&self, path: &Path) -> bool {
+        match self {
+            Self::All => true,
+            Self::Only(files) => files.contains(path) || files.contains(&normalize_path(path)),
         }
     }
 }
@@ -147,6 +154,8 @@ impl SourceCollection {
     }
 
     /// Runs check passes while retaining expression types only for `target_file`.
+    /// Phase 1 still indexes all collection definitions, while Phase 2 validates
+    /// only `target_file` for fast focused view refreshes.
     pub(crate) fn run_single_file_view_check_passes(
         &mut self,
         target_file: &Path,
@@ -158,8 +167,15 @@ impl SourceCollection {
         } else {
             normalize_path(&self.root.join(target_file))
         };
-        let doc_type_info =
-            self.run_check_passes_collecting_type_info(event_log, origin, Some(&resolved_target));
+        let mut selected = BTreeSet::new();
+        selected.insert(resolved_target.clone());
+        let filter = SourceFileFilter::Only(selected);
+        let doc_type_info = self.run_check_passes_filtered(
+            event_log,
+            origin,
+            &filter,
+            Some(&resolved_target),
+        );
         self.view_type_info.clear();
         self.view_type_info
             .insert(resolved_target.clone(), doc_type_info);
@@ -176,7 +192,7 @@ impl SourceCollection {
     ) -> DocumentTypeInfo {
         self.parse_structural(event_log, origin);
         self.check_text_fences(event_log, origin);
-        self.check_semantics(event_log, type_info_for)
+        self.check_semantics(event_log, type_info_for, None)
     }
 
     pub(crate) fn run_check_passes_filtered(
@@ -190,13 +206,12 @@ impl SourceCollection {
             SourceFileFilter::All => {
                 self.run_check_passes_collecting_type_info(event_log, origin, type_info_for)
             }
-            SourceFileFilter::Only(_) => {
+            SourceFileFilter::Only(selected) => {
                 let mut pass_event_log = EventLog::new();
-                let type_info = self.run_check_passes_collecting_type_info(
-                    &mut pass_event_log,
-                    origin,
-                    type_info_for,
-                );
+                self.parse_structural(&mut pass_event_log, origin);
+                self.check_text_fences(&mut pass_event_log, origin);
+                let type_info =
+                    self.check_semantics(&mut pass_event_log, type_info_for, Some(selected));
 
                 for event in pass_event_log.events() {
                     if filter.allows(event) {
@@ -308,12 +323,14 @@ impl SourceCollection {
         &self,
         event_log: &mut EventLog,
         type_info_for: Option<&Path>,
+        only_files: Option<&BTreeSet<PathBuf>>,
     ) -> DocumentTypeInfo {
         let files = self.semantic_files();
-        check_documents_collecting_type_info_with_options(
+        check_documents_collecting_type_info_filtered(
             &files,
             event_log,
             type_info_for,
+            only_files,
             self.allow_missing_ids,
         )
     }
@@ -338,6 +355,41 @@ impl SourceCollection {
             &self.preface_files,
             &self.view_type_info,
             &mut self.proto_groups,
+            event_log,
+        )
+    }
+
+    /// Builds a lightweight structural/search `CollectionView` directly from the
+    /// already-loaded proto-parsed files, skipping structural parsing, semantic
+    /// type checking, and LaTeX/Markdown rendering.
+    pub(crate) fn build_lightweight_index(
+        &self,
+        event_log: &mut EventLog,
+    ) -> Option<CollectionView> {
+        let mut files: Vec<(&Path, &SourceFileViewMetadata, &str, &[ProtoGroup])> =
+            Vec::with_capacity(self.source_files.len());
+        let empty_meta = SourceFileViewMetadata::default();
+        for path in &self.source_files {
+            let metadata = self
+                .source_file_view_metadata
+                .get(path)
+                .unwrap_or(&empty_meta);
+            if metadata.hidden {
+                continue;
+            }
+            let Some(loaded) = self.loaded_source_files.get(path) else {
+                return None;
+            };
+            for event in &loaded.events {
+                event_log.push(event.clone());
+            }
+            files.push((path.as_path(), metadata, loaded.source.as_str(), loaded.groups.as_slice()));
+        }
+        build_lightweight_collection_index(
+            &self.root,
+            &files,
+            &self.source_directory_view_metadata,
+            &self.preface_files,
             event_log,
         )
     }

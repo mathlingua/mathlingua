@@ -1,4 +1,4 @@
-use super::builder::{build_single_group_view, scoped_registry_for_group};
+use super::builder::{group_heading_and_destructurings_latex, scoped_registry_for_group};
 use super::render::{
     RenderRegistry, markdown_code_span_len, math_fragment, render_builtin_command_expression,
     render_command_expression, render_formulation_latex, render_infix_command_expression,
@@ -60,6 +60,9 @@ pub(crate) fn check_collection_latex(
     let mut seen = HashSet::new();
 
     for file in collection.all_parsed_files() {
+        if !filter.allows_path(&file.path) {
+            continue;
+        }
         check_file_latex(file, render_registry, filter, event_log, origin, &mut seen);
     }
 }
@@ -197,10 +200,11 @@ fn check_group_latex(
 ) {
     let scoped_registry = scoped_registry_for_group(&group.sections, registry);
     let registry = scoped_registry.as_ref().unwrap_or(registry);
-    let group_view = build_single_group_view(group.clone(), String::new(), None, registry);
+    let (heading_latex, parameter_destructurings) =
+        group_heading_and_destructurings_latex(group, registry);
 
     // 1. Check heading LaTeX
-    if let Some(ref heading_latex) = group_view.heading_latex {
+    if let Some(ref heading_latex) = heading_latex {
         if let Err(err) = validate_latex(heading_latex) {
             let row = group.metadata.row;
             let cmd = extract_heading_command(group);
@@ -220,7 +224,7 @@ fn check_group_latex(
     }
 
     // 2. Check parameter destructurings
-    for destructuring in &group_view.parameter_destructurings {
+    for destructuring in &parameter_destructurings {
         if let Err(err) = validate_latex(destructuring) {
             let row = group.metadata.row;
             let cmd = extract_heading_command(group);

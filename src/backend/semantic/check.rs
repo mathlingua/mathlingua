@@ -37,11 +37,28 @@ pub fn check_documents_collecting_type_info_with_options(
     type_info_for: Option<&Path>,
     allow_missing_ids: bool,
 ) -> DocumentTypeInfo {
+    check_documents_collecting_type_info_filtered(
+        files,
+        event_log,
+        type_info_for,
+        None,
+        allow_missing_ids,
+    )
+}
+
+pub fn check_documents_collecting_type_info_filtered(
+    files: &[ParsedSourceFile],
+    event_log: &mut EventLog,
+    type_info_for: Option<&Path>,
+    only_files: Option<&std::collections::BTreeSet<PathBuf>>,
+    allow_missing_ids: bool,
+) -> DocumentTypeInfo {
     let mut all = check_documents_collecting_type_infos(
         files,
         event_log,
         type_info_for,
         false,
+        only_files,
         allow_missing_ids,
     );
     type_info_for
@@ -64,7 +81,7 @@ pub fn check_documents_collecting_all_type_info_with_options(
     event_log: &mut EventLog,
     allow_missing_ids: bool,
 ) -> CollectionTypeInfo {
-    check_documents_collecting_type_infos(files, event_log, None, true, allow_missing_ids)
+    check_documents_collecting_type_infos(files, event_log, None, true, None, allow_missing_ids)
 }
 
 pub(super) fn collect_document_definitions(
@@ -303,11 +320,21 @@ struct MappingFormParts {
     magnetic: bool,
 }
 
+fn file_selected(path: &Path, only_files: Option<&std::collections::BTreeSet<PathBuf>>) -> bool {
+    match only_files {
+        None => true,
+        Some(selected) => {
+            selected.contains(path) || selected.iter().any(|candidate| is_same_file(candidate, path))
+        }
+    }
+}
+
 fn check_documents_collecting_type_infos(
     files: &[ParsedSourceFile],
     event_log: &mut EventLog,
     type_info_for: Option<&Path>,
     collect_all: bool,
+    only_files: Option<&std::collections::BTreeSet<PathBuf>>,
     allow_missing_ids: bool,
 ) -> CollectionTypeInfo {
     let t_start = std::time::Instant::now();
@@ -326,12 +353,18 @@ fn check_documents_collecting_type_infos(
     let t_phase1 = std::time::Instant::now();
 
     for file in files {
+        if !file_selected(&file.path, only_files) {
+            continue;
+        }
         validate_document_references(file, &registry, event_log);
     }
     let t_refs = std::time::Instant::now();
 
     let mut type_info = CollectionTypeInfo::new();
     for file in files {
+        if !file_selected(&file.path, only_files) {
+            continue;
+        }
         let recording =
             collect_all || type_info_for.is_some_and(|target| is_same_file(target, &file.path));
         if recording {

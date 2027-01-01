@@ -4,8 +4,10 @@ use crate::events::EventLog;
 use crate::frontend::{
     ParsedSourceFile, SourceFileViewMetadata, parse_document, top_level_item_ids,
 };
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 /// Resolve the command at byte `offset` within `target_source` (the in-memory
 /// buffer of `target`) to its defining top-level item, searching every `.mlg`
@@ -61,9 +63,69 @@ pub(crate) fn load_collection_files(
     (files, target_index)
 }
 
+/// Cached parsed `.mlg` file keyed by `(mtime, byte_len)` so repeated LSP
+/// go-to-definition and rename requests skip re-reading and re-parsing
+/// unchanged files on disk.
+#[derive(Clone)]
+pub(crate) struct CachedParsedFile {
+    mtime: Option<SystemTime>,
+    len: u64,
+    parsed: ParsedSourceFile,
+}
+
+/// Like [`load_collection_files`], reusing `cache` for files whose disk
+/// metadata `(mtime, len)` has not changed since the previous lookup.
+pub(crate) fn load_collection_files_cached(
+    root: &Path,
+    target: &Path,
+    target_source: &str,
+    cache: &mut HashMap<PathBuf, CachedParsedFile>,
+) -> (Vec<ParsedSourceFile>, usize) {
+    let root = find_collection_root(root).unwrap_or_else(|| root.to_path_buf());
+    let target_key = canonical(target);
+
+    let mut files = Vec::new();
+    let mut target_index = None;
+    for path in mlg_files(&root) {
+        if canonical(&path) == target_key {
+            target_index = Some(files.len());
+            files.push(parse_in_memory(&path, target_source));
+            continue;
+        }
+        let meta = fs::metadata(&path).ok();
+        let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+        let len = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+        if let Some(entry) = cache.get(&path)
+            && entry.mtime == mtime
+            && entry.len == len
+            && mtime.is_some()
+        {
+            files.push(entry.parsed.clone());
+        } else if let Ok(source) = fs::read_to_string(&path) {
+            let parsed = parse_in_memory(&path, &source);
+            cache.insert(
+                path,
+                CachedParsedFile {
+                    mtime,
+                    len,
+                    parsed: parsed.clone(),
+                },
+            );
+            files.push(parsed);
+        }
+    }
+
+    let target_index = target_index.unwrap_or_else(|| {
+        files.push(parse_in_memory(target, target_source));
+        files.len() - 1
+    });
+
+    (files, target_index)
+}
+
 // =============================================================================
 
-fn parse_in_memory(path: &Path, source: &str) -> ParsedSourceFile {
+pub(crate) fn parse_in_memory(path: &Path, source: &str) -> ParsedSourceFile {
     let mut event_log = EventLog::new();
     ParsedSourceFile {
         path: path.to_path_buf(),

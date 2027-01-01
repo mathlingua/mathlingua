@@ -2119,10 +2119,56 @@ fn verify_sub_proof_and_export(
     }
 }
 
+fn context_with_clause_expression_results(
+    clause: &Clause,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> TypeContext {
+    let mut ctx = context.clone();
+    fn collect_exprs<'a>(expr: &'a Expression, out: &mut Vec<&'a Expression>) {
+        let expr = unwrap_expr(expr);
+        out.push(expr);
+        match &expr.kind {
+            ExpressionKind::Binary { left, right, .. } => {
+                collect_exprs(left, out);
+                collect_exprs(right, out);
+            }
+            ExpressionKind::InfixCommand { left, right, .. } => {
+                collect_exprs(left, out);
+                collect_exprs(right, out);
+            }
+            ExpressionKind::Prefix { expression, .. }
+            | ExpressionKind::Postfix { expression, .. } => {
+                collect_exprs(expression, out);
+            }
+            ExpressionKind::FunctionCall { arguments, .. } => {
+                for a in arguments {
+                    collect_exprs(a, out);
+                }
+            }
+            ExpressionKind::Command(cmd) => {
+                for a in command_expression_arguments(cmd) {
+                    collect_exprs(a, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Clause::Expression(expr) = clause {
+        let mut exprs = Vec::new();
+        collect_exprs(expr, &mut exprs);
+        // Bottom-up order so sub-expressions are enriched before enclosing ones.
+        for e in exprs.into_iter().rev() {
+            ctx = context_with_expression_result_facts(e, &ctx, registry);
+        }
+    }
+    ctx
+}
+
 #[allow(clippy::too_many_arguments)]
 fn verify_by_citation(
     goal_prop: &PropFact,
-    _goal_clause: &Clause,
+    goal_clause: &Clause,
     by: &JustificationBySection,
     context: &TypeContext,
     path: &Path,
@@ -2130,6 +2176,8 @@ fn verify_by_citation(
     registry: &SignatureRegistry,
     event_log: &mut EventLog,
 ) {
+    let enriched_ctx = context_with_clause_expression_results(goal_clause, context, registry);
+    let context = &enriched_ctx;
     match &by.citation {
         JustificationCitation::Label(label) => {
             let key = label.to_string();

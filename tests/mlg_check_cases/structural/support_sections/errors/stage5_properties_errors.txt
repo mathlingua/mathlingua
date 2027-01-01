@@ -1,0 +1,45 @@
+== begin:description ==
+Rejects invalid Stage 5 property annotations: named variables in patterns, Conjecture in by:, mismatched theorem shape, and non-terminating . automatic: theorem.
+== end:description ==
+== begin:input ==
+[\real]
+Declares: x
+Appendix:
+. called: "real"
+
+[\conj.comm]
+Conjecture:
+given: a, b is \real
+then: (a \.op./ b) = (b \.op./ a)
+
+[\wrong.assoc]
+Axiom:
+given: a is \real
+then: a = a
+
+[x \.op./ y]
+Defines: z is \real
+when: x, y is? \real
+Appendix:
+. written: "x? \oplus y?"
+. properties:
+  . commutative:
+    by: \conj.comm
+  . associative:
+    by: \wrong.assoc
+
+[\bad.auto]
+Axiom:
+given: x is \real
+then:
+. exists: y is \real
+  suchThat: y = x
+Appendix:
+. properties:
+  . automatic:
+== end:input ==
+== begin:output ==
+error: Property `commutative:` cannot be justified by Conjecture `\conj.comm`; cite a `Theorem:` or `Axiom:`
+error: Cited `by:` theorem/label does not match the canonical `associative:` shape for `\.op./`
+error: `. automatic:` theorems must match one of the three terminating shapes: (1) functorial closure `op(v_1, ..., v_k) is? R`, (2) single-subject refinement promotion `X is? R`, or (3) single-subject `iff:` characterization bridge
+== end:output ==

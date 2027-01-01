@@ -664,6 +664,18 @@ impl EufStore {
         self.lookup_expression_root(&parsed)
     }
 
+    /// Returns the canonical representative key for `key`'s equivalence class
+    /// if `key` is interned in this EUF store.
+    pub(super) fn canonical_representative_key(&self, key: &str) -> Option<String> {
+        let root = self.lookup_key_root(key)?;
+        self.nodes.get(root).map(|n| n.key.clone())
+    }
+
+    /// Returns all currently interned keys in this EUF store.
+    pub(super) fn all_keys(&self) -> Vec<String> {
+        self.key_to_id.keys().cloned().collect()
+    }
+
     /// Returns true if two expressions are provably equal under EUF congruence
     /// closure and alpha-equivalence of bound variables.
     pub(super) fn are_equal_expressions(&self, left: &Expression, right: &Expression) -> bool {

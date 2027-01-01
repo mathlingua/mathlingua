@@ -2,7 +2,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use lalrpop_util::ParseError as LalrpopParseError;
 use super::ast::{
-    AuthorHeader, BinaryOperator, BuiltinCommandArgs, BuiltinCommandArgument,
+    AnonymousBinaryPattern, AuthorHeader, BinaryOperator, BuiltinCommandArgs,
+    BuiltinCommandArgument,
     BuiltinCommandExpression, BuiltinCommandTailPart, Chain, ChainPart, CommandContext,
     CommandContextArgument, CommandContextKind, CommandExpression, CommandExpressionTailPart,
     CommandHeader, CommandHeaderNode, CommandHeaderTailPart, CurlyExpressionArgs, CurlyHeadingArgs,
@@ -1894,6 +1895,158 @@ pub fn parse_spec_operator_alias(input: &str) -> Result<SpecOperatorAlias, Parse
         placeholder_spec,
         target,
     })
+}
+
+/// Parses an anonymous binary operator or relation pattern requiring pure `_`
+/// operand slots (for example `_ + _`, `_ <= _`, `_ \.real.gt./ _`,
+/// `_ \:subset:/ _`, `_ "in" _`, `\divides{_, _}`, or `f(_, _)`).
+///
+/// Named variables or placeholders such as `x + y` or `x_ \.real.gt./ y_` are
+/// explicitly rejected so operand order in `converseOf:`/`strictOf:`/`for:` can
+/// never be ambiguous.
+pub fn parse_anonymous_binary_pattern(
+    input: &str,
+) -> Result<AnonymousBinaryPattern, ParseError> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err(ParseError::custom(
+            "expected anonymous binary pattern such as `_ + _` or `_ \\.op./ _`",
+        ));
+    }
+
+    let mut spanned = Vec::new();
+    for item in Lexer::new(trimmed) {
+        let (start, token, end) = item.map_err(|_| {
+            ParseError::custom(format!("invalid token in binary property pattern `{trimmed}`"))
+        })?;
+        spanned.push((start, token, end));
+    }
+
+    if spanned.is_empty() {
+        return Err(ParseError::custom(
+            "expected anonymous binary pattern such as `_ + _` or `_ \\.op./ _`",
+        ));
+    }
+
+    // Form 1: `_ <op> _` (infix binary operator, infix command, infix spec, or quoted spec).
+    if matches!(spanned.first(), Some((_, Token::AnonymousPlaceholder, _)))
+        && matches!(spanned.last(), Some((_, Token::AnonymousPlaceholder, _)))
+    {
+        if spanned.len() < 3 {
+            return Err(ParseError::custom(
+                "expected an operator or infix relation between `_` operands",
+            ));
+        }
+        let mid_start = spanned[0].2;
+        let mid_end = spanned[spanned.len() - 1].0;
+        let mid = trimmed[mid_start..mid_end].trim();
+        if mid.is_empty() {
+            return Err(ParseError::custom(
+                "expected an operator or infix relation between `_` operands",
+            ));
+        }
+
+        // Quoted spec operator: `_ "in" _` or `_ "in"? _`.
+        if spanned.len() == 3
+            && let Token::QuotedName(op) = &spanned[1].1
+        {
+            return Ok(AnonymousBinaryPattern::QuotedSpec {
+                operator: op.clone(),
+                is_predicate: false,
+            });
+        }
+        if spanned.len() == 4
+            && let (Token::QuotedName(op), Token::Question) = (&spanned[1].1, &spanned[2].1)
+        {
+            return Ok(AnonymousBinaryPattern::QuotedSpec {
+                operator: op.clone(),
+                is_predicate: true,
+            });
+        }
+
+        // Synthesize a temporary binary expression with sentinel operands so all
+        // operator, infix-command, and infix-spec grammar rules are reused directly.
+        let synthetic = format!("mlg__anon_l {mid} mlg__anon_r");
+        let expr = parse_expression(&synthetic).map_err(|err| {
+            ParseError::custom(format!(
+                "invalid binary property pattern `{trimmed}`: {err}"
+            ))
+        })?;
+        return match expr.kind {
+            ExpressionKind::Binary {
+                left,
+                operator,
+                right,
+            } if matches!(&left.kind, ExpressionKind::Name(l) if l == "mlg__anon_l")
+                && matches!(&right.kind, ExpressionKind::Name(r) if r == "mlg__anon_r") =>
+            {
+                Ok(AnonymousBinaryPattern::BinaryOperator(operator))
+            }
+            ExpressionKind::InfixCommand {
+                left,
+                command,
+                right,
+            } if matches!(&left.kind, ExpressionKind::Name(l) if l == "mlg__anon_l")
+                && matches!(&right.kind, ExpressionKind::Name(r) if r == "mlg__anon_r") =>
+            {
+                Ok(AnonymousBinaryPattern::InfixCommand(command))
+            }
+            ExpressionKind::InfixSpecStatement {
+                subjects,
+                spec,
+                right,
+            } if subjects.len() == 1
+                && matches!(&subjects[0].kind, ExpressionKind::Name(l) if l == "mlg__anon_l")
+                && matches!(&right.kind, ExpressionKind::Name(r) if r == "mlg__anon_r") =>
+            {
+                Ok(AnonymousBinaryPattern::InfixSpec(spec))
+            }
+            _ => Err(ParseError::custom(format!(
+                "expected a single binary operator or relation between `_` operands in `{trimmed}`"
+            ))),
+        };
+    }
+
+    // Form 2: `f(_, _)` (local binary function call).
+    if spanned.len() == 6
+        && let Token::Name(name) = &spanned[0].1
+        && matches!(spanned[1].1, Token::LParen)
+        && matches!(spanned[2].1, Token::AnonymousPlaceholder)
+        && matches!(spanned[3].1, Token::Comma)
+        && matches!(spanned[4].1, Token::AnonymousPlaceholder)
+        && matches!(spanned[5].1, Token::RParen)
+    {
+        return Ok(AnonymousBinaryPattern::FunctionCall(name.clone()));
+    }
+
+    // Form 3: `\cmd{_, _}` or `\cmd:part{_}:other{_}` (prefix binary command with
+    // exactly two `_` operand slots).
+    if matches!(spanned.first(), Some((_, Token::CommandStart, _))) {
+        let anon_positions: Vec<(usize, usize)> = spanned
+            .iter()
+            .filter_map(|(s, tok, e)| matches!(tok, Token::AnonymousPlaceholder).then_some((*s, *e)))
+            .collect();
+        if anon_positions.len() == 2 {
+            let mut synthetic = String::with_capacity(trimmed.len() + 24);
+            synthetic.push_str(&trimmed[..anon_positions[0].0]);
+            synthetic.push_str("mlg__anon_l");
+            synthetic.push_str(&trimmed[anon_positions[0].1..anon_positions[1].0]);
+            synthetic.push_str("mlg__anon_r");
+            synthetic.push_str(&trimmed[anon_positions[1].1..]);
+            let expr = parse_expression(&synthetic).map_err(|err| {
+                ParseError::custom(format!(
+                    "invalid prefix binary property pattern `{trimmed}`: {err}"
+                ))
+            })?;
+            if let ExpressionKind::Command(command) = expr.kind {
+                return Ok(AnonymousBinaryPattern::PrefixCommand(command));
+            }
+        }
+    }
+
+    Err(ParseError::custom(format!(
+        "expected anonymous `_` operands in binary property pattern `{trimmed}` (for example `_ + _`, `_ \\.op./ _`, `_ \\:spec:/ _`, `\\cmd{{_, _}}`, or `f(_, _)`); named variables and placeholders like `x_` are not allowed"
+    )))
 }
 
 /// Parses a dot-separated label heading.

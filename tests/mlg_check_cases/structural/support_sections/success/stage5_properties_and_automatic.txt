@@ -1,0 +1,206 @@
+== begin:description ==
+Verifies Stage 5 Tier 1 properties (order, antisymmetry EUF, algebraic AC/identity on structures via extends/Refines), Tier 2 . automatic: rules, and direct Refines: bidirectional bridging.
+== end:description ==
+== begin:input ==
+[\real]
+Declares: x
+Appendix:
+. called: "real"
+
+[\zero]
+Defines: z is \real
+Appendix:
+. written: "0"
+
+[x \.real.le./ y]
+States:
+when: x, y is? \real
+that: x = y
+Appendix:
+. written: "x? \le y?"
+. properties:
+  . reflexive:
+    by: \le.refl
+  . antisymmetric:
+    by: \le.antisym
+  . transitive:
+    by: \le.trans
+  . total:
+    by: \le.total
+
+[x \.real.lt./ y]
+States:
+when: x, y is? \real
+that: x != y
+Appendix:
+. written: "x? < y?"
+. properties:
+  . irreflexive:
+    by: \lt.irrefl
+  . transitive:
+    by: \lt.trans
+  . strictOf: _ \.real.le./ _
+    by: \lt.strict.of.le
+
+[x \.real.gt./ y]
+States:
+when: x, y is? \real
+that: y \.real.lt./ x
+Appendix:
+. written: "x? > y?"
+. properties:
+  . converseOf: _ \.real.lt./ _
+    by: \gt.converse.lt
+
+[\le.refl]
+Axiom:
+given: a is \real
+then: a \.real.le./ a
+
+[\le.antisym]
+Axiom:
+given: a, b is \real
+where:
+. a \.real.le./ b
+. b \.real.le./ a
+then: a = b
+
+[\le.trans]
+Axiom:
+given: a, b, c is \real
+where:
+. a \.real.le./ b
+. b \.real.le./ c
+then: a \.real.le./ c
+
+[\le.total]
+Axiom:
+given: a, b is \real
+then:
+. anyOf:
+  . a \.real.le./ b
+  . b \.real.le./ a
+
+[\lt.irrefl]
+Axiom:
+given: a is \real
+then:
+. not: a \.real.lt./ a
+
+[\lt.trans]
+Axiom:
+given: a, b, c is \real
+where:
+. a \.real.lt./ b
+. b \.real.lt./ c
+then: a \.real.lt./ c
+
+[\lt.strict.of.le]
+Axiom:
+given: a, b is \real
+then: a \.real.lt./ b
+iff:
+. allOf:
+  . a \.real.le./ b
+  . a != b
+
+[\gt.converse.lt]
+Axiom:
+given: a, b is \real
+then: a \.real.gt./ b
+iff: b \.real.lt./ a
+
+[x \.add./ y]
+Defines: s is \real
+when: x, y is? \real
+Appendix:
+. written: "x? + y?"
+. properties:
+  . commutative:
+    by: \add.comm
+  . associative:
+    by: \add.assoc
+  . identity: \zero
+    by: \add.id
+
+[\add.comm]
+Axiom:
+given: a, b is \real
+then: (a \.add./ b) = (b \.add./ a)
+
+[\add.assoc]
+Axiom:
+given: a, b, c is \real
+then: ((a \.add./ b) \.add./ c) = (a \.add./ (b \.add./ c))
+
+[\add.id]
+Axiom:
+given: a is \real
+then: (a \.add./ \zero) = a
+
+[\sq{x}]
+Defines: y is \real
+when: x is? \real
+Appendix:
+. written: "x?^2"
+
+[\(nonnegative)::real]
+Refines: x
+Appendix:
+. adjective: "nonnegative"
+
+[\(positive)::real]
+Refines: x
+satisfies: x \.real.gt./ \zero
+Appendix:
+. adjective: "positive"
+
+[\(nonzero)::real]
+Refines: x
+satisfies: x != \zero
+Appendix:
+. adjective: "nonzero"
+
+[\inv{x}]
+Defines: y is \real
+when: x is? \(nonzero)::real
+Appendix:
+. written: "1 / x?"
+
+[\sq.nonneg]
+Axiom:
+given: x is \real
+then: \sq{x} is? \(nonnegative)::real
+Appendix:
+. properties:
+  . automatic:
+
+[\nonneg.plus.pos]
+Axiom:
+given:
+. x is \(nonnegative)::real
+. y is \(positive)::real
+then: x \.add./ y is? \(positive)::real
+Appendix:
+. properties:
+  . automatic:
+
+[\use.eq]
+Axiom:
+given: a, b is \real
+where: a = b
+then: a = b
+
+[\test.stage5.end.to.end]
+Theorem:
+given: x, y, z is \real
+where:
+. not: y \.real.le./ \zero
+then: \inv{y \.add./ \sq{x}} = \inv{\sq{x} \.add./ (y \.add./ \zero)}
+Appendix:
+. justification:
+  . have: (y \.add./ \sq{x}) = (\sq{x} \.add./ (y \.add./ \zero))
+    by: \use.eq
+== end:input ==
+== begin:output ==
+== end:output ==

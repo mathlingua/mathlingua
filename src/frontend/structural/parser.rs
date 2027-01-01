@@ -5,9 +5,9 @@ use crate::frontend::formulation::ast::{
     FormOrDeclaration, FormOrDeclarationKind, Label, ResourceHeader, WritingAlias,
 };
 use crate::frontend::formulation::{
-    ParseError as FormulationParseError, parse_author_header, parse_command_header,
-    parse_expression, parse_expression_alias, parse_expression_binding, parse_form_or_declaration,
-    parse_is_via_statement, parse_label_header, parse_label_references,
+    ParseError as FormulationParseError, parse_anonymous_binary_pattern, parse_author_header,
+    parse_command_header, parse_expression, parse_expression_alias, parse_expression_binding,
+    parse_form_or_declaration, parse_is_via_statement, parse_label_header, parse_label_references,
     parse_refined_declaration_statement, parse_resource_header, parse_spec_operator_alias,
     parse_topic_header, parse_type_expression, parse_writing_alias, split_via_view,
 };
@@ -864,6 +864,292 @@ fn parse_justification_unverified(
             None
         }
     }
+}
+
+fn parse_property_group_entry_tier1(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<PropertyGroupEntry> {
+    parse_property_group_entry(group, AppendixPropertiesMode::Tier1, tracker)
+}
+
+fn parse_property_group_entry_tier2(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<PropertyGroupEntry> {
+    parse_property_group_entry(group, AppendixPropertiesMode::Tier2, tracker)
+}
+
+/// Parses one top-level entry inside `Appendix: . properties:` (Stage 5).
+fn parse_property_group_entry(
+    group: &ProtoGroup,
+    mode: AppendixPropertiesMode,
+    tracker: &mut EventLog,
+) -> Option<PropertyGroupEntry> {
+    ensure_no_heading(group, tracker)?;
+    let first = group.sections.first()?;
+    match first.label.as_str() {
+        "automatic" => {
+            if mode != AppendixPropertiesMode::Tier2 {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    first.metadata.row,
+                    "`. automatic:` is only allowed in `Appendix: . properties:` on `Theorem:` or `Axiom:` items",
+                );
+                return None;
+            }
+            let sections = identify_sections("automatic", &group.sections, tracker, &["automatic"])?;
+            ensure_empty_section(section(&sections, "automatic")?, "automatic", tracker);
+            Some(PropertyGroupEntry::Automatic)
+        }
+        "for" => {
+            if mode != AppendixPropertiesMode::Tier1 {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    first.metadata.row,
+                    "Tier 1 relation/operator properties are only allowed on `Declares:`, `Defines:`, `Realizes:`, `Refines:`, or `States:` items",
+                );
+                return None;
+            }
+            let sections = identify_sections("for", &group.sections, tracker, &["for", "has"])?;
+            let target = parse_required_formulation(
+                section(&sections, "for")?,
+                "for",
+                tracker,
+                parse_anonymous_binary_pattern,
+            )?;
+            let properties = parse_required_groups(
+                section(&sections, "has")?,
+                "has",
+                tracker,
+                parse_tier1_property_entry,
+            )?;
+            Some(PropertyGroupEntry::ForTarget(TargetedPropertiesGroup {
+                target,
+                properties,
+            }))
+        }
+        _ => {
+            if mode != AppendixPropertiesMode::Tier1 {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    first.metadata.row,
+                    format!(
+                        "Expected `. automatic:` in `properties:` on `Theorem:`/`Axiom:`, but found `{}:`",
+                        first.label
+                    ),
+                );
+                return None;
+            }
+            parse_tier1_property_entry(group, tracker).map(PropertyGroupEntry::Property)
+        }
+    }
+}
+
+fn unary_property_kind_from_label(label: &str) -> Option<UnaryPropertyKind> {
+    match label {
+        "reflexive" => Some(UnaryPropertyKind::Reflexive),
+        "irreflexive" => Some(UnaryPropertyKind::Irreflexive),
+        "symmetric" => Some(UnaryPropertyKind::Symmetric),
+        "asymmetric" => Some(UnaryPropertyKind::Asymmetric),
+        "antisymmetric" => Some(UnaryPropertyKind::Antisymmetric),
+        "transitive" => Some(UnaryPropertyKind::Transitive),
+        "total" => Some(UnaryPropertyKind::Total),
+        "commutative" => Some(UnaryPropertyKind::Commutative),
+        "associative" => Some(UnaryPropertyKind::Associative),
+        "idempotent" => Some(UnaryPropertyKind::Idempotent),
+        _ => None,
+    }
+}
+
+/// Parses one Tier 1 property entry (`<prop>: ... / by: <citation>+`).
+fn parse_tier1_property_entry(
+    group: &ProtoGroup,
+    tracker: &mut EventLog,
+) -> Option<PropertyEntry> {
+    ensure_no_heading(group, tracker)?;
+    let first = group.sections.first()?;
+    let label = first.label.as_str();
+
+    if let Some(unary) = unary_property_kind_from_label(label) {
+        let sections = identify_sections(label, &group.sections, tracker, &[label, "by"])?;
+        ensure_empty_section(section(&sections, label)?, label, tracker);
+        let by = parse_property_by_section(section(&sections, "by")?, tracker)?;
+        Some(PropertyEntry {
+            kind: PropertyKind::Unary(unary),
+            by,
+        })
+    } else if label == "converseOf" {
+        let sections =
+            identify_sections("converseOf", &group.sections, tracker, &["converseOf", "by"])?;
+        let pattern = parse_required_formulation(
+            section(&sections, "converseOf")?,
+            "converseOf",
+            tracker,
+            parse_anonymous_binary_pattern,
+        )?;
+        let by = parse_property_by_section(section(&sections, "by")?, tracker)?;
+        Some(PropertyEntry {
+            kind: PropertyKind::ConverseOf(pattern),
+            by,
+        })
+    } else if label == "strictOf" {
+        let sections =
+            identify_sections("strictOf", &group.sections, tracker, &["strictOf", "by"])?;
+        let pattern = parse_required_formulation(
+            section(&sections, "strictOf")?,
+            "strictOf",
+            tracker,
+            parse_anonymous_binary_pattern,
+        )?;
+        let by = parse_property_by_section(section(&sections, "by")?, tracker)?;
+        Some(PropertyEntry {
+            kind: PropertyKind::StrictOf(pattern),
+            by,
+        })
+    } else if label == "identity" {
+        let sections =
+            identify_sections("identity", &group.sections, tracker, &["identity", "by"])?;
+        let expr = parse_required_formulation(
+            section(&sections, "identity")?,
+            "identity",
+            tracker,
+            parse_expression,
+        )?;
+        let by = parse_property_by_section(section(&sections, "by")?, tracker)?;
+        Some(PropertyEntry {
+            kind: PropertyKind::Identity(expr),
+            by,
+        })
+    } else if label == "converse" {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            first.metadata.row,
+            "Use `converseOf:` (with an anonymous `_` pattern such as `converseOf: _ \\.op./ _`) instead of `converse:`",
+        );
+        None
+    } else {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            first.metadata.row,
+            format!(
+                "Unknown property `{label}` in `properties:`; expected one of `reflexive`, `irreflexive`, `symmetric`, `asymmetric`, `antisymmetric`, `transitive`, `total`, `converseOf`, `strictOf`, `commutative`, `associative`, `idempotent`, or `identity`"
+            ),
+        );
+        None
+    }
+}
+
+/// Splits top-level comma-separated citation items outside `(...)`, `{...}`, `[...]`.
+fn split_top_level_citations(input: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut depth_paren = 0usize;
+    let mut depth_brace = 0usize;
+    let mut depth_bracket = 0usize;
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth_paren += 1,
+            b')' => depth_paren = depth_paren.saturating_sub(1),
+            b'{' => depth_brace += 1,
+            b'}' => depth_brace = depth_brace.saturating_sub(1),
+            b'[' => depth_bracket += 1,
+            b']' => depth_bracket = depth_bracket.saturating_sub(1),
+            b',' if depth_paren == 0 && depth_brace == 0 && depth_bracket == 0 => {
+                parts.push(input[start..i].trim());
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(input[start..].trim());
+    parts
+}
+
+/// Parses one or more theorem/axiom or `(:label:)` citations in a property `by:` section.
+fn parse_property_by_section(
+    section: &ProtoSection,
+    tracker: &mut EventLog,
+) -> Option<OneOrMore<JustificationCitation>> {
+    let entries = section_entries(section);
+    if entries.is_empty() {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            section.metadata.row,
+            "Expected at least one theorem or label citation in `by`",
+        );
+        return None;
+    }
+    let mut citations = Vec::new();
+    for entry in entries {
+        let (text, row) = match entry {
+            SectionEntry::Inline { text, row } => (text, row),
+            SectionEntry::Formulation {
+                text,
+                label: None,
+                row,
+            } => (text, row),
+            SectionEntry::Formulation { row, .. }
+            | SectionEntry::Text { row, .. }
+            | SectionEntry::Group { row, .. } => {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    row,
+                    "Expected a theorem reference or label reference in `by`",
+                );
+                continue;
+            }
+        };
+        for chunk in split_top_level_citations(text.trim()) {
+            if chunk.is_empty() {
+                tracker.user_error_at_row(
+                    Some(ORIGIN),
+                    row,
+                    "Empty citation in `by`",
+                );
+                continue;
+            }
+            if chunk.starts_with("(:") {
+                match parse_label_references(chunk) {
+                    Ok(labels) => {
+                        for label in labels {
+                            citations.push(JustificationCitation::Label(label));
+                        }
+                    }
+                    Err(error) => {
+                        tracker.user_error_at_row(
+                            Some(ORIGIN),
+                            row,
+                            format!("Invalid label reference in `by`: {error}"),
+                        );
+                    }
+                }
+            } else {
+                match parse_expression(chunk) {
+                    Ok(expression) => {
+                        citations.push(JustificationCitation::Expression(expression));
+                    }
+                    Err(error) => {
+                        tracker.user_error_at_row(
+                            Some(ORIGIN),
+                            row,
+                            format!("Invalid citation expression in `by`: {error}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    one_or_more(citations.into(), || {
+        tracker.user_error_at_row(
+            Some(ORIGIN),
+            section.metadata.row,
+            "Expected at least one valid citation in `by`",
+        );
+    })
 }
 
 /// Parses a `because:` section inside `Appendix: . justification:`.
@@ -3359,7 +3645,7 @@ pub(in crate::frontend::structural::parser) fn parse_declares(
     });
     let appendix = parse_appendix(
         sections.get("Appendix").copied(),
-        AppendixSpec::FULL,
+        AppendixSpec::TIER1_FULL,
         tracker,
     );
 
@@ -3397,6 +3683,7 @@ pub(in crate::frontend::structural::parser) fn parse_declares(
         writing: appendix.writing,
         references: appendix.references,
         metadata: appendix.metadata,
+        properties: appendix.properties,
     })
 }
 
@@ -3429,7 +3716,7 @@ pub(in crate::frontend::structural::parser) fn parse_defines(
     )?;
     let appendix = parse_appendix(
         sections.get("Appendix").copied(),
-        AppendixSpec::FULL,
+        AppendixSpec::TIER1_FULL,
         tracker,
     );
 
@@ -3474,6 +3761,7 @@ pub(in crate::frontend::structural::parser) fn parse_defines(
         writing: appendix.writing,
         references: appendix.references,
         metadata: appendix.metadata,
+        properties: appendix.properties,
     })
 }
 
@@ -3506,7 +3794,7 @@ pub(in crate::frontend::structural::parser) fn parse_realizes(
     )?;
     let appendix = parse_appendix(
         sections.get("Appendix").copied(),
-        AppendixSpec::FULL,
+        AppendixSpec::TIER1_FULL,
         tracker,
     );
 
@@ -3550,6 +3838,7 @@ pub(in crate::frontend::structural::parser) fn parse_realizes(
         writing: appendix.writing,
         references: appendix.references,
         metadata: appendix.metadata,
+        properties: appendix.properties,
     })
 }
 
@@ -3635,6 +3924,7 @@ pub(in crate::frontend::structural::parser) fn parse_refines(
         writing: appendix.writing,
         references: appendix.references,
         metadata: appendix.metadata,
+        properties: appendix.properties,
     })
 }
 
@@ -3666,7 +3956,7 @@ pub(in crate::frontend::structural::parser) fn parse_states(
     ensure_empty_section(section(&sections, "States")?, "States", tracker);
     let appendix = parse_appendix(
         sections.get("Appendix").copied(),
-        AppendixSpec::FULL,
+        AppendixSpec::TIER1_FULL,
         tracker,
     );
 
@@ -3697,6 +3987,7 @@ pub(in crate::frontend::structural::parser) fn parse_states(
         writing: appendix.writing,
         references: appendix.references,
         metadata: appendix.metadata,
+        properties: appendix.properties,
     })
 }
 
@@ -4352,6 +4643,7 @@ pub(in crate::frontend::structural::parser) fn parse_axiom(
             writing,
             references,
             metadata,
+            properties,
             _,
         )| {
             AxiomGroup {
@@ -4366,6 +4658,7 @@ pub(in crate::frontend::structural::parser) fn parse_axiom(
                 writing,
                 references,
                 metadata,
+                properties,
             }
         },
     )
@@ -4389,6 +4682,7 @@ pub(in crate::frontend::structural::parser) fn parse_theorem(
             writing,
             references,
             metadata,
+            properties,
             proof,
         )| {
             TheoremGroup {
@@ -4403,6 +4697,7 @@ pub(in crate::frontend::structural::parser) fn parse_theorem(
                 writing,
                 references,
                 metadata,
+                properties,
                 proof,
             }
         },
@@ -4427,6 +4722,7 @@ pub(in crate::frontend::structural::parser) fn parse_conjecture(
             writing,
             references,
             metadata,
+            _,
             _,
         )| {
             ConjectureGroup {
@@ -4471,6 +4767,7 @@ pub(in crate::frontend::structural::parser) fn parse_argument_theorem_like(
     Option<ItemWritingSection>,
     Option<ReferencesSection>,
     Option<MetadataSection>,
+    Option<PropertiesSection>,
     Option<ProofSection>,
 )> {
     let heading = parse_optional_command_heading(group, tracker)?;
@@ -4482,11 +4779,12 @@ pub(in crate::frontend::structural::parser) fn parse_argument_theorem_like(
     section_specs.extend(["Appendix?", "Id?"]);
     let sections = identify_sections(name, &group.sections, tracker, &section_specs)?;
     ensure_no_named_result_arg(sections.get(section_name).copied(), name, tracker);
-    let appendix = parse_appendix(
-        sections.get("Appendix").copied(),
-        AppendixSpec::FULL,
-        tracker,
-    );
+    let appendix_spec = if name == "Conjecture" {
+        AppendixSpec::CONJECTURE
+    } else {
+        AppendixSpec::THEOREM
+    };
+    let appendix = parse_appendix(sections.get("Appendix").copied(), appendix_spec, tracker);
 
     Some((
         heading,
@@ -4511,6 +4809,7 @@ pub(in crate::frontend::structural::parser) fn parse_argument_theorem_like(
         appendix.writing,
         appendix.references,
         appendix.metadata,
+        appendix.properties,
         sections.get("Proof").copied().and_then(|section| {
             parse_required_open_text(section, "Proof", tracker)
                 .map(|argument| ProofSection { argument })
@@ -5119,6 +5418,14 @@ pub(in crate::frontend::structural::parser) enum AppendixDocumentedMode {
     ViewsBidirectional,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::frontend::structural::parser) enum AppendixPropertiesMode {
+    None,
+    ConjectureDisallowed,
+    Tier1,
+    Tier2,
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::frontend::structural::parser) struct AppendixSpec {
     pub documented: AppendixDocumentedMode,
@@ -5127,6 +5434,7 @@ pub(in crate::frontend::structural::parser) struct AppendixSpec {
     pub writing: bool,
     pub references: bool,
     pub metadata: bool,
+    pub properties: AppendixPropertiesMode,
 }
 
 impl AppendixSpec {
@@ -5137,6 +5445,22 @@ impl AppendixSpec {
         writing: true,
         references: true,
         metadata: true,
+        properties: AppendixPropertiesMode::None,
+    };
+
+    const TIER1_FULL: Self = Self {
+        properties: AppendixPropertiesMode::Tier1,
+        ..Self::FULL
+    };
+
+    const THEOREM: Self = Self {
+        properties: AppendixPropertiesMode::Tier2,
+        ..Self::FULL
+    };
+
+    const CONJECTURE: Self = Self {
+        properties: AppendixPropertiesMode::ConjectureDisallowed,
+        ..Self::FULL
     };
 
     const REFINES: Self = Self {
@@ -5146,6 +5470,7 @@ impl AppendixSpec {
         writing: true,
         references: true,
         metadata: true,
+        properties: AppendixPropertiesMode::Tier1,
     };
 
     const EXAMPLE: Self = Self {
@@ -5155,6 +5480,7 @@ impl AppendixSpec {
         writing: true,
         references: true,
         metadata: true,
+        properties: AppendixPropertiesMode::None,
     };
 
     const EQUIVALENT: Self = Self {
@@ -5164,6 +5490,7 @@ impl AppendixSpec {
         writing: false,
         references: true,
         metadata: false,
+        properties: AppendixPropertiesMode::None,
     };
 
     const TOPIC: Self = Self {
@@ -5173,6 +5500,7 @@ impl AppendixSpec {
         writing: false,
         references: false,
         metadata: false,
+        properties: AppendixPropertiesMode::None,
     };
 
     const VIEWS_DIRECTED: Self = Self {
@@ -5182,6 +5510,7 @@ impl AppendixSpec {
         writing: true,
         references: true,
         metadata: true,
+        properties: AppendixPropertiesMode::None,
     };
 
     const VIEWS_BIDIRECTIONAL: Self = Self {
@@ -5191,6 +5520,7 @@ impl AppendixSpec {
         writing: true,
         references: true,
         metadata: true,
+        properties: AppendixPropertiesMode::None,
     };
 }
 
@@ -5202,6 +5532,7 @@ pub(in crate::frontend::structural::parser) struct ParsedAppendix {
     pub writing: Option<ItemWritingSection>,
     pub references: Option<ReferencesSection>,
     pub metadata: Option<MetadataSection>,
+    pub properties: Option<PropertiesSection>,
 }
 
 fn parse_appendix(
@@ -5447,6 +5778,54 @@ fn parse_appendix(
                     parsed.metadata =
                         parse_required_groups(sec, "metadata", tracker, parse_metadata_item_group)
                             .map(|arguments| MetadataSection { arguments });
+                }
+            }
+            "properties" => {
+                if ensure_no_heading(entry_group, tracker).is_none() {
+                    continue;
+                }
+                match spec.properties {
+                    AppendixPropertiesMode::None => {
+                        tracker.user_error_at_row(
+                            Some(ORIGIN),
+                            entry_group.metadata.row,
+                            "Unexpected appendix group `properties`",
+                        );
+                        continue;
+                    }
+                    AppendixPropertiesMode::ConjectureDisallowed => {
+                        tracker.user_error_at_row(
+                            Some(ORIGIN),
+                            entry_group.metadata.row,
+                            "Conjectures cannot declare verified `properties:` or `automatic:` rules",
+                        );
+                        continue;
+                    }
+                    AppendixPropertiesMode::Tier1 | AppendixPropertiesMode::Tier2 => {}
+                }
+                if !seen.insert("properties") {
+                    tracker.user_error_at_row(
+                        Some(ORIGIN),
+                        entry_group.metadata.row,
+                        "Duplicate `properties` entry in `Appendix`",
+                    );
+                    continue;
+                }
+                if let Some(sections) = identify_sections(
+                    "properties",
+                    &entry_group.sections,
+                    tracker,
+                    &["properties"],
+                ) && let Some(sec) = section(&sections, "properties")
+                {
+                    let entry_parser = match spec.properties {
+                        AppendixPropertiesMode::Tier1 => parse_property_group_entry_tier1,
+                        AppendixPropertiesMode::Tier2 => parse_property_group_entry_tier2,
+                        _ => unreachable!(),
+                    };
+                    parsed.properties =
+                        parse_required_groups(sec, "properties", tracker, entry_parser)
+                            .map(|arguments| PropertiesSection { arguments });
                 }
             }
             other => {

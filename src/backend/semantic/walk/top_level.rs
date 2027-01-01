@@ -70,6 +70,7 @@ pub(in crate::backend::semantic) fn walk_top_level_item_body(
             walk_optional_requires(&group.requires, visit);
             walk_optional_enables(&group.enables, visit);
             walk_optional_justification(&group.justification, visit);
+            walk_optional_properties(&group.properties, visit);
         }
         TopLevelItem::Defines(group) => {
             walk_declaration_statement(&group.defines.argument, visit);
@@ -84,6 +85,7 @@ pub(in crate::backend::semantic) fn walk_top_level_item_body(
             walk_optional_requires(&group.requires, visit);
             walk_optional_enables(&group.enables, visit);
             walk_optional_justification(&group.justification, visit);
+            walk_optional_properties(&group.properties, visit);
         }
         TopLevelItem::Realizes(group) => {
             walk_declaration_statement(&group.realizes.argument, visit);
@@ -98,6 +100,7 @@ pub(in crate::backend::semantic) fn walk_top_level_item_body(
             walk_optional_requires(&group.requires, visit);
             walk_optional_enables(&group.enables, visit);
             walk_optional_justification(&group.justification, visit);
+            walk_optional_properties(&group.properties, visit);
         }
         TopLevelItem::Refines(group) => {
             walk_declaration_statement(&group.refines.argument, visit);
@@ -110,6 +113,7 @@ pub(in crate::backend::semantic) fn walk_top_level_item_body(
             walk_optional_requires(&group.requires, visit);
             walk_optional_enables(&group.enables, visit);
             walk_optional_justification(&group.justification, visit);
+            walk_optional_properties(&group.properties, visit);
         }
         TopLevelItem::States(group) => {
             walk_optional_is_or_specs(&group.using, visit);
@@ -120,6 +124,7 @@ pub(in crate::backend::semantic) fn walk_top_level_item_body(
             walk_optional_requires(&group.requires, visit);
             walk_optional_enables(&group.enables, visit);
             walk_optional_justification(&group.justification, visit);
+            walk_optional_properties(&group.properties, visit);
         }
         TopLevelItem::Axiom(group) => {
             walk_theorem_like(
@@ -130,6 +135,7 @@ pub(in crate::backend::semantic) fn walk_top_level_item_body(
                 visit,
             );
             walk_optional_justification(&group.justification, visit);
+            walk_optional_properties(&group.properties, visit);
         }
         TopLevelItem::Theorem(group) => {
             walk_theorem_like(
@@ -140,6 +146,7 @@ pub(in crate::backend::semantic) fn walk_top_level_item_body(
                 visit,
             );
             walk_optional_justification(&group.justification, visit);
+            walk_optional_properties(&group.properties, visit);
         }
         TopLevelItem::Conjecture(group) => {
             walk_theorem_like(
@@ -279,6 +286,75 @@ fn walk_optional_justification(
     if let Some(section) = justification {
         for entry in &section.arguments {
             walk_justification_entry(entry, visit);
+        }
+    }
+}
+
+fn walk_anonymous_binary_pattern(
+    pattern: &AnonymousBinaryPattern,
+    visit: &mut impl FnMut(&SignatureShape),
+) {
+    match pattern {
+        AnonymousBinaryPattern::InfixCommand(cmd) => {
+            let shape = shape_for_infix_command(cmd);
+            visit(&shape);
+            for arg in infix_command_arguments(cmd) {
+                walk_expression(arg, visit);
+            }
+        }
+        AnonymousBinaryPattern::InfixSpec(spec) => {
+            let shape = shape_for_infix_spec(spec);
+            visit(&shape);
+            walk_infix_spec_arguments(spec, visit);
+        }
+        AnonymousBinaryPattern::PrefixCommand(cmd) => {
+            let shape = shape_for_command_expression(cmd);
+            visit(&shape);
+            for arg in command_expression_arguments(cmd) {
+                if !matches!(&arg.kind, ExpressionKind::Name(n) if n == "mlg__anon_l" || n == "mlg__anon_r") {
+                    walk_expression(arg, visit);
+                }
+            }
+        }
+        AnonymousBinaryPattern::BinaryOperator(_)
+        | AnonymousBinaryPattern::QuotedSpec { .. }
+        | AnonymousBinaryPattern::FunctionCall(_) => {}
+    }
+}
+
+fn walk_property_entry(entry: &PropertyEntry, visit: &mut impl FnMut(&SignatureShape)) {
+    match &entry.kind {
+        PropertyKind::ConverseOf(pat) | PropertyKind::StrictOf(pat) => {
+            walk_anonymous_binary_pattern(pat, visit);
+        }
+        PropertyKind::Identity(expr) => {
+            walk_expression(expr, visit);
+        }
+        PropertyKind::Unary(_) => {}
+    }
+    for citation in &entry.by {
+        if let JustificationCitation::Expression(expr) = citation {
+            walk_expression(expr, visit);
+        }
+    }
+}
+
+fn walk_optional_properties(
+    properties: &Option<PropertiesSection>,
+    visit: &mut impl FnMut(&SignatureShape),
+) {
+    if let Some(section) = properties {
+        for entry in &section.arguments {
+            match entry {
+                PropertyGroupEntry::Property(prop) => walk_property_entry(prop, visit),
+                PropertyGroupEntry::ForTarget(targeted) => {
+                    walk_anonymous_binary_pattern(&targeted.target, visit);
+                    for prop in &targeted.properties {
+                        walk_property_entry(prop, visit);
+                    }
+                }
+                PropertyGroupEntry::Automatic => {}
+            }
         }
     }
 }

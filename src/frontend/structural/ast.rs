@@ -1,7 +1,7 @@
 use crate::frontend::formulation::ast::{
-    AuthorHeader, CommandExpression, CommandHeader, DeclarationStatement, Expression,
-    ExpressionAlias, ExpressionBinding, FormOrDeclaration, IsViaStatement, Label, LabelHeader,
-    ResourceHeader, SpecOperatorAlias, TopicHeader, TypeExpression, WritingAlias,
+    AnonymousBinaryPattern, AuthorHeader, CommandExpression, CommandHeader, DeclarationStatement,
+    Expression, ExpressionAlias, ExpressionBinding, FormOrDeclaration, IsViaStatement, Label,
+    LabelHeader, ResourceHeader, SpecOperatorAlias, TopicHeader, TypeExpression, WritingAlias,
 };
 
 macro_rules! impl_repeated_items {
@@ -274,6 +274,8 @@ arguments_section!(ReferencesSection, ReferenceItem);
 arguments_section!(ReferenceEntrySection, ResourceHeader);
 
 arguments_section!(MetadataSection, MetadataItem);
+
+arguments_section!(PropertiesSection, PropertyGroupEntry);
 
 argument_section!(DefinesSection, DeclarationStatement);
 
@@ -685,6 +687,7 @@ pub struct DeclaresGroup {
     pub writing: Option<ItemWritingSection>,
     pub references: Option<ReferencesSection>,
     pub metadata: Option<MetadataSection>,
+    pub properties: Option<PropertiesSection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -706,6 +709,7 @@ pub struct DefinesGroup {
     pub writing: Option<ItemWritingSection>,
     pub references: Option<ReferencesSection>,
     pub metadata: Option<MetadataSection>,
+    pub properties: Option<PropertiesSection>,
 }
 
 /// A concrete realization of an abstract declaration.
@@ -731,6 +735,7 @@ pub struct RealizesGroup {
     pub writing: Option<ItemWritingSection>,
     pub references: Option<ReferencesSection>,
     pub metadata: Option<MetadataSection>,
+    pub properties: Option<PropertiesSection>,
 }
 
 /// The optional `implicitly:`/`explicitly:` marker on a `Refines:` group.
@@ -763,6 +768,7 @@ pub struct RefinesGroup {
     pub writing: Option<ItemWritingSection>,
     pub references: Option<ReferencesSection>,
     pub metadata: Option<MetadataSection>,
+    pub properties: Option<PropertiesSection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -779,6 +785,7 @@ pub struct StatesGroup {
     pub writing: Option<ItemWritingSection>,
     pub references: Option<ReferencesSection>,
     pub metadata: Option<MetadataSection>,
+    pub properties: Option<PropertiesSection>,
 }
 
 /// A top-level `Equivalent:` item. Its `[...]` command heading names an
@@ -809,6 +816,7 @@ pub struct AxiomGroup {
     pub writing: Option<ItemWritingSection>,
     pub references: Option<ReferencesSection>,
     pub metadata: Option<MetadataSection>,
+    pub properties: Option<PropertiesSection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -824,6 +832,7 @@ pub struct TheoremGroup {
     pub writing: Option<ItemWritingSection>,
     pub references: Option<ReferencesSection>,
     pub metadata: Option<MetadataSection>,
+    pub properties: Option<PropertiesSection>,
     pub proof: Option<ProofSection>,
 }
 
@@ -1114,6 +1123,117 @@ pub struct JustificationForwardStep {
     pub kind: JustificationForwardKind,
     pub statement: Clause,
     pub proof: JustificationProofBody,
+}
+
+/// One top-level entry inside `Appendix: . properties:` (Stage 5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PropertyGroupEntry {
+    /// Direct Tier 1 property applying to a standalone binary `States:`/`Defines:`/`Realizes:`/`Declares:` item.
+    Property(PropertyEntry),
+    /// `. for: <anon-pattern> / has: <property-entry>+` targeting a specific operator or relation
+    /// on a multi-component `Declares:`, `Refines:`, `Defines:`, or `Realizes:` item.
+    ForTarget(TargetedPropertiesGroup),
+    /// `. automatic:` Tier 2 zero-argument marker on `Theorem:` / `Axiom:` items.
+    Automatic,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetedPropertiesGroup {
+    pub target: AnonymousBinaryPattern,
+    pub properties: OneOrMore<PropertyEntry>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnaryPropertyKind {
+    Reflexive,
+    Irreflexive,
+    Symmetric,
+    Asymmetric,
+    Antisymmetric,
+    Transitive,
+    Total,
+    Commutative,
+    Associative,
+    Idempotent,
+}
+
+impl UnaryPropertyKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reflexive => "reflexive",
+            Self::Irreflexive => "irreflexive",
+            Self::Symmetric => "symmetric",
+            Self::Asymmetric => "asymmetric",
+            Self::Antisymmetric => "antisymmetric",
+            Self::Transitive => "transitive",
+            Self::Total => "total",
+            Self::Commutative => "commutative",
+            Self::Associative => "associative",
+            Self::Idempotent => "idempotent",
+        }
+    }
+
+    pub fn is_relation_property(self) -> bool {
+        matches!(
+            self,
+            Self::Reflexive
+                | Self::Irreflexive
+                | Self::Symmetric
+                | Self::Asymmetric
+                | Self::Antisymmetric
+                | Self::Transitive
+                | Self::Total
+        )
+    }
+
+    pub fn is_operator_property(self) -> bool {
+        matches!(
+            self,
+            Self::Commutative | Self::Associative | Self::Idempotent
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PropertyKind {
+    Unary(UnaryPropertyKind),
+    ConverseOf(AnonymousBinaryPattern),
+    StrictOf(AnonymousBinaryPattern),
+    Identity(Expression),
+}
+
+impl PropertyKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Unary(u) => u.label(),
+            Self::ConverseOf(_) => "converseOf",
+            Self::StrictOf(_) => "strictOf",
+            Self::Identity(_) => "identity",
+        }
+    }
+
+    pub fn is_relation_property(&self) -> bool {
+        match self {
+            Self::Unary(u) => u.is_relation_property(),
+            Self::ConverseOf(_) | Self::StrictOf(_) => true,
+            Self::Identity(_) => false,
+        }
+    }
+
+    pub fn is_operator_property(&self) -> bool {
+        match self {
+            Self::Unary(u) => u.is_operator_property(),
+            Self::Identity(_) => true,
+            Self::ConverseOf(_) | Self::StrictOf(_) => false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyEntry {
+    pub kind: PropertyKind,
+    /// One or more theorem/axiom citations or local `(:label:)` references.
+    pub by: OneOrMore<JustificationCitation>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

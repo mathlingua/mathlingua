@@ -321,6 +321,7 @@ fn check_documents_collecting_type_infos(
     }
     registry.justification_cycles = compute_justification_cycles(&registry);
     collect_numeric_specifications(files, &mut registry, event_log);
+    collect_and_validate_properties(files, &mut registry, event_log);
 
     for file in files {
         validate_document_references(file, &registry, event_log);

@@ -474,6 +474,9 @@ pub(super) struct SignatureRegistry {
     /// Stage 4 precomputed cycle diagnostics (`item_signature -> cycle chain`) for
     /// cyclic justification graphs across theorems/axioms.
     pub(super) justification_cycles: HashMap<String, String>,
+    /// Stage 5 library-driven Tier 1 property annotations, Tier 2 `. automatic:`
+    /// rules, and direct `Refines:` bidirectional bridges.
+    pub(super) stage5: Stage5Registry,
     /// Opt-in recorder populated only during `mlg justify` to collect failed
     /// requirement obligations without overhead during normal `mlg check`.
     pub(super) obligation_recorder: RefCell<Option<Vec<FailedObligation>>>,

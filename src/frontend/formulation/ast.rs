@@ -1100,3 +1100,21 @@ pub struct ExpressionBinding {
     pub left: Expression,
     pub right: Expression,
 }
+
+/// An anonymous binary operator or relation pattern using pure `_` operand
+/// slots, used in `Appendix: . properties:` (`for:`, `converseOf:`, `strictOf:`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AnonymousBinaryPattern {
+    /// `_ + _`, `_ * _`, `_ <= _`, `_ < _`, `_ |op| _`, `_ :+ _`, etc.
+    BinaryOperator(BinaryOperator),
+    /// `_ \.real.gt./ _` or `_ \.cmd:using{X}./ _`.
+    InfixCommand(InfixCommand),
+    /// `_ \:subset:/ _` or `_ \:subset?:/ _`.
+    InfixSpec(InfixSpec),
+    /// `_ "in" _` or `_ "in"? _`.
+    QuotedSpec { operator: String, is_predicate: bool },
+    /// `\divides{_, _}` (prefix binary command with exactly two `_` operands).
+    PrefixCommand(CommandExpression),
+    /// `f(_, _)` (local binary function call with exactly two `_` operands).
+    FunctionCall(String),
+}

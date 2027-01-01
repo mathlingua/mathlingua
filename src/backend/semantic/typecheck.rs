@@ -330,6 +330,8 @@ pub(super) struct TypeContext {
     /// Whether `?`-inferred parameters (`A?`, `U?`) are permitted in the
     /// current expression position (`when:` predicates and binding declarations).
     allow_inferred_names: bool,
+    /// Recursion guard preventing Stage 5 enrichment from re-entering itself.
+    pub(super) in_stage5_enrichment: bool,
 }
 
 impl TypeContext {
@@ -445,14 +447,51 @@ impl TypeContext {
     }
 
     /// Proves a lowered `PropFact` against this context's `FactStore`, EUF,
-    /// and the full `TypeFact` prover.
+    /// the full `TypeFact` prover, and Stage 5 Tier 1 & Tier 2 engines.
     pub(super) fn prove_prop_fact(
         &self,
         goal: &PropFact,
         registry: &SignatureRegistry,
     ) -> bool {
-        self.prop_facts
+        if self
+            .prop_facts
             .prove(goal, &self.euf, &|tf| prove_fact(tf, self, registry))
+        {
+            return true;
+        }
+        prove_prop_fact_stage5(self, goal, registry)
+    }
+
+    pub(super) fn destructured_components_map(&self) -> &HashMap<String, Vec<String>> {
+        &self.destructured_components
+    }
+
+    pub(super) fn add_direct_fact_only(&mut self, fact: TypeFact) {
+        self.add_fact(fact);
+    }
+
+    pub(super) fn has_direct_or_subtype_fact(
+        &self,
+        required: &TypeFact,
+        registry: &SignatureRegistry,
+    ) -> bool {
+        let mut guard = self.clone();
+        guard.in_stage5_enrichment = true;
+        prove_fact(required, &guard, registry)
+    }
+
+    pub(super) fn subject_has_type_signature(
+        &self,
+        subject: &str,
+        signature: &str,
+        registry: &SignatureRegistry,
+    ) -> bool {
+        let req = TypeFact::Is {
+            subject: subject.to_owned(),
+            ty: signature.to_owned(),
+            signature: signature.to_owned(),
+        };
+        self.has_direct_or_subtype_fact(&req, registry)
     }
 
     pub(super) fn facts_slice(&self) -> &[TypeFact] {
@@ -6435,7 +6474,9 @@ fn assume_refines_destructured_components(
     context.add_destructured_components(subject, component_names);
 }
 
-fn refined_header_base_type_fact_parts(header_shape: &HeaderShape) -> Option<(String, String)> {
+pub(super) fn refined_header_base_type_fact_parts(
+    header_shape: &HeaderShape,
+) -> Option<(String, String)> {
     let signature_segments = split_refined_key(&header_shape.shape.signature)?;
     let type_key_segments = split_refined_key(&header_shape.type_key)?;
     let signature = format!("\\{}", signature_segments.last()?);
@@ -17648,6 +17689,8 @@ fn check_function_call_inputs(
     event_log: &mut EventLog,
 ) {
     let requirement_context = context_with_cast_expression_facts(arguments.iter(), context);
+    let requirement_context =
+        context_with_expression_results(arguments.iter(), &requirement_context, registry);
     let function_types = function_type_facts_for_subject(name, &requirement_context, registry);
     let mut matched_arity = false;
     for function_type in function_types {
@@ -18445,7 +18488,7 @@ fn check_provided_member(
 /// targets are checked in a child context that binds the owner's type
 /// parameters and destructured components; retaining the target's output fact
 /// lets a following member resolve on expressions such as `(x * y).inv`.
-fn context_with_expression_result_facts(
+pub(super) fn context_with_expression_result_facts(
     expression: &Expression,
     context: &TypeContext,
     registry: &SignatureRegistry,
@@ -18453,11 +18496,21 @@ fn context_with_expression_result_facts(
     let mut result = context.clone();
     register_expression_euf_equations(expression, &mut result, registry);
     let subject = effective_key_for_expression(expression, &result, registry);
+    let raw_key = result.normalize_key(&key_for_expression(unwrap_grouped_expression(expression)));
     let mut resolving = HashSet::new();
     let inferred = expression_result_facts(expression, &subject, &result, registry, &mut resolving);
+    let mirror_raw = raw_key != subject
+        && !matches!(
+            unwrap_grouped_expression(expression).kind,
+            ExpressionKind::Coercion { .. }
+        );
     for fact in inferred {
+        if mirror_raw && fact_subject(&fact) == subject {
+            result.add_fact(rebind_fact_subject_direct(&fact, &raw_key));
+        }
         result.add_fact(fact);
     }
+    enrich_expression_bottom_up(expression, &mut result, registry);
     result
 }
 
@@ -23328,7 +23381,11 @@ fn function_type_spec_mentions_name(spec: &FunctionTypeFactSpec, name: &str) -> 
     }
 }
 
-fn prove_fact(required: &TypeFact, context: &TypeContext, registry: &SignatureRegistry) -> bool {
+pub(super) fn prove_fact(
+    required: &TypeFact,
+    context: &TypeContext,
+    registry: &SignatureRegistry,
+) -> bool {
     prove_fact_with_options(required, context, registry, true)
 }
 
@@ -23483,7 +23540,7 @@ fn prove_fact_threaded(
     // An iff capability can prove its source requirement from all of its targets,
     // the reverse of `reduce_spec_fact`'s forward materialization. One-way `:->`
     // rules are deliberately ignored here. `spec_seen` guards reduction cycles.
-    match &required {
+    let matched_provider = match &required {
         TypeFact::Spec { .. } => spec_requirement_holds_via_provider(
             &required,
             context,
@@ -23507,7 +23564,12 @@ fn prove_fact_threaded(
                 })
         }
         _ => false,
+    };
+    if matched_provider {
+        return true;
     }
+
+    prove_type_fact_stage5(context, &required, registry)
 }
 
 /// Multiple adjectives are a conjunction: a value has
@@ -23617,7 +23679,7 @@ fn collection_membership_predicate_is_reversible(
     }
 }
 
-fn numeric_literal_fact(subject: &str, registry: &SignatureRegistry) -> Option<TypeFact> {
+pub(super) fn numeric_literal_fact(subject: &str, registry: &SignatureRegistry) -> Option<TypeFact> {
     let specification = if is_decimal_literal(subject) {
         registry.numeric_specifications.decimal.as_ref()
     } else if subject == "0" {
@@ -28741,7 +28803,7 @@ fn function_call_parts_from_fact(fact: &TypeFact) -> Option<(String, Vec<String>
     function_call_parts_from_key(fact_subject(fact))
 }
 
-fn fact_subject(fact: &TypeFact) -> &str {
+pub(super) fn fact_subject(fact: &TypeFact) -> &str {
     match fact {
         TypeFact::Is { subject, .. }
         | TypeFact::Spec { subject, .. }

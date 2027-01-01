@@ -520,6 +520,20 @@ const NESTED_GROUPS: &[(&str, &[Section])] = &[
     ("int", &[("int", true), ("is", true)]),
     ("to", &[("to", true), ("specifies", true)]),
     ("for", &[("for", true), ("entry", true)]),
+    // Stage 5 property groups
+    ("reflexive", &[("reflexive", true), ("by", true)]),
+    ("irreflexive", &[("irreflexive", true), ("by", true)]),
+    ("symmetric", &[("symmetric", true), ("by", true)]),
+    ("asymmetric", &[("asymmetric", true), ("by", true)]),
+    ("antisymmetric", &[("antisymmetric", true), ("by", true)]),
+    ("transitive", &[("transitive", true), ("by", true)]),
+    ("total", &[("total", true), ("by", true)]),
+    ("converseOf", &[("converseOf", true), ("by", true)]),
+    ("strictOf", &[("strictOf", true), ("by", true)]),
+    ("commutative", &[("commutative", true), ("by", true)]),
+    ("associative", &[("associative", true), ("by", true)]),
+    ("idempotent", &[("idempotent", true), ("by", true)]),
+    ("identity", &[("identity", true), ("by", true)]),
 ];
 
 /// For sections whose bullets contain typed item groups, the group labels that
@@ -541,11 +555,44 @@ fn item_starters(section: &str) -> Option<&'static [&'static str]> {
             "aliases",
             "references",
             "metadata",
+            "properties",
         ],
         "Enables" => &["capability", "from"],
         "Requires" => &["capability", "definition"],
         "justification" => &["have"],
         "because" => &["have", "notice", "unverified"],
+        "properties" => &[
+            "automatic",
+            "for",
+            "reflexive",
+            "irreflexive",
+            "symmetric",
+            "asymmetric",
+            "antisymmetric",
+            "transitive",
+            "total",
+            "converseOf",
+            "strictOf",
+            "commutative",
+            "associative",
+            "idempotent",
+            "identity",
+        ],
+        "has" => &[
+            "reflexive",
+            "irreflexive",
+            "symmetric",
+            "asymmetric",
+            "antisymmetric",
+            "transitive",
+            "total",
+            "converseOf",
+            "strictOf",
+            "commutative",
+            "associative",
+            "idempotent",
+            "identity",
+        ],
         "references" => &["for"],
         "metadata" => &["version"],
         "aliases" => &["alias"],
@@ -1400,6 +1447,29 @@ fn section_completions(lines: &[&str], line: usize, before: &str) -> Vec<Complet
                 ("because", false),
             ][..],
             Some("because") => &[("have", true), ("by", false), ("because", false)][..],
+            _ => sections_for(head).unwrap(),
+        }
+    } else if head == "for" && indent > 0 {
+        let mut parent_owner = None;
+        for i in (0..line).rev() {
+            let l = lines[i];
+            if l.trim().is_empty() {
+                break;
+            }
+            if let Some((sec_indent, label)) = section_header(l) {
+                if sec_indent < indent {
+                    parent_owner = Some(label);
+                    break;
+                }
+            } else if let Some((b_indent, label)) = bullet_head(l)
+                && b_indent + 2 < indent
+            {
+                parent_owner = Some(label);
+                break;
+            }
+        }
+        match parent_owner {
+            Some("properties") => &[("for", true), ("has", true)][..],
             _ => sections_for(head).unwrap(),
         }
     } else if head == "Relation"

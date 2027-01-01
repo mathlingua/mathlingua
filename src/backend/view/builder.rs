@@ -976,9 +976,58 @@ fn render_section_inline_latex(
         return Some(latex);
     }
 
+    if matches!(label, "for" | "converseOf" | "strictOf")
+        && let Some(latex) = render_anonymous_binary_pattern_latex(text, registry)
+    {
+        return Some(latex);
+    }
+
     documented_render_kind(label)
         .and_then(|kind| render_documented_template_argument(kind, text))
         .or_else(|| render_formulation_latex(text, registry))
+}
+
+/// Renders an anonymous binary property pattern (`_ + _`, `_ \.real.gt./ _`,
+/// `_ \:subset:/ _`, `\divides{_, _}`, `f(_, _)`) using `\cdot` in the two
+/// anonymous operand positions while honoring command `written:` templates.
+fn render_anonymous_binary_pattern_latex(
+    text: &str,
+    registry: &RenderRegistry,
+) -> Option<String> {
+    if crate::frontend::formulation::parse_anonymous_binary_pattern(text).is_err() {
+        return None;
+    }
+    let mut synthetic = String::with_capacity(text.len() + 24);
+    let mut slot_index = 0usize;
+    let mut prev_end = 0usize;
+    for item in crate::frontend::formulation::lexer::Lexer::new(text) {
+        let Ok((start, token, end)) = item else {
+            return None;
+        };
+        if matches!(
+            token,
+            crate::frontend::formulation::token::Token::AnonymousPlaceholder
+        ) {
+            synthetic.push_str(&text[prev_end..start]);
+            if slot_index == 0 {
+                synthetic.push_str("mlgslotl");
+            } else {
+                synthetic.push_str("mlgslotr");
+            }
+            slot_index += 1;
+            prev_end = end;
+        }
+    }
+    if slot_index != 2 {
+        return None;
+    }
+    synthetic.push_str(&text[prev_end..]);
+    let rendered = render_formulation_latex(&synthetic, registry)?;
+    Some(
+        rendered
+            .replace("mlgslotl", r"\cdot")
+            .replace("mlgslotr", r"\cdot"),
+    )
 }
 
 fn render_documented_template_argument(kind: DocumentedRenderKind, text: &str) -> Option<String> {

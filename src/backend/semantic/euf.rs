@@ -1,3 +1,4 @@
+use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::*;
@@ -34,9 +35,9 @@ struct EufNode {
 #[derive(Clone, Debug, Default)]
 pub(super) struct EufStore {
     nodes: Vec<EufNode>,
-    intern_map: HashMap<Term, TermId>,
-    key_to_id: HashMap<String, TermId>,
-    sig_table: HashMap<(String, Vec<TermId>), TermId>,
+    intern_map: FxHashMap<Term, TermId>,
+    key_to_id: FxHashMap<String, TermId>,
+    sig_table: FxHashMap<(String, Vec<TermId>), TermId>,
     merge_count: u64,
 }
 

@@ -12,6 +12,7 @@ use crate::frontend::{
     ParsedSourceFile, ProtoArgument, ProtoGroup, ProtoParser, ProtoSection, SourceFileViewMetadata,
     parse_source_file, parse_source_file_from_proto, top_level_group_id,
 };
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
@@ -260,26 +261,57 @@ impl SourceCollection {
         self.parsed_preface_files.clear();
         self.proto_groups.clear();
 
-        for file in &self.source_files {
-            event_log.system_debug(Some(origin), format!("Parsing {}", file.display()));
-            let parsed = if let Some(loaded) = self.loaded_source_files.remove(file) {
-                Some(parse_source_file_from_proto(
-                    file.clone(),
-                    loaded.source,
-                    loaded.groups,
-                    loaded.events,
-                    event_log,
-                ))
-            } else {
-                parse_source_file(file, event_log, origin)
-            };
-
-            if let Some(mut parsed_file) = parsed {
-                parsed_file.view_metadata = self
+        let source_inputs: Vec<(PathBuf, Option<LoadedProtoSource>, SourceFileViewMetadata)> = self
+            .source_files
+            .iter()
+            .map(|file| {
+                let loaded = self.loaded_source_files.remove(file);
+                let meta = self
                     .source_file_view_metadata
                     .get(file)
                     .cloned()
                     .unwrap_or_default();
+                (file.clone(), loaded, meta)
+            })
+            .collect();
+
+        let parse_one = |(file, loaded, meta): (
+            PathBuf,
+            Option<LoadedProtoSource>,
+            SourceFileViewMetadata,
+        )| {
+            let mut local_log = EventLog::new();
+            local_log.system_debug(Some(origin), format!("Parsing {}", file.display()));
+            let parsed = if let Some(loaded) = loaded {
+                Some(parse_source_file_from_proto(
+                    file,
+                    loaded.source,
+                    loaded.groups,
+                    loaded.events,
+                    &mut local_log,
+                ))
+            } else {
+                parse_source_file(&file, &mut local_log, origin)
+            };
+            let parsed = parsed.map(|mut parsed_file| {
+                parsed_file.view_metadata = meta;
+                parsed_file
+            });
+            (parsed, local_log.into_events())
+        };
+
+        let parsed_results: Vec<(Option<ParsedSourceFile>, Vec<Event>)> =
+            if source_inputs.len() <= 2 {
+                source_inputs.into_iter().map(parse_one).collect()
+            } else {
+                source_inputs.into_par_iter().map(parse_one).collect()
+            };
+
+        for (parsed_file, local_events) in parsed_results {
+            for event in local_events {
+                event_log.push(event);
+            }
+            if let Some(parsed_file) = parsed_file {
                 self.parsed_files.push(parsed_file);
             }
         }
@@ -287,8 +319,31 @@ impl SourceCollection {
         // Prefaces are not navigable pages, but their groups and prose are
         // still ordinary MathLingua and receive the same structural and
         // semantic checks as page files.
-        for (_, file) in &self.preface_files {
-            if let Some(parsed_file) = parse_source_file(file, event_log, origin) {
+        let preface_results: Vec<(Option<ParsedSourceFile>, Vec<Event>)> =
+            if self.preface_files.len() <= 2 {
+                self.preface_files
+                    .iter()
+                    .map(|(_, file)| {
+                        let mut local_log = EventLog::new();
+                        let parsed = parse_source_file(file, &mut local_log, origin);
+                        (parsed, local_log.into_events())
+                    })
+                    .collect()
+            } else {
+                self.preface_files
+                    .par_iter()
+                    .map(|(_, file)| {
+                        let mut local_log = EventLog::new();
+                        let parsed = parse_source_file(file, &mut local_log, origin);
+                        (parsed, local_log.into_events())
+                    })
+                    .collect()
+            };
+        for (parsed_file, local_events) in preface_results {
+            for event in local_events {
+                event_log.push(event);
+            }
+            if let Some(parsed_file) = parsed_file {
                 self.parsed_preface_files.push(parsed_file);
             }
         }
@@ -550,14 +605,24 @@ fn collection_source_root(root: &Path) -> PathBuf {
 }
 
 fn load_source_files_read_only(files: &[PathBuf]) -> BTreeMap<PathBuf, LoadedProtoSource> {
-    let mut loaded_files = BTreeMap::new();
-    for file in files {
-        let Ok(source) = fs::read_to_string(file) else {
-            continue;
-        };
-        loaded_files.insert(file.clone(), parse_proto_source(source));
+    if files.len() <= 2 {
+        let mut loaded_files = BTreeMap::new();
+        for file in files {
+            let Ok(source) = fs::read_to_string(file) else {
+                continue;
+            };
+            loaded_files.insert(file.clone(), parse_proto_source(source));
+        }
+        return loaded_files;
     }
-    loaded_files
+
+    files
+        .par_iter()
+        .filter_map(|file| {
+            let source = fs::read_to_string(file).ok()?;
+            Some((file.clone(), parse_proto_source(source)))
+        })
+        .collect()
 }
 
 fn ensure_source_file_ids(

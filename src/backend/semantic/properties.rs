@@ -1,3 +1,4 @@
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
@@ -146,15 +147,15 @@ pub(super) struct Stage5Registry {
     /// True if any Tier 1 property is owned by a `StructureComponent`.
     pub(super) has_structure_tier1: bool,
     /// Global Tier 1 property indices keyed by `BinaryTargetKey`.
-    pub(super) global_tier1_by_target: HashMap<BinaryTargetKey, Vec<usize>>,
+    pub(super) global_tier1_by_target: FxHashMap<BinaryTargetKey, Vec<usize>>,
     /// Structure-component Tier 1 property indices keyed by `type_signature`.
-    pub(super) struct_tier1_by_type: HashMap<String, Vec<usize>>,
+    pub(super) struct_tier1_by_type: FxHashMap<String, Vec<usize>>,
     /// Tier 1 `StrictOf(ns)` property indices keyed by non-strict target `ns`.
-    pub(super) strict_partner_by_non_strict: HashMap<BinaryTargetKey, Vec<usize>>,
+    pub(super) strict_partner_by_non_strict: FxHashMap<BinaryTargetKey, Vec<usize>>,
     /// Tier 1 `ConverseOf(target)` property indices keyed by either endpoint.
-    pub(super) converse_partners_by_target: HashMap<BinaryTargetKey, Vec<usize>>,
+    pub(super) converse_partners_by_target: FxHashMap<BinaryTargetKey, Vec<usize>>,
     /// Shape 1 `AutoClosureRule` indices keyed by operator head.
-    pub(super) auto_closures_by_head: HashMap<ClosureOpHead, Vec<usize>>,
+    pub(super) auto_closures_by_head: FxHashMap<ClosureOpHead, Vec<usize>>,
 }
 
 impl Stage5Registry {
@@ -4603,7 +4604,7 @@ pub(super) fn saturate_stage5_fixpoint(
         return false;
     }
     let mut changed_any = false;
-    let mut already_unfolded: HashSet<(usize, String)> = HashSet::new();
+    let mut already_unfolded: FxHashSet<(usize, String)> = FxHashSet::default();
     for round in 0..12 {
         let mut pre_changed = false;
         if saturate_algebraic_euf(context, registry) {
@@ -4632,7 +4633,7 @@ pub(super) fn saturate_stage5_fixpoint(
 }
 
 fn cached_has_direct_or_subtype_fact(
-    cache: &mut HashMap<TypeFact, bool>,
+    cache: &mut FxHashMap<TypeFact, bool>,
     fact: &TypeFact,
     context: &TypeContext,
     registry: &SignatureRegistry,
@@ -4653,7 +4654,7 @@ fn cached_has_direct_or_subtype_fact(
 fn saturate_per_subject_fixpoint(
     context: &mut TypeContext,
     registry: &SignatureRegistry,
-    already_unfolded: &mut HashSet<(usize, String)>,
+    already_unfolded: &mut FxHashSet<(usize, String)>,
 ) -> bool {
     if registry.stage5.refines_bridges.is_empty()
         && registry.stage5.auto_promotions.is_empty()
@@ -4664,7 +4665,7 @@ fn saturate_per_subject_fixpoint(
 
     let current_sig = context.current_item_signature.clone();
     let mut changed_any = false;
-    let mut prove_cache: HashMap<TypeFact, bool> = HashMap::new();
+    let mut prove_cache: FxHashMap<TypeFact, bool> = FxHashMap::default();
 
     for _iter in 0..16 {
         let mut changed = false;

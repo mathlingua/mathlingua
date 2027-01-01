@@ -1,4 +1,5 @@
 use super::*;
+use rayon::prelude::*;
 use std::collections::HashSet;
 
 pub(super) struct DefinitionItem<'a> {
@@ -352,30 +353,166 @@ fn check_documents_collecting_type_infos(
     collect_and_validate_properties(files, &mut registry, event_log);
     let t_phase1 = std::time::Instant::now();
 
-    for file in files {
-        if !file_selected(&file.path, only_files) {
-            continue;
+    let selected_indices: Vec<usize> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, file)| file_selected(&file.path, only_files))
+        .map(|(idx, _)| idx)
+        .collect();
+
+    // Phase 2a: Reference validation (read-only over `&registry`, parallel per file).
+    let ref_events: Vec<Vec<crate::events::Event>> = if selected_indices.len() <= 1 {
+        selected_indices
+            .iter()
+            .map(|&idx| {
+                let mut local_log = EventLog::new();
+                validate_document_references(&files[idx], &registry, &mut local_log);
+                local_log.into_events()
+            })
+            .collect()
+    } else {
+        selected_indices
+            .par_iter()
+            .map(|&idx| {
+                let mut local_log = EventLog::new();
+                validate_document_references(&files[idx], &registry, &mut local_log);
+                local_log.into_events()
+            })
+            .collect()
+    };
+    for events in ref_events {
+        for event in events {
+            event_log.push(event);
         }
-        validate_document_references(file, &registry, event_log);
     }
     let t_refs = std::time::Instant::now();
 
-    let mut type_info = CollectionTypeInfo::new();
-    for file in files {
-        if !file_selected(&file.path, only_files) {
+    // Phase 2b: Type validation (read-only over `&registry`, parallel at
+    // top-level item granularity across all selected files for even load
+    // balancing across CPU cores).
+    let file_prep: Vec<(usize, bool, SourceLocatorShared, std::borrow::Cow<'_, [ProtoGroup]>)> =
+        if selected_indices.len() <= 1 {
+            selected_indices
+                .iter()
+                .map(|&idx| {
+                    let file = &files[idx];
+                    let recording = collect_all
+                        || type_info_for.is_some_and(|target| is_same_file(target, &file.path));
+                    let shared = SourceLocatorShared::new(&file.source);
+                    let proto_groups = file.proto_groups();
+                    (idx, recording, shared, proto_groups)
+                })
+                .collect()
+        } else {
+            selected_indices
+                .par_iter()
+                .map(|&idx| {
+                    let file = &files[idx];
+                    let recording = collect_all
+                        || type_info_for.is_some_and(|target| is_same_file(target, &file.path));
+                    let shared = SourceLocatorShared::new(&file.source);
+                    let proto_groups = file.proto_groups();
+                    (idx, recording, shared, proto_groups)
+                })
+                .collect()
+        };
+
+    enum TypeTask {
+        Item {
+            prep_idx: usize,
+            item_idx: usize,
+        },
+        WholeFile {
+            prep_idx: usize,
+        },
+    }
+
+    let mut tasks: Vec<TypeTask> = Vec::new();
+    for (prep_idx, (file_idx, _, shared, proto_groups)) in file_prep.iter().enumerate() {
+        let item_count = files[*file_idx].document.items.len();
+        if item_count == 0 {
             continue;
         }
-        let recording =
-            collect_all || type_info_for.is_some_and(|target| is_same_file(target, &file.path));
-        if recording {
-            let proto_groups = file.proto_groups();
-            *registry.recorder.borrow_mut() = Some(TypeRecorder::from_proto_groups(&proto_groups));
+        // Only split a file into per-item parallel tasks when item boundaries
+        // and proto groups align 1-to-1 with `document.items`; malformed
+        // recovery files fall back to whole-file checking for exact positions.
+        if shared.boundary_count() == item_count && proto_groups.len() == item_count {
+            for item_idx in 0..item_count {
+                tasks.push(TypeTask::Item { prep_idx, item_idx });
+            }
+        } else {
+            tasks.push(TypeTask::WholeFile { prep_idx });
         }
+    }
 
-        validate_document_types(file, &registry, event_log);
+    let run_task = |task: &TypeTask| -> (usize, Vec<crate::events::Event>, Option<DocumentTypeInfo>) {
+        match *task {
+            TypeTask::Item { prep_idx, item_idx } => {
+                let (file_idx, recording, shared, proto_groups) = &file_prep[prep_idx];
+                let file = &files[*file_idx];
+                let item = &file.document.items[item_idx];
+                let proto_group = proto_groups.get(item_idx);
+                let mut locator = SourceLocator::for_item(&file.source, shared, item_idx);
+                let mut local_log = EventLog::new();
+                let recorder = recording
+                    .then(|| proto_group.map(TypeRecorder::from_proto_group))
+                    .flatten();
+                let ((), finished) = with_thread_type_recorder(recorder, || {
+                    validate_document_item_types(
+                        file,
+                        item_idx,
+                        item,
+                        proto_group,
+                        &mut locator,
+                        &registry,
+                        &mut local_log,
+                    );
+                });
+                (
+                    *file_idx,
+                    local_log.into_events(),
+                    finished.map(TypeRecorder::finish),
+                )
+            }
+            TypeTask::WholeFile { prep_idx } => {
+                let (file_idx, recording, _, proto_groups) = &file_prep[prep_idx];
+                let file = &files[*file_idx];
+                let mut local_log = EventLog::new();
+                let recorder = recording.then(|| TypeRecorder::from_proto_groups(proto_groups));
+                let ((), finished) = with_thread_type_recorder(recorder, || {
+                    validate_document_types(file, &registry, &mut local_log);
+                });
+                (
+                    *file_idx,
+                    local_log.into_events(),
+                    finished.map(TypeRecorder::finish),
+                )
+            }
+        }
+    };
 
-        if recording && let Some(recorder) = registry.recorder.borrow_mut().take() {
-            type_info.insert(file.path.clone(), recorder.finish());
+    let task_results: Vec<(usize, Vec<crate::events::Event>, Option<DocumentTypeInfo>)> =
+        if tasks.len() <= 2 {
+            tasks.iter().map(run_task).collect()
+        } else {
+            tasks.par_iter().map(run_task).collect()
+        };
+
+    let mut type_info = CollectionTypeInfo::new();
+    for (file_idx, recording, _, _) in &file_prep {
+        if *recording {
+            type_info.entry(files[*file_idx].path.clone()).or_default();
+        }
+    }
+    for (file_idx, local_events, partial_info) in task_results {
+        for event in local_events {
+            event_log.push(event);
+        }
+        if let Some(info) = partial_info {
+            type_info
+                .entry(files[file_idx].path.clone())
+                .or_default()
+                .extend(info);
         }
     }
     let t_types = std::time::Instant::now();

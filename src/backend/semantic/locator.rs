@@ -1,9 +1,30 @@
 use super::*;
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct SourcePosition {
     pub(super) row: usize,
     pub(super) column: usize,
+}
+
+/// Immutable per-file precomputed mask and item boundaries shared across
+/// parallel item-level [`SourceLocator`] instances without cloning.
+pub(super) struct SourceLocatorShared {
+    search: String,
+    item_boundaries: Vec<usize>,
+}
+
+impl SourceLocatorShared {
+    pub(super) fn new(source: &str) -> Self {
+        Self {
+            search: mask_text_values(source),
+            item_boundaries: item_boundaries(source),
+        }
+    }
+
+    pub(super) fn boundary_count(&self) -> usize {
+        self.item_boundaries.len()
+    }
 }
 
 pub(super) struct SourceLocator<'a> {
@@ -21,11 +42,11 @@ pub(super) struct SourceLocator<'a> {
     /// example an ` ```mlg ` example embedded in a `Text:` value) is never
     /// mistaken for a real document position. Reported positions still come from
     /// `source`, which is byte-for-byte aligned with `search`.
-    search: String,
+    search: Cow<'a, str>,
     /// Sorted byte offsets where each top-level item begins, used to bound
     /// symbol and reference searches to the current item so a lookup can never
     /// spill into the following item.
-    item_boundaries: Vec<usize>,
+    item_boundaries: Cow<'a, [usize]>,
     /// Monotonic cursor into `item_boundaries` used by [`Self::begin_item`] to
     /// advance the window to the next item, including headingless items that
     /// [`Self::anchor_item_heading`] cannot anchor by signature.
@@ -46,8 +67,8 @@ impl<'a> SourceLocator<'a> {
         Self {
             source,
             row_offset: 0,
-            search: mask_text_values(source),
-            item_boundaries: item_boundaries(source),
+            search: Cow::Owned(mask_text_values(source)),
+            item_boundaries: Cow::Owned(item_boundaries(source)),
             item_boundary_cursor: 0,
             item_cursor: 0,
             item_start: 0,
@@ -58,14 +79,55 @@ impl<'a> SourceLocator<'a> {
         }
     }
 
+    /// Creates a zero-allocation locator positioned directly at top-level item
+    /// `item_index` by borrowing precomputed file data from `shared`.
+    pub(super) fn for_item(
+        source: &'a str,
+        shared: &'a SourceLocatorShared,
+        item_index: usize,
+    ) -> Self {
+        let start = shared
+            .item_boundaries
+            .get(item_index)
+            .copied()
+            .unwrap_or(source.len());
+        let end = shared
+            .item_boundaries
+            .get(item_index + 1)
+            .copied()
+            .unwrap_or(source.len());
+        Self {
+            source,
+            row_offset: 0,
+            search: Cow::Borrowed(shared.search.as_str()),
+            item_boundaries: Cow::Borrowed(shared.item_boundaries.as_slice()),
+            item_boundary_cursor: start,
+            item_cursor: start,
+            item_start: start,
+            item_end: end,
+            heading_cursor: start,
+            reference_cursor: start,
+            symbol_cursor: start,
+        }
+    }
+
     /// Creates a locator for MathLingua embedded in a prose value.
     pub(super) fn for_text_fragment(source: &'a str, row_offset: usize) -> Self {
-        let mut locator = Self::new(source);
         // Unlike ordinary semantic source, this entire string is formulation
         // text and must remain searchable rather than being quote-masked.
-        locator.search = source.to_owned();
-        locator.row_offset = row_offset;
-        locator
+        Self {
+            source,
+            row_offset,
+            search: Cow::Borrowed(source),
+            item_boundaries: Cow::Owned(item_boundaries(source)),
+            item_boundary_cursor: 0,
+            item_cursor: 0,
+            item_start: 0,
+            item_end: source.len(),
+            heading_cursor: 0,
+            reference_cursor: 0,
+            symbol_cursor: 0,
+        }
     }
 
     fn position_at_offset(&self, offset: usize) -> SourcePosition {

@@ -1,5 +1,5 @@
 use super::*;
-use std::cell::RefCell;
+use rustc_hash::FxHashMap;
 
 pub(super) const BUILTIN_EXPRESSION_SIGNATURE: &str = "\\\\expression";
 
@@ -442,61 +442,57 @@ impl DefinitionKind {
 
 #[derive(Default)]
 pub(super) struct SignatureRegistry {
-    pub(super) definitions: HashMap<String, DefinitionEntry>,
+    pub(super) definitions: FxHashMap<String, DefinitionEntry>,
     /// General command signature to the placeholder-specialized definitions
     /// sharing it, in source registration order.
-    pub(super) placeholder_definitions: HashMap<String, Vec<String>>,
-    pub(super) definition_summaries: HashMap<String, DefinitionSummary>,
+    pub(super) placeholder_definitions: FxHashMap<String, Vec<String>>,
+    pub(super) definition_summaries: FxHashMap<String, DefinitionSummary>,
     pub(super) equivalence_classes: Vec<EquivalenceClass>,
-    pub(super) type_infos: HashMap<String, DefinitionTypeInfo>,
+    pub(super) type_infos: FxHashMap<String, DefinitionTypeInfo>,
     pub(super) spec_rules: Vec<SpecOperatorRule>,
-    pub(super) spec_rules_by_operator: HashMap<String, Vec<usize>>,
+    pub(super) spec_rules_by_operator: FxHashMap<String, Vec<usize>>,
     pub(super) extension_rules: Vec<TypeExtensionRule>,
-    pub(super) extension_rules_by_subtype: HashMap<String, Vec<usize>>,
+    pub(super) extension_rules_by_subtype: FxHashMap<String, Vec<usize>>,
     pub(super) refinement_extension_rules: Vec<RefinementExtensionRule>,
-    pub(super) refinement_extension_rules_by_subtype: HashMap<String, Vec<usize>>,
-    pub(super) refinement_extension_rules_by_prefix: HashMap<Vec<String>, Vec<usize>>,
+    pub(super) refinement_extension_rules_by_subtype: FxHashMap<String, Vec<usize>>,
+    pub(super) refinement_extension_rules_by_prefix: FxHashMap<Vec<String>, Vec<usize>>,
     pub(super) disambiguations: Vec<DisambiguationRule>,
-    pub(super) disambiguations_by_key: HashMap<DisambiguationKey, Vec<usize>>,
+    pub(super) disambiguations_by_key: FxHashMap<DisambiguationKey, Vec<usize>>,
     pub(super) provided_symbols: Vec<ProvidedSymbolRule>,
-    pub(super) provided_symbols_by_key: HashMap<DisambiguationKey, Vec<usize>>,
+    pub(super) provided_symbols_by_key: FxHashMap<DisambiguationKey, Vec<usize>>,
     pub(super) callable_owner_provided_symbols: Vec<usize>,
     pub(super) cast_as_rules: Vec<CastAsRule>,
-    pub(super) cast_as_rules_by_owner: HashMap<String, Vec<usize>>,
+    pub(super) cast_as_rules_by_owner: FxHashMap<String, Vec<usize>>,
     pub(super) view_rules: Vec<ViewRule>,
     pub(super) canonical_view_indices: Vec<usize>,
-    pub(super) view_rules_by_signature: HashMap<String, usize>,
+    pub(super) view_rules_by_signature: FxHashMap<String, usize>,
     /// Propositional connective / short-circuit flow derived directly from each
     /// `States:` item's `that:` block (zero hardcoded operator names — Q3.2).
-    pub(super) states_connectives: HashMap<String, StatesConnective>,
+    pub(super) states_connectives: FxHashMap<String, StatesConnective>,
     pub(super) collection_type_signatures: Vec<String>,
     /// Maps an abstract `Defines:` signature — one marked `abstractly:` — to the
     /// symbols it specifies but leaves for a `Realizes:` to supply.
-    pub(super) abstract_declarations: HashMap<String, AbstractDeclaration>,
+    pub(super) abstract_declarations: FxHashMap<String, AbstractDeclaration>,
     /// Maps a set-defining command signature (a `Defines` whose `:=` value is a
     /// set literal) to that set-builder body, so membership in a use of the
     /// command can be reduced to the body's element condition.
-    pub(super) collection_bodies: HashMap<String, SetExpression>,
+    pub(super) collection_bodies: FxHashMap<String, SetExpression>,
     pub(super) numeric_specifications: NumericSpecifications,
     /// Stage 4 registered `Axiom:` and `Theorem:` items for verified `by:` checking
     /// and offline `mlg justify` search.
-    pub(super) theorem_items: HashMap<String, RegisteredTheorem>,
+    pub(super) theorem_items: FxHashMap<String, RegisteredTheorem>,
     /// Stage 4 precomputed cycle diagnostics (`item_signature -> cycle chain`) for
     /// cyclic justification graphs across theorems/axioms.
-    pub(super) justification_cycles: HashMap<String, String>,
+    pub(super) justification_cycles: FxHashMap<String, String>,
     /// Stage 5 library-driven Tier 1 property annotations, Tier 2 `. automatic:`
     /// rules, and direct `Refines:` bidirectional bridges.
     pub(super) stage5: Stage5Registry,
-    /// Opt-in recorder populated only during `mlg justify` to collect failed
-    /// requirement obligations without overhead during normal `mlg check`.
-    pub(super) obligation_recorder: RefCell<Option<Vec<FailedObligation>>>,
-    /// Set only while a type-info pass walks a document, to collect the type the
-    /// checker resolves for each expression it visits. The registry is the one
-    /// value already threaded through every check function, so hanging the
-    /// recorder off it keeps the walk's signatures unchanged; an ordinary check
-    /// leaves it `None` and pays a null check per expression.
-    pub(super) recorder: RefCell<Option<TypeRecorder>>,
 }
+
+const _: fn() = || {
+    fn assert_sync<T: Sync>() {}
+    assert_sync::<SignatureRegistry>();
+};
 
 impl SignatureRegistry {
     pub(super) fn push_spec_rule(&mut self, rule: SpecOperatorRule) {

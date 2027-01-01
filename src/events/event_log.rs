@@ -59,6 +59,10 @@ impl EventLog {
         &self.events
     }
 
+    pub fn into_events(self) -> Vec<Event> {
+        self.events
+    }
+
     pub fn has_errors(&self) -> bool {
         self.events.iter().any(|event| {
             event

@@ -15,9 +15,25 @@ use crate::frontend::proto::ast::{Argument, Group, Section};
 use crate::frontend::ParsedSourceFile;
 #[cfg(test)]
 use crate::frontend::ProtoParser;
-use std::collections::{HashMap, HashSet};
+use rayon::prelude::*;
+use rustc_hash::FxHashMap;
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, RwLock};
+
+thread_local! {
+    /// Per-thread L1 cache of validated LaTeX strings (zero lock contention on hits).
+    static LOCAL_KATEX_CACHE: RefCell<FxHashMap<String, Result<(), String>>> =
+        RefCell::new(FxHashMap::default());
+    /// Pre-built KaTeX options reused on every validation call on this thread.
+    static LOCAL_KATEX_OPTS: katex::Opts = katex::Opts::builder()
+        .display_mode(false)
+        .throw_on_error(true)
+        .trust(true)
+        .build()
+        .unwrap();
+}
 
 /// Validates whether a rendered LaTeX string can be parsed by KaTeX.
 pub fn validate_latex(latex: &str) -> Result<(), String> {
@@ -26,27 +42,33 @@ pub fn validate_latex(latex: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    if let Ok(cache) = KATEX_CACHE.lock() {
-        if let Some(res) = cache.get(trimmed) {
-            return res.clone();
-        }
+    if let Some(res) = LOCAL_KATEX_CACHE.with(|cache| cache.borrow().get(trimmed).cloned()) {
+        return res;
     }
 
-    let opts = katex::Opts::builder()
-        .display_mode(false)
-        .throw_on_error(true)
-        .trust(true)
-        .build()
-        .unwrap();
+    if let Ok(cache) = KATEX_CACHE.read()
+        && let Some(res) = cache.get(trimmed)
+    {
+        let res = res.clone();
+        LOCAL_KATEX_CACHE.with(|local| {
+            local.borrow_mut().insert(trimmed.to_string(), res.clone());
+        });
+        return res;
+    }
 
-    let result = match katex::render_with_opts(trimmed, &opts) {
+    let result = LOCAL_KATEX_OPTS.with(|opts| match katex::render_with_opts(trimmed, opts) {
         Ok(_) => Ok(()),
         Err(err) => Err(clean_katex_error(&err)),
-    };
+    });
 
-    if let Ok(mut cache) = KATEX_CACHE.lock() {
+    if let Ok(mut cache) = KATEX_CACHE.write() {
         cache.insert(trimmed.to_string(), result.clone());
     }
+    LOCAL_KATEX_CACHE.with(|local| {
+        local
+            .borrow_mut()
+            .insert(trimmed.to_string(), result.clone());
+    });
 
     result
 }
@@ -59,20 +81,96 @@ pub(crate) fn check_collection_latex(
     event_log: &mut EventLog,
     origin: &str,
 ) {
-    let mut seen = HashSet::new();
+    let selected_files: Vec<&ParsedSourceFile> = collection
+        .all_parsed_files()
+        .filter(|file| filter.allows_path(&file.path))
+        .collect();
 
-    for file in collection.all_parsed_files() {
-        if !filter.allows_path(&file.path) {
-            continue;
+    if selected_files.is_empty() {
+        return;
+    }
+
+    let prepared: Vec<(&ParsedSourceFile, SourceLocator<'_>, std::borrow::Cow<'_, [Group]>)> =
+        selected_files
+            .into_iter()
+            .map(|file| (file, SourceLocator::new(&file.source), file.proto_groups()))
+            .collect();
+
+    let tasks: Vec<(usize, usize)> = prepared
+        .iter()
+        .enumerate()
+        .flat_map(|(file_idx, (_, _, groups))| {
+            (0..groups.len()).map(move |group_idx| (file_idx, group_idx))
+        })
+        .collect();
+
+    if tasks.len() < 8 {
+        let mut seen = HashSet::new();
+        for (file_idx, group_idx) in tasks {
+            let (file, locator, groups) = &prepared[file_idx];
+            check_group_latex(
+                &file.path,
+                &groups[group_idx],
+                locator,
+                render_registry,
+                filter,
+                event_log,
+                origin,
+                &mut seen,
+            );
         }
-        check_file_latex(file, render_registry, filter, event_log, origin, &mut seen);
+        return;
+    }
+
+    let group_events: Vec<Vec<Event>> = tasks
+        .par_iter()
+        .map(|&(file_idx, group_idx)| {
+            let (file, locator, groups) = &prepared[file_idx];
+            let mut local_log = EventLog::new();
+            let mut local_seen = HashSet::new();
+            check_group_latex(
+                &file.path,
+                &groups[group_idx],
+                locator,
+                render_registry,
+                filter,
+                &mut local_log,
+                origin,
+                &mut local_seen,
+            );
+            local_log.into_events()
+        })
+        .collect();
+
+    let mut seen = HashSet::new();
+    for local_events in group_events {
+        for event in local_events {
+            let dedup_key = event.as_message().and_then(|msg| {
+                let EventLocation::File { path, span } = msg.location.as_ref()? else {
+                    return None;
+                };
+                let span = span.as_ref()?;
+                Some((
+                    path.clone(),
+                    span.start.row,
+                    span.start.column,
+                    msg.message.clone(),
+                ))
+            });
+            if let Some(key) = dedup_key {
+                if !seen.insert(key) {
+                    continue;
+                }
+            }
+            event_log.push(event);
+        }
     }
 }
 
 // =============================================================================
 
-static KATEX_CACHE: LazyLock<Mutex<HashMap<String, Result<(), String>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+static KATEX_CACHE: LazyLock<RwLock<FxHashMap<String, Result<(), String>>>> =
+    LazyLock::new(|| RwLock::new(FxHashMap::default()));
 
 enum TextMathFragment<'a> {
     MathLingua {
@@ -168,24 +266,6 @@ fn clean_katex_error(err: &katex::Error) -> String {
         msg[pos..].trim().to_string()
     } else {
         msg.trim().to_string()
-    }
-}
-
-fn check_file_latex(
-    file: &ParsedSourceFile,
-    registry: &RenderRegistry,
-    filter: &SourceFileFilter,
-    event_log: &mut EventLog,
-    origin: &str,
-    seen: &mut HashSet<(PathBuf, usize, usize, String)>,
-) {
-    let locator = SourceLocator::new(&file.source);
-    let proto_groups = file.proto_groups();
-
-    for group in proto_groups.iter() {
-        check_group_latex(
-            &file.path, group, &locator, registry, filter, event_log, origin, seen,
-        );
     }
 }
 

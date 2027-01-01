@@ -214,8 +214,8 @@ fn collect_sub_proof_citations(sub: &JustificationSubProof, out: &mut Vec<String
 /// each cyclic signature to a readable cycle path.
 pub(super) fn compute_justification_cycles(
     registry: &SignatureRegistry,
-) -> HashMap<String, String> {
-    let mut cycles = HashMap::new();
+) -> rustc_hash::FxHashMap<String, String> {
+    let mut cycles = rustc_hash::FxHashMap::default();
     let mut names: Vec<&String> = registry.theorem_items.keys().collect();
     names.sort();
 
@@ -3425,40 +3425,70 @@ pub(super) fn obligation_needs_nested_label(
         .any(|name| context.has_symbol(name) && !context.outer_symbols.contains(name))
 }
 
+thread_local! {
+    static ACTIVE_OBLIGATION_RECORDER: std::cell::RefCell<Option<Vec<FailedObligation>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn with_thread_obligation_recorder<R>(f: impl FnOnce() -> R) -> (R, Vec<FailedObligation>) {
+    struct Guard {
+        previous: Option<Vec<FailedObligation>>,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let prev = self.previous.take();
+            ACTIVE_OBLIGATION_RECORDER.with(|slot| {
+                *slot.borrow_mut() = prev;
+            });
+        }
+    }
+    let previous = ACTIVE_OBLIGATION_RECORDER
+        .with(|slot| std::mem::replace(&mut *slot.borrow_mut(), Some(Vec::new())));
+    let guard = Guard { previous };
+    let result = f();
+    let recorded = ACTIVE_OBLIGATION_RECORDER
+        .with(|slot| slot.borrow_mut().take())
+        .unwrap_or_default();
+    drop(guard);
+    (result, recorded)
+}
+
 /// Records a failed requirement obligation when an `mlg justify` recording pass is active.
 pub(super) fn record_failed_obligation(
-    registry: &SignatureRegistry,
+    _registry: &SignatureRegistry,
     path: &Path,
     position: Option<SourcePosition>,
     context: &TypeContext,
     goal_prop: PropFact,
 ) {
-    let mut slot = registry.obligation_recorder.borrow_mut();
-    let Some(obligations) = slot.as_mut() else {
-        return;
-    };
-    let goal_text = render_prop_fact(&goal_prop);
-    let needs_nested_label = obligation_needs_nested_label(&goal_prop, context);
-    // Avoid recording identical duplicate obligations on the same item/scope/goal.
-    if obligations.iter().any(|existing| {
-        existing.path == path
-            && existing.item_index == context.current_item_index
-            && existing.existing_label == context.active_label
-            && existing.row == position.map(|p| p.row)
-            && existing.goal_text == goal_text
-    }) {
-        return;
-    }
-    obligations.push(FailedObligation {
-        path: path.to_path_buf(),
-        item_index: context.current_item_index,
-        item_signature: context.current_item_signature.clone(),
-        row: position.map(|p| p.row),
-        existing_label: context.active_label.clone(),
-        needs_nested_label,
-        context: context.clone(),
-        goal_prop,
-        goal_text,
+    ACTIVE_OBLIGATION_RECORDER.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        let Some(obligations) = slot.as_mut() else {
+            return;
+        };
+        let goal_text = render_prop_fact(&goal_prop);
+        let needs_nested_label = obligation_needs_nested_label(&goal_prop, context);
+        // Avoid recording identical duplicate obligations on the same item/scope/goal.
+        if obligations.iter().any(|existing| {
+            existing.path == path
+                && existing.item_index == context.current_item_index
+                && existing.existing_label == context.active_label
+                && existing.row == position.map(|p| p.row)
+                && existing.goal_text == goal_text
+        }) {
+            return;
+        }
+        obligations.push(FailedObligation {
+            path: path.to_path_buf(),
+            item_index: context.current_item_index,
+            item_signature: context.current_item_signature.clone(),
+            row: position.map(|p| p.row),
+            existing_label: context.active_label.clone(),
+            needs_nested_label,
+            context: context.clone(),
+            goal_prop,
+            goal_text,
+        });
     });
 }
 
@@ -3493,22 +3523,18 @@ pub(crate) fn run_justify_search(
     registry.justification_cycles = compute_justification_cycles(&registry);
     collect_numeric_specifications(files, &mut registry, &mut event_log);
 
-    *registry.obligation_recorder.borrow_mut() = Some(Vec::new());
-    for file in files {
-        if !target_paths.is_empty()
-            && !target_paths
-                .iter()
-                .any(|t| paths_match_file(t, &file.path))
-        {
-            continue;
+    let ((), obligations) = with_thread_obligation_recorder(|| {
+        for file in files {
+            if !target_paths.is_empty()
+                && !target_paths
+                    .iter()
+                    .any(|t| paths_match_file(t, &file.path))
+            {
+                continue;
+            }
+            validate_document_types(file, &registry, &mut event_log);
         }
-        validate_document_types(file, &registry, &mut event_log);
-    }
-    let obligations = registry
-        .obligation_recorder
-        .borrow_mut()
-        .take()
-        .unwrap_or_default();
+    });
 
     let index = RuleIndex::build(&registry);
     let mut solved = Vec::new();

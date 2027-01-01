@@ -17,12 +17,17 @@ lsp-server = "0.7"
 lsp-types = "0.95"
 mime_guess = "2.0.5"
 ratatui = "0.29"
+rayon = "1"
 rust-embed = { version = "8.12.0", features = ["debug-embed", "deterministic-timestamps"] }
+rustc-hash = "2"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.145", features = ["preserve_order"] }
 sha2 = "0.10"
 tiny_http = "0.12.0"
 uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = "thin"
 
 [[test]]
 name = "mlg_check_e2e"

@@ -1,16 +1,17 @@
 use super::*;
 use crate::frontend::formulation::{parse_author_header, parse_resource_header};
+use rustc_hash::FxHashMap;
 use std::collections::{HashSet, VecDeque};
 
 #[derive(Clone, Debug, Default)]
 pub struct RenderRegistry {
     /// Map from canonical command signature to the rendering data for that command.
-    pub(super) commands: HashMap<String, CommandRender>,
+    pub(super) commands: FxHashMap<String, CommandRender>,
     /// Top-level `Views:` render rules, keyed by canonical command signature.
-    pub(super) views: HashMap<String, ViewRender>,
+    pub(super) views: FxHashMap<String, ViewRender>,
     /// Direct supertype signatures extended by each declared type (e.g.
     /// `\set.of.sets -> [\set]`), used to resolve inherited refinements.
-    pub(super) type_parents: HashMap<String, Vec<String>>,
+    pub(super) type_parents: FxHashMap<String, Vec<String>>,
     /// Render templates for capabilities where the described item is callable,
     /// such as `R(a_, b_) :-> ...` with `written: "a_? \: R \: b_?"`.
     pub(super) provided_calls: Vec<ProvidedCallRender>,
@@ -18,20 +19,20 @@ pub struct RenderRegistry {
     /// item, such as `x.inv :=> ...` with `written: "x+?^{-1}"`.
     pub(super) provided_members: Vec<ProvidedMemberRender>,
     /// Collection-wide aliases for rendering plain names as LaTeX fragments.
-    pub(super) writing: HashMap<String, String>,
+    pub(super) writing: FxHashMap<String, String>,
     /// Per-mapping rendering rules declared by documented `writing:`/`as:`
     /// groups on mapping-shaped `Declares:` items.
     pub(super) mapping_writing: Vec<MappingWritingRender>,
     /// Explicit `Documented:called:` rendering overrides for top-level `Topic:`
     /// items, keyed by the raw `#some.name` heading string. Topics without an
     /// override are title-cased from their heading at render time.
-    pub(super) topic_titles: HashMap<String, String>,
+    pub(super) topic_titles: FxHashMap<String, String>,
     /// Bibliographic metadata keyed by the dotted path after the `$` sigil.
-    pub(super) resources: HashMap<String, ResourceRender>,
+    pub(super) resources: FxHashMap<String, ResourceRender>,
     /// Person metadata keyed by the dotted path after the `@` sigil.
-    pub(super) people: HashMap<String, PersonRender>,
+    pub(super) people: FxHashMap<String, PersonRender>,
     /// Lowercased, whitespace-normalized person display names mapped to `@` handles.
-    pub(super) person_names: HashMap<String, String>,
+    pub(super) person_names: FxHashMap<String, String>,
     /// Whether resolved command renderings should carry clickable reference keys.
     pub(super) link_references: bool,
     /// Item-local expression aliases declared in `Appendix: . aliases:`.

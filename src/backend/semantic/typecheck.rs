@@ -1,5 +1,6 @@
 use super::*;
 use crate::frontend::formulation::parse_declaration_statement;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 
@@ -152,17 +153,37 @@ pub(super) fn validate_document_types(
     // documentation and proof items) can be checked without re-running ProtoParser.
     let proto_groups = file.proto_groups();
     for (index, item) in file.document.items.iter().enumerate() {
-        begin_type_info_item(file, index, registry);
-        validate_top_level_item_types(
-            item,
+        validate_document_item_types(
+            file,
             index,
+            item,
             proto_groups.get(index),
-            file.path.as_path(),
             &mut locator,
             registry,
             event_log,
         );
     }
+}
+
+pub(super) fn validate_document_item_types(
+    file: &ParsedSourceFile,
+    index: usize,
+    item: &TopLevelItem,
+    proto_group: Option<&ProtoGroup>,
+    locator: &mut SourceLocator<'_>,
+    registry: &SignatureRegistry,
+    event_log: &mut EventLog,
+) {
+    begin_type_info_item(file, index, registry);
+    validate_top_level_item_types(
+        item,
+        index,
+        proto_group,
+        file.path.as_path(),
+        locator,
+        registry,
+        event_log,
+    );
 }
 
 // =============================================================================
@@ -282,8 +303,8 @@ struct ImplicitRefinedInfixSpecResolution {
 #[derive(Default)]
 struct ProveCache {
     epoch: (u64, u64, usize),
-    prove_fact: HashMap<(TypeFact, bool, bool), bool>,
-    has_type_sig: HashMap<(String, String, bool), bool>,
+    prove_fact: FxHashMap<(TypeFact, bool, bool), bool>,
+    has_type_sig: FxHashMap<(String, String, bool), bool>,
 }
 
 impl Clone for ProveCache {
@@ -309,17 +330,17 @@ pub(super) struct TypeContext {
     substitutions: Vec<(String, String)>,
     /// The same equivalence edges as `substitutions`, indexed once so the very
     /// frequent normalization path does not rebuild this map for every key.
-    substitution_map: HashMap<String, String>,
+    substitution_map: FxHashMap<String, String>,
     /// True when `substitution_map` contains any key that is not a simple
     /// `[A-Za-z0-9_]+` identifier (e.g. a member path `a.b` or compound expr).
     has_compound_subst_keys: bool,
-    collection_literals: HashMap<String, SetExpression>,
-    symbols: HashSet<String>,
-    defined_symbols: HashSet<String>,
+    collection_literals: FxHashMap<String, SetExpression>,
+    symbols: FxHashSet<String>,
+    defined_symbols: FxHashSet<String>,
     /// The configured numeric type required by each variadic parameter's
     /// indices. A one-based parameter uses `Specify:positiveInt:is`, while a
     /// zero-based parameter uses `Specify:zeroOrPositiveInt:is`.
-    variadic_index_types: HashMap<String, NumericTypeSpecification>,
+    variadic_index_types: FxHashMap<String, NumericTypeSpecification>,
     active_disambiguations: Vec<DisambiguationKey>,
     defer_unresolved_provided_symbols: bool,
     /// Maps a destructured value (`M` from `M ::= (X, *)`) to its component names
@@ -327,19 +348,19 @@ pub(super) struct TypeContext {
     destructured_components: HashMap<String, Vec<String>>,
     /// Maps a symbol variable name (e.g. `xs` from `xs := \\symbol:for{x}`) to
     /// the underlying variable name (`x`) so `\\value:for{xs}` resolves to `x`.
-    symbol_targets: HashMap<String, String>,
+    symbol_targets: FxHashMap<String, String>,
     /// Maps a `Justification:` entry label (from `for: (:label:)` or `[label]` heading)
     /// to the ordered list of `JustificationEntry` items targeting that label.
     justifications: Rc<HashMap<String, Vec<JustificationEntry>>>,
     /// Maps in-scope labeled clauses/declarations (`[:label:]`) to their lowered
     /// `PropFact` so `by: (:label:)` citations can verify directly against them.
-    labeled_facts: HashMap<String, PropFact>,
+    labeled_facts: FxHashMap<String, PropFact>,
     /// Index of the current top-level item in its document (for `mlg justify`).
     pub(super) current_item_index: usize,
     /// Primary heading signature of the current top-level item (for self/cycle checks).
     pub(super) current_item_signature: Option<String>,
     /// Symbols in the item's outer scope before entering nested quantifiers/bindings.
-    pub(super) outer_symbols: Rc<HashSet<String>>,
+    pub(super) outer_symbols: Rc<FxHashSet<String>>,
     /// Active label of the enclosing labeled clause/spec/expression (if any).
     pub(super) active_label: Option<String>,
     /// Labels declared in the enclosing group's `References:` section.
@@ -1361,22 +1382,20 @@ fn declaration_has_collection_literal(statement: &DeclarationStatement) -> bool 
 /// Narrows an active type-info recording to the rows of the item about to be
 /// walked, so a formulation spelled identically in two items cannot claim the
 /// other item's line.
-fn begin_type_info_item(file: &ParsedSourceFile, index: usize, registry: &SignatureRegistry) {
-    let mut slot = registry.recorder.borrow_mut();
-    let Some(recorder) = slot.as_mut() else {
-        return;
-    };
-    let start = file
-        .item_ids
-        .get(index)
-        .map(|id| id.group_row)
-        .unwrap_or_default();
-    let end = file
-        .item_ids
-        .get(index + 1)
-        .map(|id| id.group_row)
-        .unwrap_or(usize::MAX);
-    recorder.begin_item(start..end);
+fn begin_type_info_item(file: &ParsedSourceFile, index: usize, _registry: &SignatureRegistry) {
+    with_active_type_recorder(|recorder| {
+        let start = file
+            .item_ids
+            .get(index)
+            .map(|id| id.group_row)
+            .unwrap_or_default();
+        let end = file
+            .item_ids
+            .get(index + 1)
+            .map(|id| id.group_row)
+            .unwrap_or(usize::MAX);
+        recorder.begin_item(start..end);
+    });
 }
 
 /// Records the types of `expression` and every sub-expression beneath it, when
@@ -1386,11 +1405,11 @@ fn begin_type_info_item(file: &ParsedSourceFile, index: usize, registry: &Signat
 /// checked, a clause being assumed — and does nothing at all when no type-info
 /// pass is running.
 fn record_line_types(expression: &Expression, context: &TypeContext, registry: &SignatureRegistry) {
-    let claim = match registry.recorder.borrow_mut().as_mut() {
-        Some(recorder) => recorder.claim_expression(expression),
-        None => return,
+    let Some(Some(claim)) =
+        with_active_type_recorder(|recorder| recorder.claim_expression(expression))
+    else {
+        return;
     };
-    let Some(claim) = claim else { return };
 
     // Resolved outside the borrow above: resolving a type reads the registry,
     // and the recorder is borrowed again only to file the finished entries.
@@ -1403,9 +1422,9 @@ fn record_line_types(expression: &Expression, context: &TypeContext, registry: &
         registry,
         &mut entries,
     );
-    if let Some(recorder) = registry.recorder.borrow_mut().as_mut() {
+    with_active_type_recorder(|recorder| {
         recorder.record(claim, entries);
-    }
+    });
 }
 
 /// The declaration-statement counterpart of [`record_line_types`].
@@ -1414,11 +1433,11 @@ fn record_declaration_line_types(
     context: &TypeContext,
     registry: &SignatureRegistry,
 ) {
-    let claim = match registry.recorder.borrow_mut().as_mut() {
-        Some(recorder) => recorder.claim_declaration(statement),
-        None => return,
+    let Some(Some(claim)) =
+        with_active_type_recorder(|recorder| recorder.claim_declaration(statement))
+    else {
+        return;
     };
-    let Some(claim) = claim else { return };
 
     let mut entries = vec![TypeEntry {
         depth: 0,
@@ -1438,9 +1457,9 @@ fn record_declaration_line_types(
         }
         Some(DeclarationRelation::Is(_)) | None => {}
     }
-    if let Some(recorder) = registry.recorder.borrow_mut().as_mut() {
+    with_active_type_recorder(|recorder| {
         recorder.record(claim, entries);
-    }
+    });
 }
 
 /// Appends `expression` and, beneath it, each of its sub-expressions.
@@ -31026,9 +31045,9 @@ fn substitute_key(key: &str, substitutions: &HashMap<String, String>) -> String 
 
 /// Applies token-aligned substitutions to `key`, returning `None` when no
 /// substitution actually changed `key` (zero allocations on no-op).
-fn substitute_key_if_changed(
+fn substitute_key_if_changed<S: std::hash::BuildHasher>(
     key: &str,
-    substitutions: &HashMap<String, String>,
+    substitutions: &HashMap<String, String, S>,
     has_compound_keys: bool,
 ) -> Option<String> {
     if substitutions.is_empty() || key.is_empty() {

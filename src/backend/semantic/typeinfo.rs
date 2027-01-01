@@ -13,11 +13,58 @@
 //! matched against the walk's expressions by structural equality.  Both sides
 //! parse the same text with the same parser, so the match is exact.
 use super::*;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
 use crate::frontend::formulation::parse_refined_declaration_statement;
+
+thread_local! {
+    /// Per-worker-thread active type recorder used during type-info passes.
+    /// Keeping this thread-local rather than on `SignatureRegistry` allows
+    /// `SignatureRegistry` to be `Sync` for multi-threaded `rayon` checking.
+    static ACTIVE_TYPE_RECORDER: RefCell<Option<TypeRecorder>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with `recorder` installed in the current thread's active type
+/// recorder slot, restoring any previous slot even on unwind.
+pub(super) fn with_thread_type_recorder<R>(
+    recorder: Option<TypeRecorder>,
+    f: impl FnOnce() -> R,
+) -> (R, Option<TypeRecorder>) {
+    struct Guard {
+        previous: Option<TypeRecorder>,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            let prev = self.previous.take();
+            ACTIVE_TYPE_RECORDER.with(|slot| {
+                *slot.borrow_mut() = prev;
+            });
+        }
+    }
+
+    let previous = ACTIVE_TYPE_RECORDER.with(|slot| slot.borrow_mut().replace_with_opt(recorder));
+    let guard = Guard { previous };
+    let result = f();
+    let finished = ACTIVE_TYPE_RECORDER.with(|slot| slot.borrow_mut().take());
+    drop(guard);
+    (result, finished)
+}
+
+trait OptionReplaceExt<T> {
+    fn replace_with_opt(&mut self, value: Option<T>) -> Option<T>;
+}
+
+impl<T> OptionReplaceExt<T> for Option<T> {
+    fn replace_with_opt(&mut self, value: Option<T>) -> Option<T> {
+        std::mem::replace(self, value)
+    }
+}
+
+pub(super) fn with_active_type_recorder<R>(f: impl FnOnce(&mut TypeRecorder) -> R) -> Option<R> {
+    ACTIVE_TYPE_RECORDER.with(|slot| slot.borrow_mut().as_mut().map(f))
+}
 
 /// One expression, sub-expression, or statement resolved on a source line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,8 +116,24 @@ impl TypeRecorder {
     /// Seeds a recorder with every formulation in `groups`, located by row,
     /// without re-running `ProtoParser`. Formulations are parsed lazily on
     /// first claim as either an expression or a declaration.
+    #[allow(dead_code)]
     pub(super) fn from_proto_groups(groups: &[ProtoGroup]) -> Self {
         let targets = collect_targets_from_groups(groups);
+        let len = targets.len();
+        Self {
+            targets,
+            item_start: 0,
+            item_end: len,
+            info: DocumentTypeInfo::new(),
+        }
+    }
+
+    /// Seeds a recorder for a single top-level proto group (used by item-level
+    /// parallel checking so each worker handles only one item's targets).
+    pub(super) fn from_proto_group(group: &ProtoGroup) -> Self {
+        let mut targets = Vec::new();
+        collect_group_targets(group, &mut targets);
+        targets.sort_by_key(|target| target.row);
         let len = targets.len();
         Self {
             targets,

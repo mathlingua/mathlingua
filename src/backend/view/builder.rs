@@ -19,6 +19,7 @@ use crate::frontend::{
     ParsedSourceFile, ProtoArgument, ProtoGroup, ProtoParser, ProtoSection, SourceFileViewMetadata,
     top_level_group_id, unescape_quoted_text,
 };
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -75,20 +76,51 @@ pub(crate) fn build_collection_view_with_cached_proto_groups(
     event_log: &mut EventLog,
 ) -> Option<CollectionView> {
     let registry = build_linked_render_registry(parsed_files);
-    let rendered_files = parsed_files
+    let visible_files: Vec<(&ParsedSourceFile, Option<Vec<ProtoGroup>>)> = parsed_files
         .iter()
         .filter(|file| !file.view_metadata.hidden)
-        .map(|file| {
-            build_file_view(
-                collection_root,
-                file,
-                proto_groups.remove(&file.path),
-                type_info.get(&file.path),
-                &registry,
-                event_log,
-            )
-        })
-        .collect::<Option<Vec<_>>>()?;
+        .map(|file| (file, proto_groups.remove(&file.path)))
+        .collect();
+    let built_files: Vec<(Option<FileView>, Vec<Event>)> = if visible_files.len() <= 2 {
+        visible_files
+            .into_iter()
+            .map(|(file, cached)| {
+                let mut local_log = EventLog::new();
+                let view = build_file_view(
+                    collection_root,
+                    file,
+                    cached,
+                    type_info.get(&file.path),
+                    &registry,
+                    &mut local_log,
+                );
+                (view, local_log.into_events())
+            })
+            .collect()
+    } else {
+        visible_files
+            .into_par_iter()
+            .map(|(file, cached)| {
+                let mut local_log = EventLog::new();
+                let view = build_file_view(
+                    collection_root,
+                    file,
+                    cached,
+                    type_info.get(&file.path),
+                    &registry,
+                    &mut local_log,
+                );
+                (view, local_log.into_events())
+            })
+            .collect()
+    };
+    let mut rendered_files = Vec::with_capacity(built_files.len());
+    for (view, local_events) in built_files {
+        for event in local_events {
+            event_log.push(event);
+        }
+        rendered_files.push(view?);
+    }
 
     let mut prefaces =
         build_directory_prefaces(collection_root, preface_files, &registry, event_log);
